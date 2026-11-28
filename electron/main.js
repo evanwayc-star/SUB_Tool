@@ -76,6 +76,9 @@ const {
 
 // 自訂 scheme 的 privileges 必須在 app ready 前註冊；實際 handler 於 ready 後安裝。
 registerLocalResourceScheme(protocol);
+// 啟用 HTMLMediaElement.audioTracks，使無 mpv 平台（如 macOS）在背景逐聲道快取完成前，
+// 也能由獨立 <audio> 元素直接選取母素材各音訊串流並分頻監聽。
+app.commandLine?.appendSwitch?.('enable-blink-features', 'AudioVideoTracks');
 
 let mainWin = null;
 let _allowMainWindowClose = false;

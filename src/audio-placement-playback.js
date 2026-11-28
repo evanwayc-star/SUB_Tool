@@ -68,7 +68,13 @@ export class ElementPlacementPlayback {
         if(channel.analyser) group.splitter.connect(channel.analyser,index);
       });
       // ready 只完成尚待 metadata 的起播；seek 本身也會再觸發 canplay。
-      group.ready=()=>{if(group.running&&group.pendingStart&&entries.get(group.clip)===group)this.syncGroup(group);};
+      const syncStreamTrack=()=>{
+        const idx=original?._subtoolAudioTrackIndex;
+        if(Number.isInteger(idx)&&el.audioTracks?.length>idx){
+          for(let i=0;i<el.audioTracks.length;i++) el.audioTracks[i].enabled=(i===idx);
+        }
+      };
+      group.ready=()=>{syncStreamTrack();if(group.running&&group.pendingStart&&entries.get(group.clip)===group)this.syncGroup(group);};
       el.addEventListener('loadedmetadata',group.ready);el.addEventListener('canplay',group.ready);
       return el;
     }catch(error){this.release(original,playback.clip);throw error;}

@@ -821,6 +821,10 @@ class ElementScrubber {
       this.node.connect(this.splitter);
       for(const route of task.routes){ if(route.gain) this.splitter.connect(route.gain,route.channel); }
     }
+    const streamIdx=this.sourceEl?._subtoolAudioTrackIndex;
+    if(Number.isInteger(streamIdx)&&this.scrubEl.audioTracks?.length>streamIdx){
+      for(let i=0;i<this.scrubEl.audioTracks.length;i++) this.scrubEl.audioTracks[i].enabled=(i===streamIdx);
+    }
     
     this.scrubEl.playbackRate = task.rate;
     if ('preservesPitch' in this.scrubEl) {

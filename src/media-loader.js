@@ -157,6 +157,23 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
       const primary=ctx._registerPrimary({ name:State.mediaName, path:p, web:{url:video.src}, dur:State.duration||0, fps:info?.video?.fps||0 },projectRestore);
       const ownsPrimary=()=>owns()&&ctx._sourceStillReferenced(primary);
       AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio));
+      if(separateAudio){
+        const liveTracks=await ctx._connectLiveMultiStreamAudio(nativeUrl,audio,primary,ownsPrimary);
+        if(!ownsPrimary()) return;
+        if(liveTracks?.length){
+          video.muted=true;
+          ctx._commitOriginalAudioTracks(primary,liveTracks,{replace:true});
+          ctx.activeSource='video';
+          ctx.usingWebAudio=true;
+          ctx.pendingChannels=liveTracks.length>=audioChannelCount
+            ? []
+            : ctx._expandChannels(audio).slice(liveTracks.length).map(label=>({label,ready:false}));
+          ctx.syncMuteState(); emit('media:audioTracks'); emit('duration:known');
+          setStatus('媒體已載入（原生直讀）','ok');
+          void ctx._bgAudioIngest(p,audio,State.duration||dur,primary,{needsProxy:false});
+          return;
+        }
+      }
       const stereoTracks=ctx._connectStereo('video',primary);
       if(stereoTracks) ctx.tracks.push(...stereoTracks);
       ctx.activeSource='video';

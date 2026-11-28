@@ -224,19 +224,41 @@ class Html5Transport {
         }
         return true;
       };
+      const clockTarget = Math.max(0, playerClockTime(target, this.clock()));
+      let activeClockTarget = clockTarget;
+      let boundaryNudged = false;
       const requestFrame = () => {
         if (settled) return;
         frameCallbackId = video.requestVideoFrameCallback((unusedNow, metadata) => {
           frameCallbackId = null;
-          if (!accept(metadata?.mediaTime, true)) requestFrame();
+          if (accept(metadata?.mediaTime, true)) return;
+          // FPS-SYNC: Chromium truncates HTMLMediaElement.currentTime to integer
+          // microseconds. When a rational container PTS (e.g. 2749*400/11988 =
+          // 91.72505839s) rounds down to frameStart=91.725058s, currentTime lands
+          // 0.39us before the frame, presenting the preceding frame once while paused.
+          if (!boundaryNudged && knownFrame && video.paused !== false && !settled
+            && Math.abs((video.currentTime || 0) - activeClockTarget) <= 2e-6
+            && Number.isFinite(metadata?.mediaTime)) {
+            const presented = this.sourceTime(metadata.mediaTime);
+            const gap = Number(frameStart) - presented;
+            if (gap > 2e-6 && gap <= Math.max(frameDuration * 1.5, 1e-3)) {
+              boundaryNudged = true;
+              activeClockTarget = clockTarget + Math.min(2e-6, frameDuration * 0.25);
+              try {
+                const pending = this.setRawTime(activeClockTarget, signal, owns, { requestFrame: true });
+                rawSeek = this.pendingSeek;
+                pending?.catch(error => { if (settled) return; settled = true; cleanup(); reject(error); });
+              } catch (error) { cleanup(); reject(error); return; }
+            }
+          }
+          requestFrame();
         });
       };
 
       // A paused Chromium element need not produce a second frame callback
       // for the same seek. Reuse its actual decoded PTS only while the same
       // source, media clock, and frame counter still describe that picture.
-      const clockTarget = Math.max(0, playerClockTime(target, this.clock()));
-      const samePosition = Math.abs(video.currentTime - clockTarget) <= 1e-6;
+      const samePosition = Math.abs(video.currentTime - clockTarget) <= 2.5e-6;
       const frame = (waitForFrame || samePosition) && this.frames?.current();
       if (frame && accept(frame.mediaTime)) return;
       signal?.addEventListener?.('abort', abort, { once: true });
@@ -247,7 +269,7 @@ class Html5Transport {
         const url = video.currentSrc || video.src, object = video.srcObject;
         unsubscribe = this.frames.subscribe(evidence => {
           if (!evidence || evidence.url !== url || evidence.object !== object ||
-              Math.abs(evidence.currentTime - clockTarget) > 1e-6) { abort(); return; }
+              Math.abs(evidence.currentTime - activeClockTarget) > 2.5e-6) { abort(); return; }
           if (!settled) accept(evidence.mediaTime);
         });
         try { requestFrame(); } catch (error) { cleanup(); reject(error); }

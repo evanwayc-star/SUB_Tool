@@ -32,7 +32,7 @@ import { imageBoxOnStage, trackFrame } from '../image-compositor-engine.js'; // 
 import { setMediaElementSource } from '../media-intake-engine.js';
 
 const LOOKAHEAD_US = 400e3;        // 播放時往前解到 t+0.4s 即停（淺佇列、省記憶體）
-const MAX_QUEUE   = 10;            // decoder 未輸出佇列上限（decodeQueueSize）
+const MAX_QUEUE   = 24;            // decoder 未輸出佇列上限（decodeQueueSize）
 const MAX_BACKWARD_FRAMES = 45;
 const MAX_TOTAL_FRAMES = 75;
 
@@ -479,14 +479,19 @@ export const WCPreview = {
       const url=this._clipUrl(c,c===acts[acts.length-1]);
       if(url) activeKeys.add(url+'#'+(c.vtrack||0));
     }
-    const keep=this._warmUpcoming(t,mpv&&!mustComposite ? new Set() : activeKeys);
-    if(!mpv||mustComposite) for(const key of activeKeys) keep.add(key);
+    const videoUrl=video?.currentSrc||video?.src||'';
+    const htmlDirect=!mpv&&!projectFrameRequest&&!State.projectCanvas
+      &&acts.length===1&&!mustComposite&&!acts[0].reverse
+      &&!!videoUrl&&videoUrl===acts[0].web?.url&&!(video.readyState<2);
+    const directPresenter=(mpv&&acts.length>0&&!mustComposite)||htmlDirect;
+    const keep=this._warmUpcoming(t,directPresenter ? new Set() : activeKeys);
+    if(!directPresenter) for(const key of activeKeys) keep.add(key);
     this._pruneSources(keep);
     this._pruneImages(new Set([...plan.images.map(imageSourceUrl),
       ...[...keep].filter(key=>key.startsWith('image:')).map(key=>key.slice(6))]));
-    if(mpv && acts.length && !mustComposite){
+    if(directPresenter){
       this._hideCanvas(); this._setTakeover(false);
-      Media.setWebCodecsComposited(false); this.mode='mpv'; return;
+      Media.setWebCodecsComposited(false); this.mode=mpv?'mpv':'video'; return;
     }
 
     // 第一遍：逐層取得 frame（多軌合成；clipsAt 已由下而上排序）

@@ -2315,6 +2315,52 @@ const Media = {
     );
     return [mk('native-L','L 聲道',gL,anL,0), mk('native-R','R 聲道',gR,anR,1)];
   },
+  /* 無 mpv 平台（如 macOS）直讀多聲道／多音軌母片時，先以獨立 <audio> 元素選取各 stream 並分頻，
+     讓 5.1 全聲道與第 2+ 條音軌在背景 .m4a 快取完成前即可依「聲道設定」即時監聽。 */
+  async _connectLiveMultiStreamAudio(nativeUrl, audio, clip, owns=()=>true){
+    if(!nativeUrl||!Array.isArray(audio)||!audio.length||!owns()) return null;
+    if(!video?.audioTracks||video.audioTracks.length<audio.length) return null;
+    this.ensureCtx();
+    const elements=[];
+    const disposeAll=()=>{ for(const el of elements) this._disposeMediaElement(el); };
+    try{
+      for(let s=0;s<audio.length;s++){
+        const el=new Audio();
+        el.preload='auto';
+        setMediaElementSource(el,nativeUrl);
+        elements.push(el);
+      }
+      const states=await Promise.all(elements.map(el=>waitForOwnedMediaMetadata(el,{owns,timeoutMs:5000})));
+      if(!owns()||states.some(state=>state!=='ready')){ disposeAll(); return null; }
+      if(audio.length>1){
+        for(let s=0;s<elements.length;s++){
+          const list=elements[s].audioTracks;
+          if(!list||list.length<audio.length){ disposeAll(); return null; }
+          for(let k=0;k<list.length;k++) list[k].enabled=(k===s);
+          elements[s]._subtoolAudioTrackIndex=s;
+        }
+      }
+      const labels=sourceChannelLabels(audio);
+      let flatIndex=0;
+      const incoming=[];
+      for(let s=0;s<elements.length;s++){
+        const chCount=Math.max(1,Math.floor(Number(audio[s]?.channels)||1));
+        const descriptors=Array.from({length:chCount},(_,ch)=>({sourceStream:s,sourceChannel:ch}));
+        const node=AudioEngine.createMediaElementSource(elements[s]);
+        const splitTracks=this._splitToChannelTracks(node,'video',elements[s],chCount,clip,descriptors);
+        for(const tr of splitTracks){
+          if(labels[flatIndex]) tr.name=labels[flatIndex];
+          flatIndex++;
+        }
+        incoming.push(...splitTracks);
+      }
+      return incoming;
+    }catch(error){
+      disposeAll();
+      console.warn('live multi-stream audio fallback:',error);
+      return null;
+    }
+  },
   /* 將 MediaElementSourceNode 按聲道分頻，回傳音軌陣列 */
   _splitToChannelTracks(node, sourceName, el, chCount, clip=null, descriptors=null){
     const n=Math.max(1,chCount);

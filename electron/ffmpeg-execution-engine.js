@@ -588,7 +588,7 @@ function buildIngestArgs({
   }
 
   (channels || []).forEach((c, k) => {
-    args.push('-map', chMaps[k], '-c:a', 'aac', '-b:a', '128k', c.file);
+    args.push('-map', chMaps[k], '-c:a', 'aac', '-aac_coder', 'fast', '-b:a', '128k', c.file);
   });
 
   if (waveLabel && wavePath) {
