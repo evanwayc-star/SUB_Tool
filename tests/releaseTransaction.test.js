@@ -491,6 +491,107 @@ describe('release transaction', () => {
     execFileSync('git', ['commit', '-m', 'release v1.1.0'], { cwd: rootDir, stdio: 'ignore' });
 
     expect(collectProductionSourceFiles({ rootDir })).toEqual([]);
+    expect(collectProductionSourceFiles({ rootDir, includeCommittedRelease: true }))
+      .toEqual(['src/runtime.js']);
+  });
+
+  it('verify CLI 允許從乾淨的已提交版本（跨平台補包）或精確對應 tag 的 commit 驗證來源證據', () => {
+    const { rootDir } = createPreparedGitFixture('6.3.31');
+    execFileSync('git', ['add', '.'], { cwd: rootDir });
+    execFileSync('git', ['commit', '-m', 'release v6.3.31'], { cwd: rootDir, stdio: 'ignore' });
+
+    const untaggedOutput = execFileSync(
+      process.execPath,
+      [RELEASE_SCRIPT, 'verify', '--root', rootDir, '--changelog', 'CHANGELOG.md'],
+      { encoding: 'utf8' },
+    );
+    expect(untaggedOutput.trim()).toBe('Release source verified: v6.3.31 (1 production source file)');
+
+    // prepare 仍不得重用已提交版本的 source delta 繼續升下一版。
+    writeFileSync(
+      path.join(rootDir, 'next-notes.md'),
+      '### 修復\n\n- 沒有新程式碼變更。\n\n### 驗證\n\n- 不應通過。\n',
+      'utf8',
+    );
+    expect(() => execFileSync(
+      process.execPath,
+      [
+        RELEASE_SCRIPT, 'prepare', '--root', rootDir, '--changelog', 'CHANGELOG.md',
+        '--version', '6.3.32', '--date', '2026-08-21', '--notes', 'next-notes.md',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    )).toThrow(/production source evidence/i);
+    rmSync(path.join(rootDir, 'next-notes.md'));
+
+    // 精確對應目前 tag 的乾淨 commit 仍可補包驗證。
+    execFileSync('git', ['tag', 'v6.3.31'], { cwd: rootDir });
+    const taggedOutput = execFileSync(
+      process.execPath,
+      [RELEASE_SCRIPT, 'verify', '--root', rootDir, '--changelog', 'CHANGELOG.md'],
+      { encoding: 'utf8' },
+    );
+    expect(taggedOutput.trim()).toBe('Release source verified: v6.3.31 (1 production source file)');
+
+    // tag 之後若新增純文件提交（未改正式來源），不得再以舊 tag 版本重用證據。
+    writeFileSync(path.join(rootDir, 'README.md'), 'docs after tag\r\n', 'utf8');
+    execFileSync('git', ['add', 'README.md'], { cwd: rootDir });
+    execFileSync('git', ['commit', '-m', 'docs only after tag'], { cwd: rootDir, stdio: 'ignore' });
+    expect(() => execFileSync(
+      process.execPath,
+      [RELEASE_SCRIPT, 'verify', '--root', rootDir, '--changelog', 'CHANGELOG.md'],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    )).toThrow(/production source evidence/i);
+  });
+
+  it('verify CLI 拒絕已提交但只有文件或純版號變更的假版本', () => {
+    const rootDir = createRepositoryFixture();
+    mkdirSync(path.join(rootDir, 'src'));
+    writeFileSync(path.join(rootDir, 'src', 'runtime.js'), 'export const value = 1;\n', 'utf8');
+    execFileSync('git', ['init'], { cwd: rootDir, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'release-test@example.com'], { cwd: rootDir });
+    execFileSync('git', ['config', 'user.name', 'Release Test'], { cwd: rootDir });
+    execFileSync('git', ['config', 'core.autocrlf', 'false'], { cwd: rootDir });
+    execFileSync('git', ['add', '.'], { cwd: rootDir });
+    execFileSync('git', ['commit', '-m', 'release v6.3.30'], { cwd: rootDir, stdio: 'ignore' });
+
+    for (const filename of ['package.json', 'package-lock.json']) {
+      const file = path.join(rootDir, filename);
+      const manifest = JSON.parse(readFileSync(file, 'utf8'));
+      manifest.version = '6.3.31';
+      if (manifest.packages?.['']) manifest.packages[''].version = '6.3.31';
+      writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+    }
+    const changelogPath = path.join(rootDir, 'CHANGELOG.md');
+    writeFileSync(
+      changelogPath,
+      readFileSync(changelogPath, 'utf8').replace(
+        '---\r\n\r\n',
+        '---\r\n\r\n## [v6.3.31] - 2026-08-21\r\n\r\n### 修復\r\n\r\n- 純文件。\r\n\r\n### 驗證\r\n\r\n- 無正式來源變更。\r\n\r\n',
+      ),
+      'utf8',
+    );
+    writeFileSync(path.join(rootDir, 'README.md'), 'docs only bump\r\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: rootDir });
+    execFileSync('git', ['commit', '-m', 'docs-only fake bump'], { cwd: rootDir, stdio: 'ignore' });
+
+    expect(() => execFileSync(
+      process.execPath,
+      [RELEASE_SCRIPT, 'verify', '--root', rootDir, '--changelog', 'CHANGELOG.md'],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    )).toThrow(/production source evidence/i);
+  });
+
+  it('verify CLI 在已提交版本上有未提交追蹤檔改動時拒絕重用該版本證據', () => {
+    const { rootDir } = createPreparedGitFixture('6.3.31');
+    execFileSync('git', ['add', '.'], { cwd: rootDir });
+    execFileSync('git', ['commit', '-m', 'release v6.3.31'], { cwd: rootDir, stdio: 'ignore' });
+    writeFileSync(path.join(rootDir, 'README.md'), 'dirty doc edit\r\n', 'utf8');
+
+    expect(() => execFileSync(
+      process.execPath,
+      [RELEASE_SCRIPT, 'verify', '--root', rootDir, '--changelog', 'CHANGELOG.md'],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    )).toThrow(/production source evidence/i);
   });
 
   it('拒絕名稱符合目前版本但內容版號錯置的 reachable tag', () => {

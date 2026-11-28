@@ -91,6 +91,23 @@ function _withoutReleaseVersion(manifest) {
   return manifest;
 }
 
+function _findVersionIntroduction(rootDir, targetVersion) {
+  const packageCommits = _gitLines(rootDir, [
+    'log', '--first-parent', '--format=%H', '--', 'package.json',
+  ]);
+  for (const commit of packageCommits) {
+    if (_gitJson(rootDir, commit, 'package.json').version !== targetVersion) continue;
+    const parent = _gitLines(rootDir, ['show', '-s', '--format=%P', commit])[0]?.split(' ')[0] || null;
+    if (!parent) return { commit, parent: null };
+    let parentVersion = null;
+    try {
+      parentVersion = _gitJson(rootDir, parent, 'package.json').version;
+    } catch { /* package.json may have been introduced by this commit */ }
+    if (parentVersion !== targetVersion) return { commit, parent };
+  }
+  throw new Error(`Cannot find committed release boundary for v${targetVersion}`);
+}
+
 function _releaseEvidenceBase(rootDir) {
   const headVersion = _gitJson(rootDir, 'HEAD', 'package.json').version;
   const versionTag = `v${headVersion}`;
@@ -113,28 +130,14 @@ function _releaseEvidenceBase(rootDir) {
     return matchingTag;
   }
 
-  const packageCommits = _gitLines(rootDir, [
-    'log', '--first-parent', '--format=%H', '--', 'package.json',
-  ]);
-  for (const commit of packageCommits) {
-    if (_gitJson(rootDir, commit, 'package.json').version !== headVersion) continue;
-    const parent = _gitLines(rootDir, ['show', '-s', '--format=%P', commit])[0]?.split(' ')[0];
-    if (!parent) return commit;
-    let parentVersion = null;
-    try {
-      parentVersion = _gitJson(rootDir, parent, 'package.json').version;
-    } catch { /* package.json may have been introduced by this commit */ }
-    if (parentVersion !== headVersion) return commit;
-  }
-  throw new Error(`Cannot find committed release boundary for v${headVersion}`);
+  return _findVersionIntroduction(rootDir, headVersion).commit;
 }
 
-function collectProductionSourceFiles({ rootDir }) {
-  const evidenceBase = _releaseEvidenceBase(rootDir);
+function _collectProductionSourceFilesSince(rootDir, baseRevision) {
   const tracked = _gitPaths(rootDir, [
     'diff',
     '--name-only', '-z',
-    evidenceBase,
+    baseRevision,
     '--',
   ]);
   const untracked = _gitPaths(rootDir, ['ls-files', '-z', '--others', '--exclude-standard']);
@@ -142,17 +145,44 @@ function collectProductionSourceFiles({ rootDir }) {
   const manifests = candidates.filter(file => /^package(?:-lock)?\.json$/.test(file));
   if (!manifests.length) return candidates;
   const existing = new Set(_gitPaths(rootDir, [
-    'ls-tree', '-r', '--name-only', '-z', evidenceBase, '--', ...manifests,
+    'ls-tree', '-r', '--name-only', '-z', baseRevision, '--', ...manifests,
   ]));
   return candidates.filter(file => {
     if (!manifests.includes(file)) return true;
     if (!existing.has(file) || !fs.existsSync(path.join(rootDir, file))) return true;
     // prepare 自己寫入的根版號不能成為下一次封裝的證據；依賴的版號仍須比對。
     return !isDeepStrictEqual(
-      _withoutReleaseVersion(_gitJson(rootDir, evidenceBase, file)),
+      _withoutReleaseVersion(_gitJson(rootDir, baseRevision, file)),
       _withoutReleaseVersion(_readJson(path.join(rootDir, file))),
     );
   });
+}
+
+function _committedReleaseSourceFiles(rootDir) {
+  const headVersion = _gitJson(rootDir, 'HEAD', 'package.json').version;
+  const workingVersion = _readJson(path.join(rootDir, 'package.json')).version;
+  if (workingVersion !== headVersion) return [];
+  // 跨平台補包已提交版本時，工作樹不得有未提交的追蹤檔修改，確保與該 commit 一致。
+  if (_gitPaths(rootDir, ['diff', '--name-only', '-z', 'HEAD', '--']).length) return [];
+
+  const versionTag = `v${headVersion}`;
+  const matchingTag = _gitLines(rootDir, ['tag', '--list', versionTag])[0];
+  if (matchingTag) {
+    const headCommit = _gitLines(rootDir, ['rev-parse', 'HEAD'])[0];
+    const taggedCommit = _gitLines(rootDir, ['rev-parse', `${matchingTag}^{commit}`])[0];
+    if (headCommit !== taggedCommit) return [];
+  }
+
+  const { parent } = _findVersionIntroduction(rootDir, headVersion);
+  if (!parent) return [];
+  return _collectProductionSourceFilesSince(rootDir, parent);
+}
+
+function collectProductionSourceFiles({ rootDir, includeCommittedRelease = false }) {
+  const evidenceBase = _releaseEvidenceBase(rootDir);
+  const delta = _collectProductionSourceFilesSince(rootDir, evidenceBase);
+  if (delta.length || !includeCommittedRelease) return delta;
+  return _committedReleaseSourceFiles(rootDir);
 }
 
 function _inspectReleaseState({ packageJson, packageLock, changelog, sourceFiles }) {
@@ -383,7 +413,10 @@ function runCli(argv = process.argv.slice(2), io = console) {
   const rootDir = path.resolve(options.root || path.join(__dirname, '..', '..'));
   const changelogPath = options.changelog || path.join('docs', '版本變更紀錄.md');
 
-  const sourceFiles = collectProductionSourceFiles({ rootDir });
+  const sourceFiles = collectProductionSourceFiles({
+    rootDir,
+    includeCommittedRelease: command === 'verify',
+  });
   if (command === 'verify') {
     const result = verifyReleaseState({ rootDir, changelogPath, sourceFiles });
     const noun = result.productionSourceFiles.length === 1 ? 'file' : 'files';
