@@ -175,7 +175,7 @@ const History = {
     // 手勢投影會覆寫暫時欄位。只有無預覽的歷史步驟能共用先前的字幕。
     const reuse=previousCues && !editPreviews.size;
     const snapshot=structuredClone({cues:reuse?null:State.cues,tracks:State.tracks,notes:State.notes,trackCount:State.trackCount,videoTracks:State.videoTracks,
-      audioProject:normalizeAudioProject(audioProjectForSnapshot()),externalAudioState,recognitionTerms:State.recognitionTerms || [],
+      audioProject:normalizeAudioProject(audioProjectForSnapshot()),externalAudioState,recognitionTerms:State.recognitionTerms || [],sceneCuts:State.sceneCuts || [],
       fps:State.fps,dropFrame:State.dropFrame,projectCanvas:State.projectCanvas??null,exportIn:State.exportIn??null,exportOut:State.exportOut??null,clips});
     if(reuse) snapshot.cues=snapshotCues(State.cues,previousCues);
     return projectEditPreviews(snapshot,{clipGeo:'clips'});
@@ -286,6 +286,8 @@ const History = {
     State.audioProject=normalizeAudioProject(d.audioProject);
     State.projectCanvas=d.projectCanvas??null;
     State.recognitionTerms=[...(d.recognitionTerms || [])];
+    State.sceneCuts=Array.isArray(d.sceneCuts)?structuredClone(d.sceneCuts):[];
+    emit('scenecuts:changed');
     // 專案音訊路由與 bus M/S/音量不只是畫面資料：還會決定 Web Audio 的實際 gain。
     // 還原快照後通知協調層重新套用，避免 Ctrl+Z/Redo 看起來已變、聲音卻維持舊設定。
     emit('audio:projectRestored', { audioProject: State.audioProject });

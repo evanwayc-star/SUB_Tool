@@ -44,6 +44,8 @@ export function renderSceneCutPanel() {
       statusText.textContent = status.phase === 'cache-check'
         ? '正在檢查母素材切鏡快取…'
         : `正在分析鏡頭切換${status.pct != null ? `（${status.pct}%）` : '…'}`;
+    } else if (status.hasData && !hasVideo) {
+      statusText.textContent = '已載入專案切鏡資料（匯入影片後自動套用）';
     } else if (status.hasData) {
       statusText.textContent = status.cutCount > 0
         ? `目前靈敏度共 ${status.cutCount} 個切鏡點`
@@ -140,7 +142,7 @@ export function clearSceneCutDisplay() {
   if (clearDetectedSceneCuts()) {
     drawTimeline();
     renderSceneCutPanel();
-    showToast('已清除時間軸切鏡顯示');
+    showToast('已清除切鏡標記（可按 Ctrl+Z 復原）');
   }
 }
 

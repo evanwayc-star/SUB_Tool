@@ -42,6 +42,7 @@ import { normalizeExternalAudioData, assetRange } from './external-audio.js';
 import { audioLimiterSnapshot, audioMotherPath } from '../shared/audio-loudness.cjs';
 import { validProjectCanvas } from './project-canvas.js';
 import { saveBrowserDraft, listBrowserDrafts, removeBrowserDraft } from './browser-project-drafts.js';
+import { normalizeProjectSceneCuts } from './scene-cuts.js';
 export const CURRENT_PROJECT_SCHEMA_VERSION = 3;
 const PROJECT_APP = 'SUB Tool';
 const projectHeader = { app: PROJECT_APP, version: CURRENT_PROJECT_SCHEMA_VERSION };
@@ -90,6 +91,7 @@ function migrateProjectSchema(rawProject) {
   data.notes = arrayOrEmpty(data.notes);
   data.usedPresets = arrayOrEmpty(data.usedPresets);
   data.externalAudioSources = arrayOrEmpty(data.externalAudioSources);
+  if (data.sceneCuts !== undefined) data.sceneCuts = arrayOrEmpty(data.sceneCuts);
   if (!isRecord(data.media)) data.media = {};
   if (!isRecord(data.audioProject)) delete data.audioProject;
   return data;
@@ -112,6 +114,10 @@ function validateProjectIntegrity(projectData) {
     if(projectData[key]===undefined && ['videoTracks','notes'].includes(key)) continue;
     if (!Array.isArray(projectData[key])) errors.push(`專案 ${key} 必須為陣列`);
     else if(projectData[key].some(item=>!isRecord(item))) errors.push(`專案 ${key} 成員必須為 JSON 物件`);
+  }
+  if (projectData.sceneCuts !== undefined) {
+    if (!Array.isArray(projectData.sceneCuts)) errors.push('專案 sceneCuts 必須為陣列');
+    else if (projectData.sceneCuts.some(item => !isRecord(item))) errors.push('專案 sceneCuts 成員必須為 JSON 物件');
   }
   // 列表文字與字幕檔名需要字串；不能套用後才讓列表或匯出失敗。
   // 缺值與 null 仍沿舊檔規則還原成空文字／預設軌名。
@@ -323,6 +329,7 @@ function _buildProjectData({snapshot=null,workspace=null}={}){
     fps:committed.fps, dropFrame:committed.dropFrame, duration, trackCount:committed.trackCount,
     projectCanvas:committed.projectCanvas??null,
     recognitionTerms:normalizeRecognitionTerms(committed.recognitionTerms),
+    ...(function(){const sc=normalizeProjectSceneCuts(committed.sceneCuts,{keepPaths:IS_DESKTOP});return sc.length?{sceneCuts:sc}:{};})(),
     // 存檔時固定展開「當下生效樣式」，避免日後 STYLE_DEFAULTS 調整後讓既有專案外觀漂移。
     // posPct 僅供舊版 SUB Tool 讀取；新版以同值的 posY 為準。
     tracks:committed.tracks.map(t=>{
@@ -597,6 +604,8 @@ function resetProject(){
   State.vtracksCollapsed=false;
   State.projectCanvas=null;
   State.recognitionTerms=[];
+  State.sceneCuts=[];
+  emit('scenecuts:changed');
   State.videoWidth=0; State.videoHeight=0;
   emit('project:canvasChanged');
   State.exportIn=null;
@@ -821,6 +830,11 @@ async function _autoRelinkMissingMedia(data, projectPath, owns = () => true) {
     }
   }
   
+  if (Array.isArray(data.sceneCuts)) {
+    for (const sc of data.sceneCuts) {
+      if (!await checkAndRelink(sc, 'path')) return changed;
+    }
+  }
   if (Array.isArray(data.externalAudioSources)) {
     for (const src of data.externalAudioSources) {
       if (!await checkAndRelink(src, 'path')) return changed;
@@ -998,6 +1012,7 @@ const Project = {
     setFps(data.dropFrame?String(data.fps||24)+'df':String(data.fps||24));
     State.projectCanvas=data.projectCanvas?{width:data.projectCanvas.width,height:data.projectCanvas.height}:null;
     State.recognitionTerms=normalizeRecognitionTerms(data.recognitionTerms);
+    State.sceneCuts=normalizeProjectSceneCuts(data.sceneCuts,{keepPaths:IS_DESKTOP});
     State.videoWidth=0; State.videoHeight=0;
     snapAllCuesToFrames();
     if(Array.isArray(data.tracks)&&data.tracks.length) State.tracks=data.tracks.map(_restoreSubtitleTrack);
@@ -1062,7 +1077,7 @@ const Project = {
     deselect('sub'); // 開啟專案後預設不選取任何字幕
     const playhead=data.playhead != null&&typeof data.playhead==='number' ? Math.max(0,data.playhead) : null;
     _projectLoadSession.createRestorePlan(generation,{clips:pendingClips,externalAudioSources:pendingExternal,playhead,mediaRelink});
-    emit('render:listTrackSel'); emit('render:all'); drawTimeline(); renderNotes();
+    emit('render:listTrackSel'); emit('render:all'); drawTimeline(); renderNotes(); emit('scenecuts:changed');
     emit('project:canvasChanged');
     return true;
   },

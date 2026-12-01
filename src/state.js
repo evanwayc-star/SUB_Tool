@@ -440,6 +440,7 @@ const State = {
   videoHeight: 0,
   projectCanvas: null, // null = source-derived canvas; explicit dimensions belong to the project.
   recognitionTerms: [],
+  sceneCuts: [],       // 隨專案保存的母素材來源切鏡紀錄（[{path,name,size,cuts:[{t,s}]}]），下次開啟免重算。
   muted:false, lastVol:1,
   mediaPath:null,
   clipboard:[],  // copied cues for paste

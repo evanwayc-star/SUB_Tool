@@ -55,6 +55,7 @@ function resetState() {
   State.exportIn = null;
   State.exportOut = null;
   State.projectCanvas = null;
+  State.sceneCuts = [];
   State.duration = 0;
   History.stack = [];
   History.hi = -1;
@@ -69,6 +70,14 @@ const FIELDS = [
     b: () => { State.recognitionTerms = ['台北', 'SUB Tool']; },
     read: () => State.recognitionTerms,
     expectA:['台北'], expectB:['台北', 'SUB Tool'],
+  },
+  {
+    name: 'sceneCuts（專案鏡頭切換標記）',
+    a: () => { State.sceneCuts = [{ name: 'a.mov', cuts: [{ t: 1.5, s: 0.72 }] }]; },
+    b: () => { State.sceneCuts = []; },
+    read: () => State.sceneCuts,
+    expectA: [{ name: 'a.mov', cuts: [{ t: 1.5, s: 0.72 }] }],
+    expectB: [],
   },
   {
     name: '專案畫布（自動與自訂）',
@@ -228,7 +237,7 @@ describe('快照欄位清單', () => {
     State.clips = [videoClip()];
     expect(Object.keys(History.snap()).sort()).toEqual([
       'audioProject', 'clipGeo', 'cues', 'dropFrame', 'exportIn', 'exportOut',
-      'externalAudioState', 'fps', 'notes', 'projectCanvas', 'recognitionTerms', 'trackCount', 'tracks', 'videoTracks',
+      'externalAudioState', 'fps', 'notes', 'projectCanvas', 'recognitionTerms', 'sceneCuts', 'trackCount', 'tracks', 'videoTracks',
     ]);
   });
 

@@ -42,7 +42,6 @@ import { renderPointerSeekControl, requestPointerSeek, timeToX, xToTime, snapTar
 import { getAsrSession, onAsrSessionChange } from './speech-recognition-session.js';
 import { getScreenTextSession, onScreenTextSessionChange } from './screen-text-session.js';
 import { initSceneCutPanel, renderSceneCutPanel } from './scene-cut-panel.js';
-import { pruneSceneCutStore } from './scene-cuts.js';
 import { togglePanel, bindOverlayDrag, keepPanelInViewport, renderQueueMonitorIndicator, renderAsrIndicator, bindScreenTextIndicator, renderProjectIdentity, renderCurrentTimecode, bindAudioEffectStatusView } from './ui.js';
 import { State, syncTrackCount, FPS_SET, snapFps, setFps, ensureTrackCount, trackVisible, videoTrackVisible, newId, DESK, IS_DESKTOP, isSel, cueSuffix, loadConfig, saveConfig, loadKeys, saveKeys, clearSelection, setSelection, deselect } from './state.js';
 import { Media, Wave } from './media.js';
@@ -97,8 +96,8 @@ video.addEventListener('progress',()=>previewStatusView.update());
 /* app.js 為協調層：訂閱各模組發送的事件並呼叫對應的渲染/指令函式。
    各模組只 emit、不再反向 import app.js，藉此切斷雙向相依。
    （函式宣告會被 hoist，於此處註冊安全；emit 為同步呼叫，語意不變。） */
-on('render:all', renderAll);
-on('project:identity', identity => { renderProjectIdentity(identity); pruneSceneCutStore(); renderSceneCutPanel(); });
+on('render:all', ()=>{ renderAll(); renderSceneCutPanel(); });
+on('project:identity', identity => { renderProjectIdentity(identity); renderSceneCutPanel(); });
 renderProjectIdentity(Project.identity());
 on('render:videoSub', renderVideoSub);
 on('render:listTrackSel', renderListTrackSel);

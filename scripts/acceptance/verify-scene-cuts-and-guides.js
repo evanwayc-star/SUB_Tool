@@ -37,7 +37,7 @@ function projectBytes(mediaPath, size) {
     app: 'SUB Tool',
     version: 3,
     media: { name: path.basename(mediaPath), size, path: mediaPath },
-    duration: 3,
+    duration: 4,
     fps: 25,
     tracks: [{ name: '軌道 1', visible: true, locked: false }],
     cues: [],
@@ -47,9 +47,9 @@ function projectBytes(mediaPath, size) {
       id: 'scenecut-acceptance-primary',
       name: path.basename(mediaPath),
       path: mediaPath,
-      dur: 3,
+      dur: 4,
       in: 0,
-      out: 3,
+      out: 4,
       offset: 0,
       vtrack: 0,
       fps: 25,
@@ -110,12 +110,13 @@ if (require.main === module) (async () => {
 
   execFileSync(ffmpeg, [
     '-hide_banner', '-loglevel', 'error', '-y',
-    '-f', 'lavfi', '-i', 'color=c=black:s=640x360:r=25:d=1',
+    '-f', 'lavfi', '-i', 'color=c=#19202a:s=640x360:r=25:d=1,drawbox=x=40:y=60:w=180:h=220:color=#2e3948@1:t=fill',
+    '-f', 'lavfi', '-i', 'color=c=#261b20:s=640x360:r=25:d=1,drawbox=x=400:y=80:w=190:h=200:color=#3d2c33@1:t=fill',
     '-f', 'lavfi', '-i', 'color=c=white:s=640x360:r=25:d=1',
     '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=1',
-    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=3',
-    '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0,format=yuv420p[v]',
-    '-map', '[v]', '-map', '3:a:0',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4',
+    '-filter_complex', '[0:v][1:v][2:v][3:v]concat=n=4:v=1:a=0,format=yuv420p[v]',
+    '-map', '[v]', '-map', '4:a:0',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '25',
     '-c:a', 'aac', '-b:a', '128k', '-shortest',
     fixturePath,
@@ -205,22 +206,22 @@ if (require.main === module) (async () => {
     await dispatchClick(client, await getRect(client, '#sceneCutDetectBtn'));
 
     await waitFor(
-      () => client.evaluate(`document.getElementById('sceneCutCountBadge')?.textContent === '2' && !document.getElementById('sceneCutCountBadge')?.hidden`),
-      '切鏡偵測完成並顯示 2 個切鏡點',
+      () => client.evaluate(`document.getElementById('sceneCutCountBadge')?.textContent === '3' && !document.getElementById('sceneCutCountBadge')?.hidden`),
+      '切鏡偵測完成並顯示 3 個切鏡點（含低亮度暗場切鏡）',
       20000,
     );
 
     const clipCutLines = await client.evaluate(`document.querySelectorAll('.clip-scene-cut-line').length`);
-    assert.equal(clipCutLines, 2, '視訊片段區塊內應繪製 2 條切鏡標記線');
+    assert.equal(clipCutLines, 3, '視訊片段區塊內應繪製 3 條切鏡標記線');
 
-    // 3. 驗證切鏡導航（跳往第 1 與第 2 個切鏡點：1.00s 與 2.00s）
+    // 3. 驗證切鏡導航（跳往第 1 個暗場切鏡 1.00s 與第 2 個切鏡 2.00s）
     await client.evaluate(`window.SUB.Media.seek(0); true`);
     await delay(200);
     const nextRect = await getRect(client, '#sceneCutNextBtn');
     await dispatchClick(client, nextRect);
     await delay(200);
     const firstJump = await client.evaluate(`window.SUB.Media.displayTime()`);
-    assert.ok(Math.abs(firstJump - 1.0) < 0.02, `第一次下一切鏡應跳至 1.00s，實際為 ${firstJump}`);
+    assert.ok(Math.abs(firstJump - 1.0) < 0.02, `第一次下一切鏡（暗場切鏡）應跳至 1.00s，實際為 ${firstJump}`);
 
     await dispatchClick(client, nextRect);
     await delay(200);
@@ -241,12 +242,36 @@ if (require.main === module) (async () => {
     const createdCue = await client.evaluate(`({ start: window.SUB.State.cues[0].start, end: window.SUB.State.cues[0].end })`);
     assert.ok(Math.abs(createdCue.start - 1.0) < 0.001, `0.92s 打點應自動貼齊至 1.00s 切鏡格，實際為 ${createdCue.start}`);
 
+    // 5. 驗證切鏡結果寫入 .subtool 專案檔，清除母素材快取後重開專案可直接還原切鏡，無須再次辨識
+    await client.evaluate(`window.SUB.Project.save()`);
+    const savedRaw = fs.readFileSync(projectPath);
+    const savedText = new TextDecoder('utf-16le').decode(savedRaw).replace(/^\uFEFF/, '');
+    const savedJson = JSON.parse(savedText);
+    assert.ok(Array.isArray(savedJson.sceneCuts) && savedJson.sceneCuts.length === 1, '.subtool 專案檔應包含 sceneCuts 欄位');
+    assert.ok(savedJson.sceneCuts[0].cuts.length >= 3, '.subtool 內的切鏡清單應包含已偵測切鏡點');
+
+    // 刪除 .subtool_Cache，確保後續還原完全來自專案檔而非外部快取
+    fs.rmSync(path.join(profileDir, '.subtool_Cache'), { recursive: true, force: true });
+
+    // 先清除目前畫面上的切鏡標記，再重新載入專案檔
+    await dispatchClick(client, await getRect(client, '#sceneCutClearBtn'));
+    await waitFor(() => client.evaluate(`document.querySelectorAll('.clip-scene-cut-line').length === 0`), '清除切鏡標記線', 5000);
+
+    const b64 = savedRaw.toString('base64');
+    await client.evaluate(`window.SUB.Project.loadDesktop({ path: ${JSON.stringify(projectPath)}, b64: ${JSON.stringify(b64)} }, () => true)`);
+    await waitFor(
+      () => client.evaluate(`Boolean(window.SUB?.State?.clips?.length === 1 && document.querySelectorAll('.clip-scene-cut-line').length === 3)`),
+      '重開 .subtool 專案後免重跑直接還原 3 條切鏡標記線',
+      20000,
+    );
+
     console.log(JSON.stringify({
       ok: true,
       appVersion,
       packaged: Boolean(PACKAGED_EXE),
       guideState,
       clipCutLines,
+      persistedCutRecords: savedJson.sceneCuts.length,
       jumps: [firstJump, secondJump],
       snappedCueStart: createdCue.start,
     }, null, 2));
