@@ -29,6 +29,8 @@ const actionCategories = [
       'nudge_right_5s': '播放點往右平移5秒',
       'prev_note': '跳至上一個備註',
       'next_note': '跳至下一個備註',
+      'prev_scene_cut': '跳至上一個鏡頭切換點',
+      'next_scene_cut': '跳至下一個鏡頭切換點',
       'seek_home': '回到開頭',
       'seek_end': '到達影片結尾',
     }

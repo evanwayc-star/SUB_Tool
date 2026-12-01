@@ -10,7 +10,7 @@
    所有播放控制、JKL 穿梭定時器與時碼導航邏輯，均封裝在 transport-controller 模組中。
    ============================================================================== */
 import { $, isTextEntry } from './dom.js';
-import { State, setSelection, deselect } from './state.js';
+import { State, IS_DESKTOP, setSelection, deselect } from './state.js';
 import { Media } from './media.js';
 import { selectCueSingle, deleteSelected, cancelSwapMode, refreshSelectionUI, filteredSubtitleCues } from './subtitles.js';
 import { sortCues, copyCues, pasteCues, shiftCueTimes } from './subtitle-model.js';
@@ -20,7 +20,8 @@ import { Project } from './project.js';
 import { History, recordHistory } from './history.js';
 import { addNote } from './notes.js';
 import { emit } from './events.js';
-import { setStatus, closeModal } from './ui.js';
+import { setStatus, openModal, closeModal, showToast } from './ui.js';
+import { openProcessMonitorDialog } from './process-monitor-dialog.js';
 import { matchAction } from './keybinding-engine.js';
 import {
   jklClear,
@@ -41,6 +42,7 @@ import {
   seekHome,
   seekEnd,
   jumpToNote,
+  jumpToSceneCut,
   jumpToFirstLastCue,
   jumpToAdjacentCue,
   jumpToCueInMinusFrames,
@@ -166,6 +168,11 @@ function handleWorkspaceKey(e) {
     if (modal.id === 'modalBg' && e.key === 'Escape') closeModal();
     return;
   }
+  if (IS_DESKTOP && e.key === 'Escape' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    void openProcessMonitorDialog({ openModal, closeModal, showToast });
+    return;
+  }
   if (e.target.matches?.('input, select, textarea') || isTextEntry(e.target)) return;
   // 影片段已選取：Del 刪除、Backspace 關閉前方空白、Esc 取消。
   // 上下鍵統一交給「媒體片段邊界」快捷鍵，讓已選取影片時也能跳到音訊片段邊界。
@@ -267,6 +274,8 @@ function handleWorkspaceKey(e) {
     case 'nudge_right_5s': e.preventDefault(); nudge(5); break;
     case 'prev_note': e.preventDefault(); jumpToNote(-1); break;
     case 'next_note': e.preventDefault(); jumpToNote(1); break;
+    case 'prev_scene_cut': e.preventDefault(); jumpToSceneCut(-1); break;
+    case 'next_scene_cut': e.preventDefault(); jumpToSceneCut(1); break;
     case 'seek_home': e.preventDefault(); seekHome(); break;
     case 'seek_end': e.preventDefault(); seekEnd(); break;
     case 'prev_frame': e.preventDefault(); stepFrame(-1, false); break;

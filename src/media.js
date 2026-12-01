@@ -1953,8 +1953,8 @@ const Media = {
         started:(sourceTime,timelineTime,prepared)=>this._playback.startFollowers(sourceTime,timelineTime,prepared)});
       notifyAudioTracks();
 
-      // Proxy has no embedded audio. Publish its selectable path only after
-      // every original channel is committed; waveform display may finish later.
+      // Single-file Proxy embeds audio for direct playback, while mpv switches
+      // only after every original channel is committed to the mixer.
       if(current())this._publishPreviewAssets(primary,res,current);
       failureLabel='波形準備失敗';
       if(await this._finishIngestWave(primary,audio,preparation,waveReady,current,recovery)&&current())

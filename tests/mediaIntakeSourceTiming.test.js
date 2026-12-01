@@ -431,13 +431,11 @@ describe.skipIf(!fs.existsSync(FFMPEG) || !fs.existsSync(FFPROBE))('母素材來
       expect(waveform.length / 4 / 4000).toBeCloseTo(3, codec === 'aac' ? 1 : 2);
       const proxy = await probe.describe(result.proxy);
       expect(proxy.duration).toBeCloseTo(3, 2);
-      if (mode === 'stream') {
-        expect(result.previewMix).toBe(true);
-        const preview = pcm(result.proxy);
-        if (audioDelay) expect(energy(preview, 0.001, 0.012)).toBeLessThan(.0002);
-        else expect(energy(preview, 0.001, 0.012, 440)).toBeGreaterThan(.075);
-        expect(energy(preview, 1.1, 1.8, 440)).toBeGreaterThan(.08);
-      }
+      if (mode === 'stream') expect(result.previewMix).toBe(true);
+      const preview = pcm(result.proxy);
+      if (audioDelay) expect(energy(preview, 0.1, 0.8)).toBeLessThan(.0002);
+      else if (mode === 'stream') expect(energy(preview, 0.001, 0.012, 440)).toBeGreaterThan(.075);
+      expect(energy(preview, 1.1, 1.8, 440)).toBeGreaterThan(.08);
       const reopened = createMediaIntakeRuntime(options);
       try { expect(await reopened.ingest(request)).toEqual({ cached: true,
         proxy: result.proxy, wave: result.wave, channels: result.channels }); }

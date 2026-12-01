@@ -92,6 +92,7 @@ export function buildVideoClipMenu(context, actions = {}) {
     locked = false,
     canReveal = false,
     canRecognizeScreenText = false,
+    canDetectSceneCuts = false,
     canSplit = false,
     trimmed = false,
     audioDetached = false,
@@ -111,6 +112,9 @@ export function buildVideoClipMenu(context, actions = {}) {
     action('seek_clip_start', '⏱ 播放頭移到此片段開頭', actions.seekStart),
     canRecognizeScreenText && !isImage && !frozen
       ? action('screen_text_recognition', '🔤 辨識畫面文字', actions.recognizeScreenText)
+      : null,
+    canDetectSceneCuts && !isImage && !frozen
+      ? action('detect_scene_cuts', '🎞 偵測鏡頭切換', actions.detectSceneCuts)
       : null,
   ], { separator: false });
 

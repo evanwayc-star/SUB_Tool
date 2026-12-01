@@ -29,6 +29,8 @@ import { openScreenTextRecognitionDialog } from './screen-text-recognition-dialo
 import { screenTextSourcePath } from './screen-text-recognition.js';
 import { openHardLimiterDialog } from './audio-normalizer-dialog.js';
 import { requestPointerSeek } from './timeline-interaction-engine.js';
+import { ASPECT_GUIDE_PRESETS, normalizePreviewGuides } from './preview-guides.js';
+import { clipSceneCutSourceKey } from './scene-cuts.js';
 import { lastSourceFrameIndex } from '../shared/clip-visual.cjs';
 import {
   buildAudioClipMenu,
@@ -184,8 +186,54 @@ function showPlayerMenu(x,y){
   items.push({sep:true},{label:'自訂速度…',act:setCustomPlayerSpeed});
   showCtx(x,y,items);
 }
+async function setCustomSubtitleBaseline(){
+  const current = normalizePreviewGuides(State.previewGuides).subtitleBaselineY;
+  const raw = await promptModal(
+    '設定字幕基準線位置',
+    '輸入垂直位置百分比 Y（5–98%，例如 88 對齊底部字帶）',
+    String(current),
+    { placeholder: '例如 85、88 或 90', okLabel: '套用' }
+  );
+  if (raw == null) return;
+  const value = Number(String(raw).replace(/[%\s]/g, ''));
+  if (!Number.isFinite(value) || value < 5 || value > 98) {
+    showToast('基準線位置需介於 5% 和 98% 之間');
+    return;
+  }
+  emit('previewGuides:apply', { subtitleBaseline: true, subtitleBaselineY: Math.round(value * 10) / 10 });
+}
+function showSafeFrameMenu(x, y){
+  const g = normalizePreviewGuides(State.previewGuides);
+  const items = [
+    { heading: true, label: '畫面參考線（僅預覽，不燒入匯出）' },
+    { label: '顯示畫面參考線（Ctrl+H）', checked: !!State.safeFrame, act: () => emit('action', 'safe-frame') },
+    { sep: true },
+    { heading: true, label: '安全區與構圖' },
+    { label: '100% 畫布邊界', checked: g.frame100, act: () => emit('previewGuides:apply', { frame100: !g.frame100 }) },
+    { label: '90% 動作安全框（Action Safe）', checked: g.actionSafe90, act: () => emit('previewGuides:apply', { actionSafe90: !g.actionSafe90 }) },
+    { label: '80% 字幕安全框（Title Safe）', checked: g.titleSafe80, act: () => emit('previewGuides:apply', { titleSafe80: !g.titleSafe80 }) },
+    { label: '中心十字線', checked: g.centerCross, act: () => emit('previewGuides:apply', { centerCross: !g.centerCross }) },
+    { label: '三分構圖線（九宮格）', checked: g.thirdsGrid, act: () => emit('previewGuides:apply', { thirdsGrid: !g.thirdsGrid }) },
+    { sep: true },
+    { heading: true, label: '遮幅比例（Aspect Guide）' },
+    ...ASPECT_GUIDE_PRESETS.map(preset => ({
+      label: preset.label,
+      checked: g.aspectRatio === preset.id,
+      act: () => emit('previewGuides:apply', { aspectRatio: preset.id }),
+    })),
+    { label: '遮幅外壓暗黑幕', checked: g.aspectMask, act: () => emit('previewGuides:apply', { aspectMask: !g.aspectMask }) },
+    { sep: true },
+    { heading: true, label: '字幕高度參考' },
+    { label: `顯示字幕基準線（Y = ${g.subtitleBaselineY}%）`, checked: g.subtitleBaseline, act: () => emit('previewGuides:apply', { subtitleBaseline: !g.subtitleBaseline }) },
+    { label: '設定字幕基準線位置…', act: () => setCustomSubtitleBaseline() },
+    { sep: true },
+    { label: '還原預設參考線', act: () => emit('previewGuides:apply', { __reset: true }) },
+  ];
+  showCtx(x, y, items);
+}
 $('videoWrap')?.addEventListener('contextmenu',e=>{ e.preventDefault(); });
 $('speedIndicator')?.addEventListener('contextmenu',e=>{ e.preventDefault(); e.stopPropagation(); showPlayerMenu(e.clientX,e.clientY); });
+$('safeFrameBtn')?.addEventListener('contextmenu',e=>{ e.preventDefault(); e.stopPropagation(); showSafeFrameMenu(e.clientX,e.clientY); });
 
 /* 字幕右鍵：移到軌道 / 上下新增 / 刪除 */
 function confirmMerge(cue,dir){
@@ -661,6 +709,7 @@ function tlContextMenuHandler(e){
       locked:isLocked,
       canReveal:IS_DESKTOP&&!!filePath,
       canRecognizeScreenText:IS_DESKTOP&&!!recognitionPath,
+      canDetectSceneCuts:!isImg&&!Seq.isFrozen(c)&&!!clipSceneCutSourceKey(c,State),
       canSplit:Seq.editClipAt(pt)===c,
       trimmed,
       audioDetached:!!c.audioDetached,
@@ -676,6 +725,7 @@ function tlContextMenuHandler(e){
       seekStart:()=>{ requestPointerSeek(c.offset); emit('playhead:ensure'); },
       recognizeScreenText:()=>openScreenTextRecognitionDialog(c,
         ()=>owns.isCurrent() && !Seq.isStill(c) && screenTextSourcePath(c)===recognitionPath, ownsWorkspace),
+      detectSceneCuts:()=>{ if(ownsWorkspace()) emit('sceneCuts:detectClip', c); },
       splitAtPlayhead:()=>{ if(owns() && Seq.editClipAt(pt)===c) Media.splitClipAt(pt); },
       editDuration:()=>showClipDuration(c),
       editSpeed:()=>showClipSpeed(c),

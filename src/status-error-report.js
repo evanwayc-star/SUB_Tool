@@ -3,8 +3,128 @@ import { $ } from './dom.js';
 const entries=[];
 const limit=100;
 const detailEntries=new WeakMap();
+const copyTimers=new WeakMap();
+const IPC_ERROR_PREFIX=/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i;
+let currentAttempt=0;
+let lastAnnouncement='';
+let activeCopyButton=null;
+
+function normalizeCause(text){
+  return String(text||'').trim().replace(IPC_ERROR_PREFIX,'').trim();
+}
+
+function extractSourceName(label){
+  const separator=label.indexOf('：');
+  if(separator<=0)return null;
+  const prefix=label.slice(0,separator).trim();
+  return /\.[a-z0-9]{2,5}$/i.test(prefix)?prefix:null;
+}
+
+function entryContext({message,detail,labels}){
+  const context=labels.filter(label=>label!==message);
+  if(detail&&detail!==message&&!context.includes(detail))context.push(detail);
+  return context;
+}
+
+export function formatStatusErrorReport(){
+  return entries.map(entry=>{
+    const lines=[
+      entry.at.toLocaleString('zh-TW',{hour12:false}),
+      entry.message,
+    ];
+    const context=entryContext(entry);
+    if(context.length)lines.push('技術詳情',context.join('\n'));
+    return lines.join('\n');
+  }).join('\n\n');
+}
+
+export function separateStatusErrorAttempt(){
+  currentAttempt++;
+}
+
+function legacyCopy(text){
+  const previousFocus=document.activeElement;
+  const field=Object.assign(document.createElement('textarea'),{value:text});
+  field.setAttribute('readonly','');
+  field.style.cssText='position:fixed;inset-block-start:0;opacity:0';
+  document.body.append(field);
+  field.select();
+  try{
+    return document.execCommand?.('copy')===true;
+  }catch{
+    return false;
+  }finally{
+    field.remove();
+    previousFocus?.focus?.({preventScroll:true});
+  }
+}
+
+function reportCopyOutcome(button,ok){
+  const tip=$('statusErrorCopyTip');
+  clearTimeout(copyTimers.get(button));
+  button.removeAttribute('data-copied');
+  button.removeAttribute('data-failed');
+  let message=ok?'已複製全部錯誤訊息':'複製失敗，請重試';
+  if(message===lastAnnouncement)message+='\u00A0';
+  lastAnnouncement=message;
+  if(tip){
+    tip.textContent='';
+    tip.removeAttribute('data-visible');
+  }
+  void button.offsetWidth;
+  button.setAttribute(ok?'data-copied':'data-failed','');
+  requestAnimationFrame(()=>{
+    if(!button.isConnected||!tip?.isConnected)return;
+    tip.textContent=message;
+    tip.setAttribute('data-visible','');
+  });
+  copyTimers.set(button,setTimeout(()=>{
+    button.removeAttribute('data-copied');
+    button.removeAttribute('data-failed');
+    if(tip){
+      tip.removeAttribute('data-visible');
+      tip.textContent='';
+    }
+  },2000));
+}
+
+async function copyStatusErrors(button,target){
+  const text=entries.length?formatStatusErrorReport():(target?.innerText||'').trim();
+  if(!text)return;
+  try{
+    if(!navigator.clipboard?.writeText)throw new Error('Clipboard unavailable');
+    await navigator.clipboard.writeText(text);
+    reportCopyOutcome(button,true);
+  }catch{
+    reportCopyOutcome(button,legacyCopy(text));
+  }
+}
+
+if(typeof window!=='undefined'&&typeof document!=='undefined'){
+  if('CommandEvent' in window){
+    document.addEventListener('command',event=>{
+      if(event.command==='--copy-errors'&&event.source===activeCopyButton){
+        void copyStatusErrors(event.source,event.target);
+      }
+    },true);
+  }else{
+    document.addEventListener('click',event=>{
+      if(event.defaultPrevented)return;
+      const button=event.target?.closest?.('button[command="--copy-errors"]');
+      if(!button||button!==activeCopyButton)return;
+      const target=document.getElementById(button.getAttribute('commandfor'));
+      if(target)void copyStatusErrors(button,target);
+    });
+  }
+}
+
+function syncCopyButton(){
+  const copyBtn=$('statusErrorCopyBtn');
+  if(copyBtn)copyBtn.disabled=!entries.length;
+}
 
 function renderReport(){
+  syncCopyButton();
   const list=$('statusErrorList');
   if(!list)return;
   if(!entries.length){
@@ -15,7 +135,7 @@ function renderReport(){
   }
   const expanded=new Set(Array.from(list.querySelectorAll('details[open]'),view=>detailEntries.get(view)));
   const rows=entries.map(entry=>{
-    const {at,message,detail,labels}=entry;
+    const {at,message}=entry;
     const row=document.createElement('li');
     const time=document.createElement('time');
     time.dateTime=at.toISOString();
@@ -23,8 +143,7 @@ function renderReport(){
     const summary=document.createElement('strong');
     summary.textContent=message;
     row.append(time,summary);
-    const context=labels.filter(label=>label!==message);
-    if(detail&&detail!==message)context.push(detail);
+    const context=entryContext(entry);
     if(context.length){
       const details=document.createElement('details');
       details.open=expanded.has(entry);
@@ -50,12 +169,22 @@ export function recordStatusError(message,detail){
   const marker=/\[LOG_PATH\]((?:[a-z]:[\\/]|\\\\|\/)[^\r\n]+?)\[\/LOG_PATH\]/i;
   const inline=summary.match(marker);
   const logPath=(diagnostic.match(marker)||inline)?.[1];
-  const previous=logPath?entries.findIndex(entry=>entry.logPath===logPath):-1;
-  const entry=previous>=0?entries.splice(previous,1)[0]:{labels:[],detail:'',logPath};
   const label=inline?summary.slice(0,inline.index).replace(/[：:\s]+$/u,'').trim():summary;
-  if(label&&!entry.labels.includes(label))entry.labels.push(label);
-  entry.at=new Date();
-  if(!entry.message||!inline)entry.message=label||'FFmpeg 工作失敗';
+  const cleanLabel=label.replace(/：Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i,'：');
+  const cause=logPath?'':normalizeCause(diagnostic);
+  const sourceName=extractSourceName(cleanLabel);
+  const now=new Date();
+  let previous=logPath?entries.findIndex(entry=>entry.logPath===logPath):-1;
+  if(previous<0&&cause){
+    previous=entries.findIndex(entry=>!entry.logPath&&entry.attempt===currentAttempt
+      &&entry.cause===cause&&(now.getTime()-entry.at.getTime())<1500
+      &&(!sourceName||!entry.sourceName||sourceName===entry.sourceName));
+  }
+  const entry=previous>=0?entries.splice(previous,1)[0]:{labels:[],detail:'',logPath,cause,sourceName,attempt:currentAttempt};
+  if(sourceName&&!entry.sourceName)entry.sourceName=sourceName;
+  if(cleanLabel&&!entry.labels.includes(cleanLabel))entry.labels.push(cleanLabel);
+  entry.at=now;
+  if(!entry.message||!inline)entry.message=cleanLabel||'FFmpeg 工作失敗';
   const evidence=diagnostic||(inline?summary.slice(inline.index):'');
   if(evidence.length>entry.detail.length)entry.detail=evidence;
   entries.unshift(entry);
@@ -71,6 +200,34 @@ export function recordStatusError(message,detail){
 }
 
 export function openStatusErrorReport(openModal){
-  openModal('錯誤回報','<ol class="status-error-list" id="statusErrorList" aria-label="本次使用的錯誤，最新在前"></ol>',undefined,{width:'min(560px, 94vw)'});
+  let session=null;
+  session=openModal(
+    '錯誤回報',
+    '<ol class="status-error-list" id="statusErrorList" aria-label="本次使用的錯誤，最新在前"></ol>',
+    [
+      {label:'複製訊息',id:'statusErrorCopyBtn',className:'status-error-copy-btn',act:null},
+      {label:'關閉',primary:true,enterDefault:true,act:()=>session?.close()},
+    ],
+    {width:'min(560px, 94vw)'},
+  );
+  const copyBtn=$('statusErrorCopyBtn'),foot=$('modalFoot');
+  activeCopyButton=copyBtn||null;
+  if(copyBtn){
+    copyBtn.setAttribute('command','--copy-errors');
+    copyBtn.setAttribute('commandfor','statusErrorList');
+    const icon=document.createElement('span');
+    icon.className='status-error-copy-icon';
+    icon.setAttribute('aria-hidden','true');
+    icon.innerHTML='<svg class="icon-copy" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"/></svg>'+
+      '<svg class="icon-check" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8.5 3.2 3.2L13 4.8"/></svg>';
+    copyBtn.prepend(icon);
+  }
+  if(foot&&copyBtn){
+    const tip=document.createElement('span');
+    tip.id='statusErrorCopyTip';
+    tip.className='status-error-copy-tip';
+    tip.setAttribute('role','status');
+    foot.insertBefore(tip,copyBtn);
+  }
   renderReport();
 }

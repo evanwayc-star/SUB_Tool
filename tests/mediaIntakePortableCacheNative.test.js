@@ -14,7 +14,8 @@ const require = createRequire(import.meta.url);
 const { FileAuthority } = require('../electron/file-authority.js');
 const { createMediaIntakeRuntime, cacheKeyFor } = require('../electron/media-intake-runtime.js');
 const { createMediaProbe } = require('../electron/media-probe.js');
-const { createFFmpegExecution } = require('../electron/ffmpeg-execution-engine.js');
+const { buildIngestArgs, createFFmpegExecution } = require('../electron/ffmpeg-execution-engine.js');
+const { encodeCheckpointedProxy } = require('../electron/preview-proxy-checkpoints.js');
 const { ffmpeg, ffprobe } = nativeTestTools();
 
 function run(args) {
@@ -69,7 +70,7 @@ it.skipIf(!fs.existsSync(ffmpeg) || !fs.existsSync(ffprobe))('40 分鐘 NTSC 長
     expect(result.cached).toBe(false);
     expect(new Set(partPaths).size).toBe(Math.ceil(duration / 120));
     const video = await probe.describe(result.proxy);
-    expect(streamTags(result.proxy)).toEqual(['avc1']);
+    expect(streamTags(result.proxy)).toEqual(['avc1', 'mp4a']);
     const packets = spawnSync(ffprobe, ['-v', 'error', '-select_streams', 'v:0', '-show_packets',
       '-show_entries', 'packet=pts', '-of', 'csv=p=0', result.proxy], {windowsHide: true, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024});
     expect(packets.error || packets.status, packets.stderr).toBe(0);
@@ -86,7 +87,7 @@ it.skipIf(!fs.existsSync(ffmpeg) || !fs.existsSync(ffprobe))('40 分鐘 NTSC 長
       }
     }
     expect(result.channels).toHaveLength(1);
-    for (const file of [source, result.channels[0].file, result.wave]) {
+    for (const file of [source, result.proxy, result.channels[0].file, result.wave]) {
       for (const [seek, audible] of [[2399.5,false],[2401.5,true]]) {
         const bytes = run(['-ss', String(seek), '-i', file, '-map', '0:a:0', '-t', '0.125',
           '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1']);
@@ -182,7 +183,7 @@ it.skipIf(!fs.existsSync(ffmpeg)||!fs.existsSync(ffprobe)).each(['pcm_s16le','aa
     const resumed=await next.ingest(request);
     expect(calls.filter(args=>args.includes('-enc_time_base'))).toHaveLength(1);
     expect(messages).toContain('Proxy 分段 3/4（沿用 3 段）');
-    expect(streamTags(resumed.proxy)).toEqual(['avc1']);
+    expect(streamTags(resumed.proxy)).toEqual(['avc1', 'mp4a']);
     const times=file=>JSON.parse(spawnSync(ffprobe,['-v','error','-select_streams','v:0','-show_frames',
       '-show_entries','frame=pts_time','-of','json',file],{encoding:'utf8',windowsHide:true}).stdout).frames.map(frame=>Number(frame.pts_time));
     expect(times(resumed.proxy)).toEqual(times(direct.proxy));
@@ -393,5 +394,130 @@ it.skipIf(!fs.existsSync(ffmpeg) || !fs.existsSync(ffprobe)).each([
       throw new Error('拒絕清除未核對的可攜原生快取測試目錄');
     }
     fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+}, 30000);
+
+it.skipIf(!fs.existsSync(ffmpeg) || !fs.existsSync(ffprobe))('父目錄含 # 與 % 等 URL 特殊字元時，原生 FFmpeg concat 仍能正確合併分段並產出可解碼的 Proxy 與聲道', async () => {
+  const base = fs.realpathSync(tmpdir());
+  const dir = fs.mkdtempSync(path.join(base, 'subtool-proxy-hash-'));
+  let execution, probe;
+  try {
+    const projectDir = path.join(dir, '#Mighty Trucks 100%', 'Original');
+    const cacheDir = path.join(projectDir, '.subtool_Cache', 'bucket-1');
+    const staging = path.join(cacheDir, 'generation-1');
+    fs.mkdirSync(staging, { recursive: true });
+    const src = path.join(projectDir, 'MightyTrucks_24p.mov');
+    const proxy = path.join(staging, 'proxy.mp4');
+    const channelFile = path.join(staging, 'ch_0.m4a');
+
+    run([
+      '-y', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=24:d=4',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=4',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', src,
+    ]);
+
+    probe = createMediaProbe({ executable: ffprobe });
+    execution = createFFmpegExecution({ getFFmpegPath: () => ffmpeg, getUserDataDir: () => dir });
+    const video = (await probe.describe(src)).video;
+    const args = buildIngestArgs({
+      src, needsProxy: true, proxyPath: proxy, encoder: 'libx264', video,
+      channels: [{ file: channelFile }], chMaps: ['0:a:0'],
+    });
+    const plan = { dir: cacheDir, args, meta: { proxy }, assertRetryOwner() {} };
+
+    await encodeCheckpointedProxy({
+      plan,
+      request: { src, duration: 4 },
+      video,
+      sourceContent: { sha256: 'hash-dir-source' },
+      seconds: 1,
+      describe: file => probe.describe(file),
+      verify() {},
+      progress() {},
+      execute: (execArgs, overrides) => execution.execute(execArgs, {
+        executionKind: 'direct', deferTerminal: true, jobId: 'hash-test', ...overrides,
+      }),
+    });
+
+    expect(fs.existsSync(proxy)).toBe(true);
+    expect(fs.existsSync(channelFile)).toBe(true);
+    const probed = await probe.describe(proxy);
+    expect(probed.video?.width).toBe(64);
+    expect(probed.video?.height).toBe(48);
+    expect(probed.duration).toBeGreaterThan(3.8);
+    expect(probed.duration).toBeLessThan(4.2);
+
+    const frame = run(['-ss', '3.5', '-i', proxy, '-vf', 'scale=1:1', '-frames:v', '1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']);
+    expect(frame.length).toBe(3);
+    const [r, g, b] = frame;
+    expect(b).toBeGreaterThan(180);
+    expect(r).toBeLessThan(60);
+    expect(g).toBeLessThan(60);
+  } finally {
+    await execution?.cancelAllAndWait();
+    await probe?.cancelAllAndWait();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 30000);
+
+it.skipIf(!fs.existsSync(ffmpeg) || !fs.existsSync(ffprobe))('桌面單檔 Proxy 模式以單次 FFmpeg 產出同時含畫面與聲音的完整 MP4 且不留下分段檔', async () => {
+  const base = fs.realpathSync(tmpdir());
+  const dir = fs.mkdtempSync(path.join(base, 'subtool-proxy-single-av-'));
+  let runtime, execution, probe;
+  try {
+    const projectDir = path.join(dir, '#Mighty Trucks Single');
+    const cacheRoot = path.join(dir, 'cache');
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.mkdirSync(cacheRoot, { recursive: true });
+    const src = path.join(projectDir, 'feature.mov');
+
+    run([
+      '-y', '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=24:d=5',
+      '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=5',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le',
+      '-timecode', '01:00:00:00', src,
+    ]);
+
+    probe = createMediaProbe({ executable: ffprobe });
+    execution = createFFmpegExecution({ getFFmpegPath: () => ffmpeg, getUserDataDir: () => dir });
+    const fileAuthority = new FileAuthority({ internalDirectories: [cacheRoot, dir] });
+    fileAuthority.grantTrustedFile(src);
+    let executeCalls = 0;
+    runtime = createMediaIntakeRuntime({
+      cacheRoot,
+      tempRoot: dir,
+      allowSidecarCache: false,
+      backgroundWaveforms: true,
+      proxyCheckpointSeconds: 1,
+      fileAuthority,
+      describeVideo: async file => (await probe.describe(file)).video,
+      describeAudio: async file => (await probe.describe(file)).audio,
+      ffmpegExecution: {
+        execute: (args, opts) => {
+          executeCalls++;
+          return execution.execute(args, opts);
+        },
+      },
+    });
+
+    const info = await probe.describe(src);
+    const result = await runtime.ingest({ src, duration: info.duration, needsProxy: true, audio: info.audio });
+    expect(executeCalls).toBe(1);
+    expect(fs.existsSync(result.proxy)).toBe(true);
+    const allCacheFiles = fs.readdirSync(cacheRoot, { recursive: true }).map(String);
+    expect(allCacheFiles.some(name => name.includes('proxy-part-'))).toBe(false);
+    expect(streamTags(result.proxy)).toEqual(['avc1', 'mp4a']);
+
+    const pcm = run(['-ss', '1.0', '-i', result.proxy, '-map', '0:a:0', '-t', '0.25', '-ac', '1', '-ar', '8000', '-f', 's16le', 'pipe:1']);
+    let peak = 0;
+    for (let i = 0; i + 1 < pcm.length; i += 2) {
+      peak = Math.max(peak, Math.abs(pcm.readInt16LE(i)));
+    }
+    expect(peak).toBeGreaterThan(4000);
+  } finally {
+    await runtime?.close();
+    await execution?.cancelAllAndWait();
+    await probe?.cancelAllAndWait();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 }, 30000);

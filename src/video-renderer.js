@@ -23,6 +23,14 @@ import { refreshSelectionUI, selectCueSingle } from './subtitles.js';
 import { subtitlePreviewIndex } from './subtitle-preview-index.js';
 import { setMediaElementSource } from './media-intake-engine.js';
 import { projectCanvasSize, projectCanvasRect } from './project-canvas.js';
+import {
+  ASPECT_GUIDE_PRESETS,
+  DEFAULT_PREVIEW_GUIDES,
+  normalizePreviewGuides,
+  computeAspectGuideBox,
+  describePreviewGuidesSummary,
+  buildMpvPreviewGuideEvents,
+} from './preview-guides.js';
 
 let _mpvSubT=null;
 let _lastMpvSubSend=0;
@@ -67,21 +75,17 @@ export function refreshMpvSubs(revealAfter=false, live=false){
         assStr = toASSFromState(cs);
       }
       if(State.safeFrame) {
-        const sf = [];
         const duration = Math.max(State.duration || 0, c?.out || 0);
         const end = State.presetEdit ? duration : (duration - timing.clock.origin) / timing.clock.speed;
         const safeEnd = secToASS(Math.max(35999.99, end + 1));
-        // 以 1920x1080 畫布為基準產生四邊矩形邊框
-        // 100%
-        sf.push(`Dialogue: 0,0:00:00.00,${safeEnd},Default,,0,0,0,,{\\an7\\pos(0,0)\\p1\\1a&HFF&\\3c&HFFA300&\\3a&H00&\\bord2}m 2 2 l 1918 2 l 1918 1078 l 2 1078`);
-        // 90%
-        sf.push(`Dialogue: 0,0:00:00.00,${safeEnd},Default,,0,0,0,,{\\an7\\pos(0,0)\\p1\\1a&HFF&\\3c&HFFFFFF&\\3a&H77&\\bord1}m 96 54 l 1824 54 l 1824 1026 l 96 1026`);
-        // 80%
-        sf.push(`Dialogue: 0,0:00:00.00,${safeEnd},Default,,0,0,0,,{\\an7\\pos(0,0)\\p1\\1a&HFF&\\3c&H5ADCF0&\\3a&H55&\\bord2}m 192 108 l 1728 108 l 1728 972 l 192 972`);
-        // 中心十字線 (垂直、水平)
-        sf.push(`Dialogue: 0,0:00:00.00,${safeEnd},Default,,0,0,0,,{\\an7\\pos(960,0)\\p1\\1c&HFFFFFF&\\1a&H77&\\bord0}m -1 0 l 1 0 l 1 1080 l -1 1080`);
-        sf.push(`Dialogue: 0,0:00:00.00,${safeEnd},Default,,0,0,0,,{\\an7\\pos(0,540)\\p1\\1c&HFFFFFF&\\1a&H77&\\bord0}m 0 -1 l 1920 -1 l 1920 1 l 0 1`);
-        assStr += '\n' + sf.join('\n') + '\n';
+        const canvas = projectCanvasSize();
+        const sf = buildMpvPreviewGuideEvents({
+          guides: State.previewGuides,
+          safeEnd,
+          canvasWidth: canvas.width,
+          canvasHeight: canvas.height,
+        });
+        if (sf.length) assStr += '\n' + sf.join('\n') + '\n';
       }
       const applied=await getPlayerAdapter().subSet(assStr,State.presetEdit ? null : timing.clock);
       // 只在拖曳結束時才重新露出 mpv/libass 字幕，避免舊位置與 DOM 預覽重疊。
@@ -165,19 +169,24 @@ export function _stageRect(){
   if(!_videoWrap) return null;
   return projectCanvasRect(_videoWrap.clientWidth,_videoWrap.clientHeight);
 }
-/* 安全框（v4.33）：90%／80% 安全區＋中心十字線，疊在 videoWrap 上供構圖參考。
+/* 安全框與遮幅參考線：90%／80% 安全區、中心十字、三分線、遮幅與字幕基準線，疊在 videoWrap 上供構圖參考。
    ── 僅預覽：畫在獨立的 #safeFrame，【不】經 ffmpeg 燒入匯出。
    ── 對齊影片實際顯示區 _stageRect()（與字幕層同一個框），不同比例的片都貼合畫面。
    由 renderVideoSub 每幀呼叫（rafLoop／resize／seek 都會觸發）→ 自動跟著畫面對齊。 */
 const _safeFrame = $('safeFrame');
+function syncSafeFrameButtonState(){
+  const btn = $('safeFrameBtn');
+  if(!btn) return;
+  btn.classList.toggle('active', !!State.safeFrame);
+  btn.setAttribute('aria-pressed', String(!!State.safeFrame));
+}
 export function drawSafeFrame(){
   if(!_safeFrame) return;
   const on = !!State.safeFrame;
   _safeFrame.classList.toggle('on', on);
   if(!on) return;
-  
+
   const r = _stageRect(); if(!r || !r.w || !r.h) return;
-  // 將 safeFrame 對齊畫面顯示區 _stageRect()
   const key = r.x+'|'+r.y+'|'+r.w+'|'+r.h;
   if(_safeFrame.dataset.rect !== key){
     _safeFrame.dataset.rect = key;
@@ -186,13 +195,80 @@ export function drawSafeFrame(){
     st.width = r.w+'px'; st.height = r.h+'px';
     st.right = 'auto'; st.bottom = 'auto'; st.margin = '0';
   }
+
+  const g = normalizePreviewGuides(State.previewGuides);
+  const canvas = projectCanvasSize();
+  const guideSig = `${canvas.width}x${canvas.height}|${g.frame100 ? 1 : 0}${g.actionSafe90 ? 1 : 0}${g.titleSafe80 ? 1 : 0}${g.centerCross ? 1 : 0}${g.thirdsGrid ? 1 : 0}|${g.aspectRatio}|${g.aspectMask ? 1 : 0}|${g.subtitleBaseline ? g.subtitleBaselineY : 'off'}`;
+  if(_safeFrame.dataset.guideSig === guideSig) return;
+  _safeFrame.dataset.guideSig = guideSig;
+
+  const setHidden = (id, hidden) => { const el = $(id); if (el) el.hidden = !!hidden; return el; };
+  setHidden('sf100', !g.frame100);
+  setHidden('sf90', !g.actionSafe90);
+  setHidden('sf80', !g.titleSafe80);
+  setHidden('sfCx', !g.centerCross);
+  setHidden('sfCy', !g.centerCross);
+  setHidden('sfThirds', !g.thirdsGrid);
+
+  const aspect = computeAspectGuideBox(g.aspectRatio, canvas.width, canvas.height);
+  const aspectEl = setHidden('sfAspect', !aspect);
+  const maskA = $('sfMaskA'), maskB = $('sfMaskB');
+  if (aspect && aspectEl) {
+    aspectEl.style.left = `${aspect.leftPct}%`;
+    aspectEl.style.top = `${aspect.topPct}%`;
+    aspectEl.style.width = `${aspect.widthPct}%`;
+    aspectEl.style.height = `${aspect.heightPct}%`;
+    const tag = $('sfAspectTag');
+    if (tag) tag.textContent = aspect.id;
+    const showMasks = g.aspectMask && aspect.barSizePct > 0;
+    if (maskA && maskB) {
+      maskA.hidden = !showMasks;
+      maskB.hidden = !showMasks;
+      if (showMasks && aspect.mode === 'letterbox') {
+        Object.assign(maskA.style, { left: '0%', top: '0%', width: '100%', height: `${aspect.barSizePct}%` });
+        Object.assign(maskB.style, { left: '0%', top: `${100 - aspect.barSizePct}%`, width: '100%', height: `${aspect.barSizePct}%` });
+      } else if (showMasks && aspect.mode === 'pillarbox') {
+        Object.assign(maskA.style, { left: '0%', top: '0%', width: `${aspect.barSizePct}%`, height: '100%' });
+        Object.assign(maskB.style, { left: `${100 - aspect.barSizePct}%`, top: '0%', width: `${aspect.barSizePct}%`, height: '100%' });
+      }
+    }
+  } else {
+    if (maskA) maskA.hidden = true;
+    if (maskB) maskB.hidden = true;
+  }
+
+  const baseEl = setHidden('sfBaseline', !g.subtitleBaseline);
+  if (g.subtitleBaseline && baseEl) {
+    baseEl.style.top = `${g.subtitleBaselineY}%`;
+    const baseTag = $('sfBaselineTag');
+    if (baseTag) baseTag.textContent = `Y ${g.subtitleBaselineY}%`;
+  }
 }
 export function toggleSafeFrame(){
   State.safeFrame = !State.safeFrame;
-  $('safeFrameBtn')?.classList.toggle('active', State.safeFrame);
+  syncSafeFrameButtonState();
   drawSafeFrame(); saveConfig(); refreshMpvSubs();
-  showToast(State.safeFrame ? '安全框：開（100%／90%／80%＋中心十字）' : '安全框：關');
+  showToast(describePreviewGuidesSummary(State.previewGuides, State.safeFrame));
 }
+export function updatePreviewGuides(patch = {}, { enableOverlay = true, silent = false } = {}){
+  State.previewGuides = normalizePreviewGuides({ ...State.previewGuides, ...patch });
+  if (enableOverlay && !State.safeFrame) State.safeFrame = true;
+  syncSafeFrameButtonState();
+  drawSafeFrame(); saveConfig(); refreshMpvSubs();
+  if (!silent) showToast(describePreviewGuidesSummary(State.previewGuides, State.safeFrame));
+}
+export function resetPreviewGuides(){
+  State.previewGuides = { ...DEFAULT_PREVIEW_GUIDES };
+  State.safeFrame = true;
+  syncSafeFrameButtonState();
+  drawSafeFrame(); saveConfig(); refreshMpvSubs();
+  showToast(describePreviewGuidesSummary(State.previewGuides, State.safeFrame));
+}
+on('previewGuides:apply', patch => {
+  if (patch && patch.__reset) resetPreviewGuides();
+  else updatePreviewGuides(patch);
+});
+export { ASPECT_GUIDE_PRESETS };
 
 /* 時間碼浮水印：純播放器監看疊層，不經 ASS／ffmpeg，因此不會被燒進輸出檔。
    一般預覽用 DOM；MPV 原生畫面蓋在 DOM 上方時，改送到透明的 MPV guide 視窗。 */

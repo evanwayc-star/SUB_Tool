@@ -79,11 +79,21 @@
           <canvas class="preview-canvas" id="previewCanvas"></canvas>
           <div class="preview-fade" id="previewFade"></div>
           <div class="safe-frame" id="safeFrame">
-            <div class="sf-100"></div>
-            <div class="sf-90"></div>
-            <div class="sf-80"></div>
-            <div class="sf-cx"></div>
-            <div class="sf-cy"></div>
+            <div class="sf-mask sf-mask-a" id="sfMaskA" hidden></div>
+            <div class="sf-mask sf-mask-b" id="sfMaskB" hidden></div>
+            <div class="sf-aspect" id="sfAspect" hidden><span class="sf-guide-tag" id="sfAspectTag"></span></div>
+            <div class="sf-thirds" id="sfThirds" hidden>
+              <div class="sf-third-line sf-third-v1"></div>
+              <div class="sf-third-line sf-third-v2"></div>
+              <div class="sf-third-line sf-third-h1"></div>
+              <div class="sf-third-line sf-third-h2"></div>
+            </div>
+            <div class="sf-100" id="sf100"></div>
+            <div class="sf-90" id="sf90"></div>
+            <div class="sf-80" id="sf80"></div>
+            <div class="sf-cx" id="sfCx"></div>
+            <div class="sf-cy" id="sfCy"></div>
+            <div class="sf-baseline" id="sfBaseline" hidden><span class="sf-guide-tag sf-baseline-tag" id="sfBaselineTag"></span></div>
           </div>
           <!-- 監看用時間碼：只疊在播放器，絕不送進影片匯出濾鏡。 -->
           <div class="timecode-watermark" id="timecodeWatermark" aria-hidden="true">
@@ -133,7 +143,7 @@
             <button class="icon tp-btn" data-act="exp-out" title="設定輸出終點 (快捷鍵 ])">Out ]</button>
             <button class="icon tp-btn" data-act="exp-clear" title="清除輸出範圍"><span data-ui-icon="close" aria-hidden="true"></span></button>
             <div class="transport-sep" aria-hidden="true"></div>
-            <button class="icon tp-btn" data-act="safe-frame" id="safeFrameBtn" title="安全框（預設 Ctrl+H）：100%／90%／80% 安全區＋中心十字線（僅預覽參考，不燒入匯出）">⊹</button>
+            <button class="icon tp-btn" data-act="safe-frame" id="safeFrameBtn" aria-pressed="false" title="安全框與遮幅參考線（預設 Ctrl+H；右鍵設定安全區、三分線、遮幅比例與字幕基準線，僅預覽參考，不燒入匯出）">⊹</button>
             <button class="icon tp-btn" data-act="timecode-watermark" id="timecodeWatermarkBtn" title="顯示／隱藏時間碼浮水印（預設 Ctrl+G，僅播放器監看，不燒入匯出）" aria-pressed="false">TC</button>
             <button class="icon tp-btn" data-act="mixer" title="顯示／隱藏音量表（預設 Y）與匯出軌道對應設定" aria-controls="mixerPanel" aria-expanded="false"><span data-ui-icon="mixer" aria-hidden="true"></span></button>
           </div>
@@ -329,6 +339,9 @@
           <button type="button" class="icon desktop-only" id="playheadOcrToolbar" data-act="playhead-ocr"
             style="display:none" title="辨識播放點文字 (Ctrl+E / ⌘E)" aria-label="OCR 辨識播放點文字" aria-haspopup="dialog">OCR</button>
           <div class="sep desktop-only" style="display:none" aria-hidden="true"></div>
+          <button type="button" class="icon" id="sceneCutToolbarBtn" data-act="scene-cuts" aria-controls="sceneCutPanel" aria-expanded="false"
+            title="鏡頭切換偵測、時間軸吸附與快速跳轉（Alt+← / Alt+→）"><span data-ui-icon="scene-cut" aria-hidden="true"></span> <span class="lbl">切鏡</span><span class="scene-cut-badge" id="sceneCutCountBadge" hidden></span></button>
+          <div class="sep"></div>
           <button class="icon" data-act="split-clip" title="在播放點切割選取素材；未選取音檔時切割影片段 (Ctrl+K)"><span data-ui-icon="scissors" aria-hidden="true"></span> <span class="lbl">切割</span></button>
           <div class="sep"></div>
           <button class="icon" data-act="unlink-clip-audio" title="將選取影片的原音解除連結，成為可獨立剪輯的音訊素材"><span data-ui-icon="unlink" aria-hidden="true"></span> <span class="lbl">影音分離</span></button>
@@ -394,6 +407,7 @@
         <button type="button" id="stIntakeRetryBtn" style="display:none">繼續背景處理</button>
       </span>
       <button type="button" class="status-errors" id="stErrorsBtn" data-act="status-errors" aria-haspopup="dialog" aria-label="查看錯誤回報" title="查看錯誤回報">錯誤<span id="stErrorCount" hidden></span></button>
+      <button type="button" class="status-errors desktop-only" id="stProcessesBtn" data-act="process-monitor" aria-haspopup="dialog" aria-label="查看內部處理程序（Shift+Esc）" title="查看內部處理程序（Shift+Esc）">程序</button>
       <div class="sep"></div>
       <span id="stEngine">音訊引擎：原生</span>
       <div class="sep"></div>
@@ -542,6 +556,46 @@
             style="width:66px;text-align:center"> %
           <button class="icon" data-act="dur-adj-pct" data-enter-default aria-keyshortcuts="Enter">套用</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 鏡頭切換輔助面板 -->
+  <div class="float-panel scene-cut-panel" id="sceneCutPanel" role="region" aria-labelledby="sceneCutPanelTitle">
+    <div class="fp-head"><span id="sceneCutPanelTitle">鏡頭切換輔助</span><span class="spacer"></span><button class="fp-close"
+        data-act="close-scenecuts" aria-label="關閉鏡頭切換輔助"><span data-ui-icon="close" aria-hidden="true"></span></button></div>
+    <div class="fp-body scene-cut-body">
+      <div class="scene-cut-status-box">
+        <span id="sceneCutStatusText" class="scene-cut-status-text" role="status" aria-live="polite">尚未偵測鏡頭切換</span>
+        <div class="scene-cut-actions">
+          <button type="button" class="primary mini" id="sceneCutDetectBtn" data-act="scene-cut-detect">偵測鏡頭切換</button>
+          <button type="button" class="mini" id="sceneCutCancelBtn" data-act="scene-cut-cancel" hidden>取消</button>
+          <button type="button" class="mini" id="sceneCutClearBtn" data-act="scene-cut-clear" hidden title="清除目前記憶體中的切鏡顯示（保留磁碟快取）">清除顯示</button>
+        </div>
+      </div>
+      <div class="scene-cut-nav-row" role="group" aria-label="切鏡定位導航">
+        <button type="button" class="icon scene-cut-nav-btn" id="sceneCutPrevBtn" data-act="scene-cut-prev" title="跳至上一個切鏡點（預設 Alt+←）">◀ 上一切鏡</button>
+        <button type="button" class="icon scene-cut-nav-btn" id="sceneCutNextBtn" data-act="scene-cut-next" title="跳至下一個切鏡點（預設 Alt+→）">下一切鏡 ▶</button>
+      </div>
+      <div class="scene-cut-field">
+        <label for="sceneCutSensitivitySel" class="shift-label">偵測靈敏度</label>
+        <select id="sceneCutSensitivitySel">
+          <option value="high">高靈敏度（含柔和轉場與大動作）</option>
+          <option value="medium" selected>標準（一般硬切鏡頭）</option>
+          <option value="low">嚴格（僅明顯場景切換）</option>
+        </select>
+      </div>
+      <label class="scene-cut-check"><input type="checkbox" id="sceneCutGuidesChk" checked> <span>在時間尺與視訊片段顯示切鏡標記線</span></label>
+      <label class="scene-cut-check"><input type="checkbox" id="sceneCutSnapChk" checked> <span>時間軸拖曳與滑鼠定位吸附切鏡格（按住 Alt 暫停）</span></label>
+      <div class="scene-cut-field">
+        <label for="sceneCutIoSnapSel" class="shift-label">按 I／O 打點時自動貼齊鄰近切鏡</label>
+        <select id="sceneCutIoSnapSel">
+          <option value="0">關閉（依按鍵當下影格）</option>
+          <option value="1">±1 格內自動貼齊切鏡</option>
+          <option value="2">±2 格內自動貼齊切鏡（推薦）</option>
+          <option value="3">±3 格內自動貼齊切鏡</option>
+          <option value="4">±4 格內自動貼齊切鏡</option>
+        </select>
       </div>
     </div>
   </div>

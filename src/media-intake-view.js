@@ -129,8 +129,10 @@ export function handleMediaIntakeProgress(data){
     if(!succeeded||!pureProxy){
       const label=data.outputs?intakeCacheLabel(data.outputs):data.label||'轉檔';
       if(succeeded)setMediaProcessingStatus(label+'完成','ok');
-      else if(data.outputs)setMediaProcessingStatus(label+'未完成','err',false,data.errorMsg);
-      else setMediaProcessingStatus(label+'失敗'+(data.errorMsg?'：'+data.errorMsg:''),'err');
+      else if(!owned||!MediaIntakeJobs.hasRecovery(data.path)){
+        if(data.outputs)setMediaProcessingStatus(label+'未完成','err',false,data.errorMsg);
+        else setMediaProcessingStatus(label+'失敗'+(data.errorMsg?'：'+data.errorMsg:''),'err');
+      }
     }
     if(!MediaIntakeJobs.snapshot().count&&$('stMedia')) $('stMedia').style.display='';
     if(succeeded) window.dispatchEvent(new CustomEvent('desk:ingest-done',{detail:data}));

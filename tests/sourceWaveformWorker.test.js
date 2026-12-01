@@ -35,7 +35,7 @@ function setup({ cached = true, ...options } = {}) {
   const runtime = createMediaIntakeRuntime({ cacheRoot, tempRoot, fileAuthority, backgroundWaveforms: true,
     allowSidecarCache: false, describeAudio: async () => audio, ffmpegExecution: { execute }, ...options });
   runtimes.push(runtime);
-  return { root, src, bytes, runtime, execute, request: { src, duration: 1, length: 1, audio } };
+  return { root, src, bytes, runtime, fileAuthority, execute, request: { src, duration: 1, length: 1, audio } };
 }
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -134,4 +134,110 @@ it('failed background preparation emits one failed terminal outcome', async () =
   const terminal = progress.mock.calls.map(([, payload]) => payload).filter(payload => payload.done);
   expect(terminal).toHaveLength(1);
   expect(terminal[0]).toMatchObject({ outcome: 'failed', stage: 'source-waveform' });
+});
+
+it('background ingest offloads checkpointed Proxy validation to worker without blocking main-thread fs sync reads', async () => {
+  const progress = vi.fn();
+  const f = setup({
+    cached: false,
+    proxyCheckpointSeconds: 1,
+    describeVideo: async () => ({ codec: 'prores', width: 1920, height: 1080, pixelFormat: 'yuv422p10le', streamStart: 0 }),
+    describeProxyPart: async file => {
+      const content = await fs.promises.readFile(file, 'utf8');
+      return { video: { presentationTimestampOffset: -Number(content) / 1e6 } };
+    },
+    sendProgress: progress,
+    ffmpegExecution: {
+      execute: async (args, opts) => {
+        if (opts.outputDescriptor !== undefined) {
+          const vf = args[args.indexOf('-vf') + 1] || '';
+          const tick = vf.match(/trim=start_pts=(\d+)/)?.[1] || '0';
+          await new Promise((res, rej) => fs.writeFile(opts.outputDescriptor, tick.padStart(8, '0'), err => err ? rej(err) : res()));
+          return;
+        }
+        for (const out of args.filter(a => /\.(?:mp4|m4a|wav)$/.test(a))) {
+          await fs.promises.writeFile(out, out.endsWith('.wav') ? wav() : 'encoded');
+        }
+      },
+    },
+  });
+  const openSync = fs.openSync.bind(fs);
+  const mainThreadSourceOpens = [];
+  vi.spyOn(fs, 'openSync').mockImplementation((target, ...rest) => {
+    if (String(target) === f.src || String(target).includes('proxy-part-')) mainThreadSourceOpens.push(String(target));
+    return openSync(target, ...rest);
+  });
+
+  const result = await f.runtime.ingest({ src: f.src, duration: 4, needsProxy: true, audio: [{ channels: 1 }] });
+  expect(mainThreadSourceOpens).toEqual([]);
+  expect(result.cached).toBe(false);
+  expect(f.fileAuthority.canRead(result.proxy)).toBe(true);
+  expect(f.fileAuthority.canRead(result.channels[0].file)).toBe(true);
+  expect(progress.mock.calls.some(([, p]) => p.done && p.outcome === 'success' && p.proxyReady === true)).toBe(true);
+});
+
+it('background ingest preserves real FFMPEG_EXIT error and log path instead of turning into IngestSupersededError', async () => {
+  const progress = vi.fn();
+  const f = setup({
+    cached: false,
+    sendProgress: progress,
+    ffmpegExecution: {
+      execute: async () => {
+        throw Object.assign(
+          new Error("Impossible to open '\\\\Storage\\DCP\\part-0.mp4'\n[LOG_PATH: C:\\fake\\ingest.log]"),
+          { code: 'FFMPEG_EXIT' },
+        );
+      },
+    },
+  });
+
+  let caught;
+  try {
+    await f.runtime.ingest({ src: f.src, duration: 2, needsProxy: true, audio: [{ channels: 1 }] });
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeDefined();
+  expect(caught.code).toBe('FFMPEG_EXIT');
+  expect(caught.name).not.toBe('IngestSupersededError');
+  expect(caught.message).toContain('Impossible to open');
+  expect(caught.message).toContain('[LOG_PATH: C:\\fake\\ingest.log]');
+  const terminal = progress.mock.calls.map(([, payload]) => payload).filter(payload => payload.done);
+  expect(terminal).toHaveLength(1);
+  expect(terminal[0]).toMatchObject({ outcome: 'failed', jobId: 'ingest' });
+});
+
+it('background ingest allows GPU pipeline fallback retry when first execute fails with CUDA_ERROR_NO_DEVICE', async () => {
+  const progress = vi.fn();
+  let calls = 0;
+  const f = setup({
+    cached: false,
+    getEncoder: () => 'h264_nvenc',
+    describeVideo: async () => ({
+      codec: 'h264', width: 1920, height: 1080, pixelFormat: 'yuv420p',
+      colorTransfer: 'bt709', fieldOrder: 'progressive', streamStart: 0,
+    }),
+    sendProgress: progress,
+    ffmpegExecution: {
+      execute: async (args, opts) => {
+        calls++;
+        if (calls === 1) {
+          opts.onStderr?.('Cannot load nvcuda.dll\nCUDA_ERROR_NO_DEVICE: no CUDA-capable device is detected\n');
+          throw Object.assign(new Error('FFmpeg 退出碼 1'), { code: 'FFMPEG_EXIT' });
+        }
+        for (const out of args.filter(a => /\.(?:mp4|m4a|wav)$/.test(a))) {
+          await fs.promises.writeFile(out, out.endsWith('.wav') ? wav() : 'encoded-fallback');
+        }
+      },
+    },
+  });
+
+  const result = await f.runtime.ingest({ src: f.src, duration: 2, needsProxy: true, audio: [{ channels: 1 }] });
+  expect(calls).toBe(2);
+  expect(result.cached).toBe(false);
+  expect(f.fileAuthority.canRead(result.proxy)).toBe(true);
+  expect(f.fileAuthority.canRead(result.channels[0].file)).toBe(true);
+  const terminal = progress.mock.calls.map(([, payload]) => payload).filter(payload => payload.done);
+  expect(terminal).toHaveLength(1);
+  expect(terminal[0]).toMatchObject({ outcome: 'success', proxyReady: true });
 });

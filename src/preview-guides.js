@@ -1,0 +1,217 @@
+/* ==============================================================================
+   SUB Tool — 播放器安全框與遮幅參考線幾何模型 ("src/preview-guides.js")
+   ==============================================================================
+   純函式模組：計算播放器預覽專用的安全框、構圖線、遮幅（Aspect Matte）與字幕基準線。
+   同時輸出正規化百分比（供 HTML #safeFrame 對齊 _stageRect）與 1920×1080 ASS 繪圖指令
+   （供桌面版 mpv 原生視窗疊層），絕不參與正式影片匯出燒錄。
+   ============================================================================== */
+
+import { clamp } from './util.js';
+import { ASS_PLAY_RES } from './substyle.js';
+
+export const ASPECT_GUIDE_PRESETS = Object.freeze([
+  { id: 'none', label: '無遮幅', ratio: null },
+  { id: '2.39:1', label: '2.39:1（寬銀幕院線）', ratio: 2.39 },
+  { id: '2.00:1', label: '2.00:1（串流寬銀幕）', ratio: 2.0 },
+  { id: '1.85:1', label: '1.85:1（美規院線）', ratio: 1.85 },
+  { id: '16:9', label: '16:9（HD 標準）', ratio: 16 / 9 },
+  { id: '4:3', label: '4:3（傳統電視／DVD）', ratio: 4 / 3 },
+  { id: '1:1', label: '1:1（方形社群）', ratio: 1 },
+  { id: '9:16', label: '9:16（直式短影音）', ratio: 9 / 16 },
+]);
+
+const VALID_ASPECT_IDS = new Set(ASPECT_GUIDE_PRESETS.map(item => item.id));
+
+export const DEFAULT_PREVIEW_GUIDES = Object.freeze({
+  frame100: true,
+  actionSafe90: true,
+  titleSafe80: true,
+  centerCross: true,
+  thirdsGrid: false,
+  aspectRatio: 'none',
+  aspectMask: true,
+  subtitleBaseline: false,
+  subtitleBaselineY: 88,
+});
+
+export function normalizePreviewGuides(raw = {}) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const aspectRatio = typeof src.aspectRatio === 'string' && VALID_ASPECT_IDS.has(src.aspectRatio)
+    ? src.aspectRatio
+    : DEFAULT_PREVIEW_GUIDES.aspectRatio;
+  const rawY = Number(src.subtitleBaselineY);
+  const subtitleBaselineY = Number.isFinite(rawY)
+    ? Math.round(clamp(rawY, 5, 98) * 10) / 10
+    : DEFAULT_PREVIEW_GUIDES.subtitleBaselineY;
+  return {
+    frame100: typeof src.frame100 === 'boolean' ? src.frame100 : DEFAULT_PREVIEW_GUIDES.frame100,
+    actionSafe90: typeof src.actionSafe90 === 'boolean' ? src.actionSafe90 : DEFAULT_PREVIEW_GUIDES.actionSafe90,
+    titleSafe80: typeof src.titleSafe80 === 'boolean' ? src.titleSafe80 : DEFAULT_PREVIEW_GUIDES.titleSafe80,
+    centerCross: typeof src.centerCross === 'boolean' ? src.centerCross : DEFAULT_PREVIEW_GUIDES.centerCross,
+    thirdsGrid: typeof src.thirdsGrid === 'boolean' ? src.thirdsGrid : DEFAULT_PREVIEW_GUIDES.thirdsGrid,
+    aspectRatio,
+    aspectMask: typeof src.aspectMask === 'boolean' ? src.aspectMask : DEFAULT_PREVIEW_GUIDES.aspectMask,
+    subtitleBaseline: typeof src.subtitleBaseline === 'boolean' ? src.subtitleBaseline : DEFAULT_PREVIEW_GUIDES.subtitleBaseline,
+    subtitleBaselineY,
+  };
+}
+
+export function aspectGuidePreset(id) {
+  return ASPECT_GUIDE_PRESETS.find(item => item.id === id) || ASPECT_GUIDE_PRESETS[0];
+}
+
+/**
+ * 計算目標遮幅在目前專案畫布內的正規化矩形（0–100%）。
+ * 當目標比例與畫布比例極接近（差距 < 0.3%）時，仍回傳完整邊界但無額外黑遮罩。
+ */
+export function computeAspectGuideBox(aspectId, canvasWidth = 1920, canvasHeight = 1080) {
+  const preset = aspectGuidePreset(aspectId);
+  if (!preset.ratio) return null;
+  const w = Number(canvasWidth) > 0 ? Number(canvasWidth) : 1920;
+  const h = Number(canvasHeight) > 0 ? Number(canvasHeight) : 1080;
+  const canvasRatio = w / h;
+  const targetRatio = preset.ratio;
+
+  if (Math.abs(canvasRatio - targetRatio) / targetRatio < 0.003) {
+    return {
+      id: preset.id,
+      label: preset.label,
+      mode: 'exact',
+      leftPct: 0,
+      topPct: 0,
+      widthPct: 100,
+      heightPct: 100,
+      barSizePct: 0,
+    };
+  }
+
+  if (targetRatio > canvasRatio) {
+    // 目標更寬扁 → 上下遮幅 (Letterbox)
+    const activeHeightPct = clamp((canvasRatio / targetRatio) * 100, 1, 100);
+    const barSizePct = (100 - activeHeightPct) / 2;
+    return {
+      id: preset.id,
+      label: preset.label,
+      mode: 'letterbox',
+      leftPct: 0,
+      topPct: barSizePct,
+      widthPct: 100,
+      heightPct: activeHeightPct,
+      barSizePct,
+    };
+  }
+
+  // 目標更窄高 → 左右遮幅 (Pillarbox)
+  const activeWidthPct = clamp((targetRatio / canvasRatio) * 100, 1, 100);
+  const barSizePct = (100 - activeWidthPct) / 2;
+  return {
+    id: preset.id,
+    label: preset.label,
+    mode: 'pillarbox',
+    leftPct: barSizePct,
+    topPct: 0,
+    widthPct: activeWidthPct,
+    heightPct: 100,
+    barSizePct,
+  };
+}
+
+export function describePreviewGuidesSummary(guides, enabled = true) {
+  if (!enabled) return '安全框與參考線：關';
+  const g = normalizePreviewGuides(guides);
+  const parts = [];
+  const safeParts = [];
+  if (g.frame100) safeParts.push('100%');
+  if (g.actionSafe90) safeParts.push('90%');
+  if (g.titleSafe80) safeParts.push('80%');
+  if (safeParts.length) parts.push(safeParts.join('／'));
+  if (g.centerCross) parts.push('中心十字');
+  if (g.thirdsGrid) parts.push('三分線');
+  if (g.aspectRatio !== 'none') parts.push(`遮幅 ${g.aspectRatio}`);
+  if (g.subtitleBaseline) parts.push(`字幕基準 ${g.subtitleBaselineY}%`);
+  return parts.length ? `安全框：開（${parts.join('＋')}）` : '安全框：開（尚未勾選參考線項目）';
+}
+
+function assRectOutline(x0, y0, x1, y1, colorBgr, alphaHex, borderWidth = 2) {
+  const left = Math.round(x0);
+  const top = Math.round(y0);
+  const right = Math.round(x1);
+  const bottom = Math.round(y1);
+  return `{\\an7\\pos(0,0)\\p1\\1a&HFF&\\3c&H${colorBgr}&\\3a&H${alphaHex}&\\bord${borderWidth}\\shad0}m ${left} ${top} l ${right} ${top} l ${right} ${bottom} l ${left} ${bottom}`;
+}
+
+function assFilledRect(x0, y0, x1, y1, colorBgr, alphaHex) {
+  const left = Math.round(x0);
+  const top = Math.round(y0);
+  const right = Math.round(x1);
+  const bottom = Math.round(y1);
+  if (right <= left || bottom <= top) return null;
+  return `{\\an7\\pos(0,0)\\p1\\1c&H${colorBgr}&\\1a&H${alphaHex}&\\bord0\\shad0}m ${left} ${top} l ${right} ${top} l ${right} ${bottom} l ${left} ${bottom}`;
+}
+
+/**
+ * 產生 mpv ASS 預覽專用 Dialogue 行（固定映射至 ASS_PLAY_RES 1920×1080）。
+ * 先放半透明遮幅黑邊，再疊安全框、構圖線與字幕基準線。
+ */
+export function buildMpvPreviewGuideEvents({
+  guides,
+  safeEnd = '9:59:59.99',
+  canvasWidth = 1920,
+  canvasHeight = 1080,
+} = {}) {
+  const g = normalizePreviewGuides(guides);
+  const W = ASS_PLAY_RES.x;
+  const H = ASS_PLAY_RES.y;
+  const lines = [];
+  const pushEvent = (layer, body) => {
+    if (body) lines.push(`Dialogue: ${layer},0:00:00.00,${safeEnd},Default,,0,0,0,,${body}`);
+  };
+
+  const aspect = computeAspectGuideBox(g.aspectRatio, canvasWidth, canvasHeight);
+  if (aspect) {
+    const ax0 = (aspect.leftPct / 100) * W;
+    const ay0 = (aspect.topPct / 100) * H;
+    const ax1 = ((aspect.leftPct + aspect.widthPct) / 100) * W;
+    const ay1 = ((aspect.topPct + aspect.heightPct) / 100) * H;
+    if (g.aspectMask && aspect.barSizePct > 0) {
+      if (aspect.mode === 'letterbox') {
+        pushEvent(0, assFilledRect(0, 0, W, ay0, '000000', '58'));
+        pushEvent(0, assFilledRect(0, ay1, W, H, '000000', '58'));
+      } else if (aspect.mode === 'pillarbox') {
+        pushEvent(0, assFilledRect(0, 0, ax0, H, '000000', '58'));
+        pushEvent(0, assFilledRect(ax1, 0, W, H, '000000', '58'));
+      }
+    }
+    pushEvent(1, assRectOutline(ax0, ay0, ax1, ay1, '8CF038', '38', 2));
+  }
+
+  if (g.frame100) {
+    pushEvent(1, assRectOutline(2, 2, W - 2, H - 2, 'FFA300', '00', 2));
+  }
+  if (g.actionSafe90) {
+    pushEvent(1, assRectOutline(W * 0.05, H * 0.05, W * 0.95, H * 0.95, 'FFFFFF', '77', 1));
+  }
+  if (g.titleSafe80) {
+    pushEvent(1, assRectOutline(W * 0.1, H * 0.1, W * 0.9, H * 0.9, '5ADCF0', '55', 2));
+  }
+  if (g.thirdsGrid) {
+    for (const frac of [1 / 3, 2 / 3]) {
+      const vx = Math.round(W * frac);
+      const hy = Math.round(H * frac);
+      pushEvent(1, assFilledRect(vx - 1, 0, vx + 1, H, 'FFFFFF', 'A4'));
+      pushEvent(1, assFilledRect(0, hy - 1, W, hy + 1, 'FFFFFF', 'A4'));
+    }
+  }
+  if (g.centerCross) {
+    const cx = Math.round(W * 0.5);
+    const cy = Math.round(H * 0.5);
+    pushEvent(1, assFilledRect(cx - 1, 0, cx + 1, H, 'FFFFFF', '77'));
+    pushEvent(1, assFilledRect(0, cy - 1, W, cy + 1, 'FFFFFF', '77'));
+  }
+  if (g.subtitleBaseline) {
+    const by = Math.round((g.subtitleBaselineY / 100) * H);
+    pushEvent(2, assFilledRect(0, by - 1, W, by + 1, '9948EC', '35'));
+  }
+
+  return lines;
+}

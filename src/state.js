@@ -69,6 +69,7 @@ import { emit } from './events.js';
 import { makeSettingsStore } from './settings-store.js';
 import { repairAudioExportStreams } from './audio-routing-engine.js';
 import { mergeImportedKeymap } from './keybinding-engine.js';
+import { DEFAULT_PREVIEW_GUIDES, normalizePreviewGuides } from './preview-guides.js';
 
 /* ===== 專案音訊路由 ====================================================
    音訊資料刻意與 Media（AudioContext、HTMLAudioElement、ffmpeg 暫存檔）分離：
@@ -445,7 +446,14 @@ const State = {
   overwriteMode: false, // 允許重疊（不可覆蓋/可覆蓋）
   overwriteKeep: true,  // 可覆蓋模式下：true=保留被包含句, false=刪除被包含句
   // 播放器監看用疊層。這是使用者偏好，不屬於專案／匯出資料，故只由 config 保存。
+  safeFrame: false,
+  previewGuides: { ...DEFAULT_PREVIEW_GUIDES },
   timecodeWatermark: false,
+  // 鏡頭切換輔助（顯示切鏡標記線、拖曳吸附、I/O 打點微距貼齊格數與靈敏度）。
+  sceneCutGuides: true,
+  sceneCutSnap: true,
+  sceneCutIoSnapFrames: 0,
+  sceneCutSensitivity: 'medium',
   previewMode: 'smooth',
   monitorPlaybackRate: 1, // 此次使用期間選定的監看倍率，獨立於片段變速及 JKL 穿梭。
   activeTrackKind: 'sub', // 目前焦點軌道類型：'sub' | 'video' | 'audio'
@@ -511,7 +519,18 @@ function applyConfig(conf) {
   if (typeof conf.overwriteMode === 'boolean') State.overwriteMode = conf.overwriteMode;
   if (typeof conf.overwriteKeep === 'boolean') State.overwriteKeep = conf.overwriteKeep;
   if (typeof conf.safeFrame === 'boolean') State.safeFrame = conf.safeFrame;
+  if (conf.previewGuides && typeof conf.previewGuides === 'object') {
+    State.previewGuides = normalizePreviewGuides({ ...State.previewGuides, ...conf.previewGuides });
+  }
   if (typeof conf.timecodeWatermark === 'boolean') State.timecodeWatermark = conf.timecodeWatermark;
+  if (typeof conf.sceneCutGuides === 'boolean') State.sceneCutGuides = conf.sceneCutGuides;
+  if (typeof conf.sceneCutSnap === 'boolean') State.sceneCutSnap = conf.sceneCutSnap;
+  if (Number.isInteger(conf.sceneCutIoSnapFrames) && conf.sceneCutIoSnapFrames >= 0 && conf.sceneCutIoSnapFrames <= 8) {
+    State.sceneCutIoSnapFrames = conf.sceneCutIoSnapFrames;
+  }
+  if (['high', 'medium', 'low'].includes(conf.sceneCutSensitivity)) {
+    State.sceneCutSensitivity = conf.sceneCutSensitivity;
+  }
   if (conf.previewMode === 'smooth' || conf.previewMode === 'original') State.previewMode = conf.previewMode;
 }
 
@@ -526,7 +545,12 @@ function saveConfig() {
     overwriteMode: State.overwriteMode,
     overwriteKeep: State.overwriteKeep,
     safeFrame: State.safeFrame,
+    previewGuides: normalizePreviewGuides(State.previewGuides),
     timecodeWatermark: State.timecodeWatermark,
+    sceneCutGuides: State.sceneCutGuides,
+    sceneCutSnap: State.sceneCutSnap,
+    sceneCutIoSnapFrames: State.sceneCutIoSnapFrames,
+    sceneCutSensitivity: State.sceneCutSensitivity,
     previewMode: State.previewMode
   });
 }
@@ -563,6 +587,8 @@ State.defaultKeymap = {
   'nudge_right_5s': [{key:'arrowright', ctrl:true, shift:true}],
   'prev_note': [{key:'arrowleft', ctrl:true}],
   'next_note': [{key:'arrowright', ctrl:true}],
+  'prev_scene_cut': [{key:'arrowleft', alt:true}],
+  'next_scene_cut': [{key:'arrowright', alt:true}],
   'seek_home': [{key:'home'}, {key:'arrowup', shift:true}],
   'seek_end': [{key:'end'}, {key:'arrowdown', shift:true}],
   'step_boundary_prev': [{key:'arrowup'}, {key:'e'}],

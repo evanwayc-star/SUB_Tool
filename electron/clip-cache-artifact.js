@@ -115,11 +115,17 @@ function createClipCacheArtifact(directoryPath, key, extension) {
       try { verifyBucket(); if (same(folderOwner, directory(folder))) fs.rmdirSync(folder); } catch (_) {}
       throw error;
     }
-    let markerOwner;
+    let markerOwner, writerClosed = false;
+    function closeWriter() {
+      if (writerClosed) return;
+      try { fs.closeSync(fd); writerClosed = true; } catch (error) {
+        throw Object.assign(new Error(`預覽快取 handle 關閉失敗：${error.message}`, { cause: error }), { code: 'CLIP_CACHE_CLOSE_FAILED' });
+      }
+    }
     return {
-      path: file, fd, verify,
+      path: file, fd, verify, closeWriter,
       publish(receipt) {
-        verify(fs.fstatSync(fd, { bigint: true }));
+        verify(writerClosed ? undefined : fs.fstatSync(fd, { bigint: true }));
         const marker = path.join(folder, 'ready');
         const temp = committed ? path.join(folder,'ready-'+randomUUID()+'.tmp') : marker;
         const ready = fs.openSync(temp, 'wx');
@@ -142,9 +148,7 @@ function createClipCacheArtifact(directoryPath, key, extension) {
       },
       async close() {
         // 無法確認 handle 已關閉時不可清理，保留現場並讓上層看見錯誤。
-        try { fs.closeSync(fd); } catch (error) {
-          throw Object.assign(new Error(`預覽快取 handle 關閉失敗：${error.message}`, { cause: error }), { code: 'CLIP_CACHE_CLOSE_FAILED' });
-        }
+        closeWriter();
         if (!committed) {
           // 讓取消／關閉等待 cleanup；跨 await 回來仍要先重新核對身分。
           try {

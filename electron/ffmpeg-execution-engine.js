@@ -137,7 +137,7 @@ function videoEncoderCandidates(platform = process.platform) {
 }
 
 const { PREVIEW_PROXY_HEIGHT, PREVIEW_PROXY_KBPS, PREVIEW_PROXY_MAX_KBPS } = require('../shared/preview-proxy.cjs');
-const PREVIEW_PROXY_PROFILE = '720p-4000k-fast-v2';
+const PREVIEW_PROXY_PROFILE = '720p-4000k-fast-v3';
 // A source timecode tag otherwise makes the MP4 muxer create a tmcd sample
 // spanning the entire video. Preview uses video PTS as its clock.
 const PREVIEW_MP4_TIMECODE_ARGS = Object.freeze(['-write_tmcd', '0']);
@@ -571,9 +571,16 @@ function buildIngestArgs({
     args.push('-map', '0:v:0');
     // FLAC has no encoder priming. Each fragment can preserve the first
     // sample and video frame zero without extending the Proxy's clock.
-    if (previewMixLabel) args.push('-map', previewMixLabel, '-c:a', 'flac', '-strict', '-2',
-      '-frame_size:a', '480', '-compression_level:a', '2', '-shortest');
-    else args.push('-an');
+    // Non-streaming single-file Proxy uses standard AAC (+faststart elst) so
+    // any player opens it with audio and compact size.
+    if (previewMixLabel) {
+      if (isStream) {
+        args.push('-map', previewMixLabel, '-c:a', 'flac', '-strict', '-2',
+          '-frame_size:a', '480', '-compression_level:a', '2', '-shortest');
+      } else {
+        args.push('-map', previewMixLabel, '-c:a', 'aac', '-aac_coder', 'fast', '-b:a', '128k', '-shortest');
+      }
+    } else args.push('-an');
     args.push('-vf', vf, ...vencArgs);
 
     // 全 I 幀 (All-Intra / Ultra-Short GOP) 預覽規格：
@@ -608,6 +615,7 @@ function createFFmpegExecution(options = {}) {
   const getSharedOutputLock = options.getSharedOutputLock || (() => null);
   const now = options.now || (() => Date.now());
   const directExecutions = new Set();
+  const activeRuns = new Set();
   let shuttingDown = false;
   let resumeWhenIdle = false;
 
@@ -631,14 +639,31 @@ function createFFmpegExecution(options = {}) {
     const isDirect = executionOptions.executionKind === 'direct';
     const entry = isDirect && !shuttingDown ? { process: null, cancelled: false, completion: null } : null;
     if (entry) directExecutions.add(entry);
+    const runInfo = {
+      kind: isDirect ? 'direct' : 'watchdog',
+      jobId: executionOptions.jobId || null,
+      label: executionOptions.label || null,
+      pid: null,
+      watchdogPid: null,
+      pct: null,
+      startedAt,
+    };
+    activeRuns.add(runInfo);
     const work = isDirect && shuttingDown ? Promise.reject(shutdownError()) : executeProcess(args, {
       ...executionOptions,
       isCancelled: () => Boolean(entry?.cancelled || (isDirect && executionOptions.isCancelled?.())),
       onProgress: progress => {
         lastPct = progress.pct;
+        if (Number.isFinite(progress?.pct)) runInfo.pct = progress.pct;
         return executionOptions.onProgress?.(progress);
       },
       onProcess: process => {
+        if (process?.ready && process?.child) {
+          runInfo.watchdogPid = process.child.pid || null;
+          process.ready.then(msg => { if (msg?.ffmpegPid) runInfo.pid = msg.ffmpegPid; }).catch(() => {});
+        } else {
+          runInfo.pid = process?.pid || null;
+        }
         if (entry) {
           entry.process = process;
           if (entry.cancelled) { try { process.kill(); } catch (error) {} }
@@ -665,9 +690,11 @@ function createFFmpegExecution(options = {}) {
       if (isDirect) observe(() => executionOptions.onProgress?.(payload));
     };
     const completion = work.then(result => {
+      activeRuns.delete(runInfo);
       terminal('success');
       return result;
     }, error => {
+      activeRuns.delete(runInfo);
       terminal('failed', error);
       throw error;
     });
@@ -1030,6 +1057,7 @@ function createFFmpegExecution(options = {}) {
   return Object.freeze({
     execute,
     cancelAllAndWait,
+    activeProcesses: () => [...activeRuns].map(run => ({ ...run })),
     resume() {
       // 關閉被上層取消時，只在既有 writer 全部 settle 後重新准入。
       resumeWhenIdle = true;

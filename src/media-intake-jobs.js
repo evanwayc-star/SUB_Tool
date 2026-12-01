@@ -3,10 +3,13 @@
    writer barrier, so a fresh project never waits for the old encode to finish. */
 import { DESK } from './state.js';
 import { emit } from './events.js';
+import { separateStatusErrorAttempt } from './status-error-report.js';
 
 function cancelled(){
   const error=new Error('媒體處理已取消');error.name='AbortError';return error;
 }
+
+const IPC_ERROR_PREFIX=/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i;
 
 export function intakeCacheLabel({proxy,audio}){
   if(proxy)return audio?'Proxy 與音軌快取':'Proxy 快取';
@@ -14,7 +17,8 @@ export function intakeCacheLabel({proxy,audio}){
 }
 
 export function intakeErrorSummary(label,detail){
-  return !detail||detail===label||/[\r\n]|\[LOG_PATH\]/.test(detail)?label:label+'：'+detail;
+  const clean=String(detail||'').replace(IPC_ERROR_PREFIX,'');
+  return !clean||clean===label||/[\r\n]|\[LOG_PATH\]/.test(clean)?label:label+'：'+clean;
 }
 
 function markRecoveryFailed(entry,error,summary){
@@ -148,6 +152,7 @@ export function createMediaIntakeJobs({bridge,changed=()=>{},id=()=>globalThis.c
       if(!entry||!entry.owns()||entry.status==='working')return false;
       const owner=session;
       const owns=()=>owner===session&&recoveries.get(entry.path)===entry&&entry.owns();
+      separateStatusErrorAttempt();
       entry.status='working';entry.retrying=true;publish();
       try{if(!owns())return false;await entry.retry(owns);if(owns()&&entry.status==='working'){recoveries.delete(entry.path);publish();}return entry.status!=='failed';}
       catch(error){if(owns()){markRecoveryFailed(entry,error);publish();}return false;}

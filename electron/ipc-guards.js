@@ -128,7 +128,28 @@ const BOOLEAN_KEYS = Object.freeze([
   'overwriteKeep',
   'safeFrame',
   'timecodeWatermark',
+  'sceneCutGuides',
+  'sceneCutSnap',
 ]);
+
+const VALID_ASPECT_RATIOS = new Set(['none', '2.39:1', '2.00:1', '1.85:1', '16:9', '4:3', '1:1', '9:16']);
+const VALID_SCENE_SENSITIVITIES = new Set(['high', 'medium', 'low']);
+
+function sanitizePreviewGuides(raw, fallback) {
+  const base = fallback && typeof fallback === 'object' && !Array.isArray(fallback) ? { ...fallback } : {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
+  for (const key of ['frame100', 'actionSafe90', 'titleSafe80', 'centerCross', 'thirdsGrid', 'aspectMask', 'subtitleBaseline']) {
+    if (typeof raw[key] === 'boolean') base[key] = raw[key];
+  }
+  if (typeof raw.aspectRatio === 'string' && VALID_ASPECT_RATIOS.has(raw.aspectRatio)) {
+    base.aspectRatio = raw.aspectRatio;
+  }
+  const y = Number(raw.subtitleBaselineY);
+  if (Number.isFinite(y)) {
+    base.subtitleBaselineY = Math.round(Math.min(98, Math.max(5, y)) * 10) / 10;
+  }
+  return base;
+}
 
 /**
  * 依據安全白名單將渲染端設定安全合併進現有設定中。
@@ -152,6 +173,15 @@ function mergeRendererConfig(current, incoming) {
   }
   if (incoming.previewMode === 'smooth' || incoming.previewMode === 'original') {
     next.previewMode = incoming.previewMode;
+  }
+  if (incoming.previewGuides && typeof incoming.previewGuides === 'object' && !Array.isArray(incoming.previewGuides)) {
+    next.previewGuides = sanitizePreviewGuides(incoming.previewGuides, next.previewGuides);
+  }
+  if (typeof incoming.sceneCutSensitivity === 'string' && VALID_SCENE_SENSITIVITIES.has(incoming.sceneCutSensitivity)) {
+    next.sceneCutSensitivity = incoming.sceneCutSensitivity;
+  }
+  if (Number.isInteger(incoming.sceneCutIoSnapFrames) && incoming.sceneCutIoSnapFrames >= 0 && incoming.sceneCutIoSnapFrames <= 8) {
+    next.sceneCutIoSnapFrames = incoming.sceneCutIoSnapFrames;
   }
   if (Array.isArray(incoming.subPresets)) {
     next.subPresets = incoming.subPresets;

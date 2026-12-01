@@ -72,3 +72,68 @@ it('retains the latest 100 reports and avoids recording the same background stat
   expect(rows).toHaveLength(100);expect(rows.slice(0,2)).toEqual(['音軌失敗','影片 101']);
   expect(rows.at(-1)).toBe('影片 3');
 });
+
+it('無 LOG_PATH 的同一次背景轉檔失敗不重複產生四筆回報，不同素材或重試仍各自保留',async()=>{
+  const {openModal}=await import('../src/ui.js');
+  const {recordStatusError,openStatusErrorReport,separateStatusErrorAttempt}=await import('../src/status-error-report.js');
+  const reason='分段內容在交接前變更';
+  const ipcReason="Error invoking remote method 'ffmpeg:ingest': Error: "+reason;
+  recordStatusError('長片A.mov：Proxy 與音軌快取未完成：'+reason,reason);
+  recordStatusError('Proxy 與音軌快取未完成',reason);
+  recordStatusError('長片A.mov：Proxy 與音軌快取未完成：'+ipcReason,ipcReason);
+  recordStatusError('影片已載入，Proxy 與音軌快取未完成',ipcReason);
+
+  // 不同素材的相同底層錯誤不可被誤併
+  recordStatusError('長片B.mov：Proxy 與音軌快取未完成：'+reason,reason);
+
+  // 使用者重試同一素材後再次失敗，必須保留為新的一筆
+  separateStatusErrorAttempt();
+  recordStatusError('長片A.mov：Proxy 與音軌快取未完成：'+reason,reason);
+  recordStatusError('影片已載入，Proxy 與音軌快取未完成',ipcReason);
+
+  openStatusErrorReport(openModal);
+  const rows=[...document.querySelectorAll('#statusErrorList li')];
+  expect(rows).toHaveLength(3);
+  expect(rows.map(row=>row.querySelector('strong').textContent)).toEqual([
+    '影片已載入，Proxy 與音軌快取未完成',
+    '長片B.mov：Proxy 與音軌快取未完成：'+reason,
+    '影片已載入，Proxy 與音軌快取未完成',
+  ]);
+  expect(rows[0].textContent).toContain('長片A.mov');
+  expect(rows[2].textContent).toContain('長片A.mov');
+});
+
+it('錯誤回報視窗提供複製訊息按鈕，未展開技術詳情也能一次複製全部錯誤與完整診斷',async()=>{
+  const writeText=vi.fn(async()=>{});
+  Object.defineProperty(navigator,'clipboard',{value:{writeText},configurable:true});
+  const {openModal,closeModal}=await import('../src/ui.js');
+  const {recordStatusError,openStatusErrorReport}=await import('../src/status-error-report.js');
+
+  openStatusErrorReport(openModal);
+  const emptyCopyBtn=document.querySelector('#statusErrorCopyBtn');
+  expect(emptyCopyBtn).not.toBeNull();
+  expect(emptyCopyBtn.disabled).toBe(true);
+  closeModal();
+
+  recordStatusError('匯出失敗','FFmpeg 診斷第一行\n第二行');
+  recordStatusError('Proxy 與音軌快取未完成','分段內容在交接前變更');
+  openStatusErrorReport(openModal);
+
+  const details=[...document.querySelectorAll('#statusErrorList details')];
+  expect(details.every(item=>item.open===false)).toBe(true);
+
+  const copyBtn=document.querySelector('#statusErrorCopyBtn');
+  const copyTip=document.querySelector('#statusErrorCopyTip');
+  expect(copyBtn.disabled).toBe(false);
+  expect(copyBtn.textContent).toBe('複製訊息');
+  copyBtn.click();
+  await vi.waitFor(()=>expect(writeText).toHaveBeenCalledOnce());
+  expect(copyBtn.disabled).toBe(false);
+  await vi.waitFor(()=>expect(copyTip.textContent).toContain('已複製'));
+
+  const copied=writeText.mock.calls[0][0];
+  expect(copied).toContain('Proxy 與音軌快取未完成');
+  expect(copied).toContain('分段內容在交接前變更');
+  expect(copied).toContain('匯出失敗');
+  expect(copied).toContain('FFmpeg 診斷第一行\n第二行');
+});

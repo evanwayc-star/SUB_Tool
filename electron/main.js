@@ -39,6 +39,7 @@ const { createIpcGuards, expectedExportExtension, mergeRendererConfig } = requir
 const { createExportQueue, createExportAdmission, JOB_STATUS, reservesOutput, isRetryable, isLiveWork } = require('./export-queue');
 const { requestQueueConfirmation } = require('./queue-confirmation');
 const { createMpvHost } = require('./mpv-host');
+const { createProcessMonitor } = require('./process-monitor');
 const { createMediaIntakeRuntime, createMediaIngestCoordinator, createSourceWaveformCoordinator, sourceAudioClockFilter } = require('./media-intake-runtime');
 const { createCompareWindow } = require('./compare-window');
 const { createMediaProbe } = require('./media-probe');
@@ -59,6 +60,7 @@ const { motherSourceFingerprint } = require('./mother-source-evidence');
 const { createVocalWaveformRuntime, validateChunkRequest } = require('./vocal-waveform-runtime');
 const { vocalSourceFingerprint } = require('./vocal-waveform-fingerprint');
 const { accessVocalPeaks } = require('./vocal-waveform-sidecar');
+const { createSceneCutRuntime, validateSceneCutRequest } = require('./scene-cut-runtime');
 /* 交付規格派生與 renderer 共用同一份（見 shared/README.md）。已入列工作的
    時間碼起點仍使用送出時凍結的值，不從目前專案狀態重算。 */
 const { deriveDeliverySpec, deliveryEstimateDimensions } = require('../shared/delivery-resolution.cjs');
@@ -382,6 +384,7 @@ app.on('before-quit', (event) => {
         screenTextRuntime.cancelAllAndWait(),
         frameTextRuntime.close(),
         vocalWaveformRuntime.cancelAllAndWait(),
+        typeof sceneCutRuntime !== 'undefined' ? sceneCutRuntime.cancelAllAndWait() : undefined,
         nativeAudioMeter.stop(),
         mediaIngestCoordinator.cancelAllAndWait(),
         mediaWaveformCoordinator.cancelAllAndWait(),
@@ -427,6 +430,7 @@ app.on('before-quit', (event) => {
         await recover('媒體匯入', () => mediaIngestCoordinator.resume());
         await recover('媒體波形', () => mediaWaveformCoordinator.resume());
         await recover('人聲波形', () => vocalWaveformRuntime.resume());
+        if (typeof sceneCutRuntime !== 'undefined') await recover('鏡頭切換偵測', () => sceneCutRuntime.resume());
         await recover('字幕與樣式輸出', () => directoryOutput.resume());
         await recover('匯出佇列', () => QueueManager.cancelShutdown());
       } finally {
@@ -512,6 +516,20 @@ ipcMain.handle('app:status', async (_event, waitForEncoder) => ({
   platform: process.platform, arch: process.arch,
   ffmpegDetection: FFMPEG_DETECTION, ffprobeDetection: FFPROBE_DETECTION,
 }));
+
+const processMonitor = createProcessMonitor({
+  getAppMetrics: () => app.getAppMetrics(),
+  getWindows: () => BrowserWindow.getAllWindows(),
+  getMainWindow: () => mainWin,
+  getQueueWindow: () => queueWin,
+  getMpvSnapshot: () => (typeof mpvHost !== 'undefined' && mpvHost ? mpvHost.snapshot() : null),
+  getFFmpegProcesses: () => (typeof ffmpegExecution !== 'undefined' && ffmpegExecution ? ffmpegExecution.activeProcesses() : []),
+});
+
+ipcMain.handle('app:processes', event => {
+  if (!isMainWindowSender(event)) throw new Error('處理程序監看請求來源無效');
+  return processMonitor.snapshot();
+});
 
 ipcMain.handle('fs:fileURL', (e, p) => {
   const resourceURL = localResourceServer.urlFor(p);
@@ -921,7 +939,7 @@ const mediaIntakeRuntime = createMediaIntakeRuntime({
   getEncoder: () => VENC,
   readyEncoder: ensureVideoEncoder,
   describeVideo: async src => (await mediaProbe.describe(src,{reusePreview:true})).video,
-  describeProxyPart: file => mediaProbe.describe(file),
+  // 桌面版一律由單一連續 FFmpeg 轉出含音訊的單檔 Proxy，避免長片分段重複開檔與重組停頓。
   describeAudio: async src => (await mediaProbe.describe(src,{reusePreview:true})).audio,
   createTempPath: tmpPath,
   sendProgress: (target, payload) => safeSend(target, 'task-progress', payload),
@@ -969,6 +987,15 @@ const nativeAudioMeter = createNativeAudioMeter({
 });
 const vocalWaveformRuntime = createVocalWaveformRuntime({
   getFFmpegPath: () => FFMPEG,
+  probe: (source, options) => {
+    if (!mediaProbe) throw new Error('找不到 ffprobe');
+    return mediaProbe.describe(source, options);
+  },
+});
+const sceneCutRuntime = createSceneCutRuntime({
+  getFFmpegPath: () => FFMPEG,
+  fingerprintSource: motherSourceFingerprint,
+  withEffectCache: IS_TRANSPORT_ACCEPTANCE ? null : (src, work) => mediaIntakeRuntime.withAudioEffectCache(src, work),
   probe: (source, options) => {
     if (!mediaProbe) throw new Error('找不到 ffprobe');
     return mediaProbe.describe(source, options);
@@ -1668,6 +1695,27 @@ ipcMain.handle('audio:vocal-wave-peaks', (e, request) => {
 });
 ipcMain.handle('audio:vocal-wave-cancel', (e, { requestId } = {}) =>
   vocalWaveformRuntime.cancel(e.sender, requestId));
+
+ipcMain.handle('video:scene-cuts', (e, request) => {
+  if (!isMainWindowSender(e) || _isAppQuitting) throw new Error('無法在此視窗開始鏡頭切換偵測');
+  const validated = validateSceneCutRequest(request);
+  requireReadablePath('video:scene-cuts', validated.path);
+  return sceneCutRuntime.detect(e.sender, validated, {
+    onProgress: update => {
+      try {
+        if (!e.sender.isDestroyed()) {
+          e.sender.send('video:scene-cuts-progress', {
+            ...update,
+            path: validated.path,
+            requestId: validated.requestId,
+          });
+        }
+      } catch (_) {}
+    },
+  });
+});
+ipcMain.handle('video:scene-cuts-cancel', (e, { requestId } = {}) =>
+  isMainWindowSender(e) ? sceneCutRuntime.cancel(e.sender, requestId) : false);
 
 const audioNormalizationJobs = new Map();
 const audioEffectLeases = new Map();

@@ -41,6 +41,8 @@ import { createCommands } from './commands.js';
 import { renderPointerSeekControl, requestPointerSeek, timeToX, xToTime, snapTargets, snapVal, cueNeighborBounds } from './timeline-interaction-engine.js';
 import { getAsrSession, onAsrSessionChange } from './speech-recognition-session.js';
 import { getScreenTextSession, onScreenTextSessionChange } from './screen-text-session.js';
+import { initSceneCutPanel, renderSceneCutPanel } from './scene-cut-panel.js';
+import { pruneSceneCutStore } from './scene-cuts.js';
 import { togglePanel, bindOverlayDrag, keepPanelInViewport, renderQueueMonitorIndicator, renderAsrIndicator, bindScreenTextIndicator, renderProjectIdentity, renderCurrentTimecode, bindAudioEffectStatusView } from './ui.js';
 import { State, syncTrackCount, FPS_SET, snapFps, setFps, ensureTrackCount, trackVisible, videoTrackVisible, newId, DESK, IS_DESKTOP, isSel, cueSuffix, loadConfig, saveConfig, loadKeys, saveKeys, clearSelection, setSelection, deselect } from './state.js';
 import { Media, Wave } from './media.js';
@@ -96,7 +98,7 @@ video.addEventListener('progress',()=>previewStatusView.update());
    各模組只 emit、不再反向 import app.js，藉此切斷雙向相依。
    （函式宣告會被 hoist，於此處註冊安全；emit 為同步呼叫，語意不變。） */
 on('render:all', renderAll);
-on('project:identity', renderProjectIdentity);
+on('project:identity', identity => { renderProjectIdentity(identity); pruneSceneCutStore(); renderSceneCutPanel(); });
 renderProjectIdentity(Project.identity());
 on('render:videoSub', renderVideoSub);
 on('render:listTrackSel', renderListTrackSel);
@@ -153,6 +155,7 @@ on('fps:changed', ()=>{
     }
     renderVideoSub();
     refreshMpvSubs();
+    renderSceneCutPanel();
   }, 0);
 });
 on('duration:display', renderDurationReadout);
@@ -770,12 +773,14 @@ async function init(){
   proxyStatusView.update();
   await loadKeys();
   $('safeFrameBtn')?.classList.toggle('active', !!State.safeFrame); // 安全框開關狀態還原（v4.33）
+  $('safeFrameBtn')?.setAttribute('aria-pressed', String(!!State.safeFrame));
   $('timecodeWatermarkBtn')?.classList.toggle('active', !!State.timecodeWatermark);
   $('timecodeWatermarkBtn')?.setAttribute('aria-pressed', String(!!State.timecodeWatermark));
   updateConfigUI();
   State.fps=+$('fpsSel').value||24;
   const brandLogo=$('brandLogo'); if(brandLogo) brandLogo.src=_logoUrl;
   initUI();
+  initSceneCutPanel();
   initMediaView(); initExtras(); initRecentProjects(); applyAriaLabels();
   renderAll(); layoutTimeline(); drawTimeline(); startAppTicker(renderVideoSub);
   loadPresets().then(()=>StylePanelController.renderTrackStyle()).catch(()=>{}); // v4.23 常用樣式庫（config 持久化）

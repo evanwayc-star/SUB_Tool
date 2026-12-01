@@ -1004,7 +1004,8 @@ describe('native media intake runtime', () => {
     expect(second.channels).toEqual(first.channels);
     expect(second.wave).toBe(first.wave);
     expect(second.proxy).toMatch(/proxy\.mp4$/);
-    expect(calls[1]).not.toContain('-filter_complex');
+    expect(calls[1]).toContain('[previewmix]');
+    expect(calls[1].join(' ')).not.toContain('[co0]');
     expect(calls[1].filter(value => /\.(?:m4a|wav)$/.test(value))).toEqual([]);
     expect(third.cached).toBe(true);
   });

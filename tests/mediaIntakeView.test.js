@@ -43,6 +43,36 @@ it('合併 Proxy 失敗時保留原生診斷、正確顯示影音快取階段，
   button.click();await vi.waitFor(()=>expect(retry).toHaveBeenCalledOnce());
 });
 
+it('無 LOG_PATH 的分段交接錯誤在進度與 IPC 拒絕後只計一筆錯誤，重試失敗會新增第二筆',async()=>{
+  const path='C:/media/Run Hany Bad Girl_FTR_24fps_20FM.mov';
+  const reason='分段內容在交接前變更';
+  const ipcError=new Error("Error invoking remote method 'ffmpeg:ingest': Error: "+reason);
+  const failOnce=async()=>{
+    let reject;
+    window.subtool.ingest.mockImplementationOnce(options=>{
+      requests.push(options);return new Promise((_,fail)=>{reject=fail;});
+    });
+    const work=jobs.ingest({path,duration:6300,needsProxy:true,audio:[{channels:2}]});
+    progress({...requests.at(-1),stage:'transcoding',outputs:{proxy:true,audio:true},done:true,outcome:'failed',errorMsg:reason});
+    reject(ipcError);await expect(work).rejects.toBe(ipcError);
+  };
+  let recovery;
+  const retry=vi.fn(async()=>{
+    await failOnce().catch(err=>{
+      recovery.fail(err,'Proxy 與音軌快取未完成');
+      setStatus('影片已載入，Proxy 與音軌快取未完成','err',false,err.message);
+    });
+  });
+  recovery=jobs.registerRecovery({path,owns:()=>true,retry});
+  await retry();
+  expect(document.getElementById('stErrorCount').textContent).toBe('1');
+  expect(document.getElementById('stIntakeMsg').textContent).toBe('Run Hany Bad Girl_FTR_24fps_20FM.mov：Proxy 與音軌快取未完成：分段內容在交接前變更');
+
+  document.getElementById('stIntakeRetryBtn').click();
+  await vi.waitFor(()=>expect(retry).toHaveBeenCalledTimes(2));
+  expect(document.getElementById('stErrorCount').textContent).toBe('2');
+});
+
 it('來源波形驗證錯誤由波形工作回報一次，不顯示為轉檔失敗',async()=>{
   const path='episode.mp4',reason='連續波形快取的來源、目錄或內容已變更';
   let request,reject;

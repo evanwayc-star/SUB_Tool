@@ -15,6 +15,7 @@ import { Seq } from './sequence.js';
 import { Media } from './media.js';
 import { anchorPct, effStyle } from './substyle.js';
 import { beginGeometryEdit } from './timeline-edit-transaction.js';
+import { getActiveTimelineSceneCutTimes } from './scene-cuts.js';
 
 export const RULER_H = 36;
 export const ROW_H = 64;
@@ -355,6 +356,10 @@ export function snapTargets(excludeIds, extraSnapPoints = []) {
     t.push(c.start); t.push(c.end);
   }
   if (Media.mpvMode) t.push(Media.displayTime());
+  if (State.sceneCutSnap) {
+    const cutTimes = getActiveTimelineSceneCutTimes();
+    for (let i = 0; i < cutTimes.length; i++) t.push(cutTimes[i]);
+  }
   if (Array.isArray(extraSnapPoints)) {
     for (const p of extraSnapPoints) {
       if (typeof p === 'number' && Number.isFinite(p)) t.push(p);

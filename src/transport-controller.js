@@ -22,6 +22,12 @@ import { recordHistory } from './history.js';
 import { updateNoteActive } from './notes.js';
 import { emit, on } from './events.js';
 import { setStatus, showOsd, renderCurrentTimecode } from './ui.js';
+import {
+  getActiveTimelineSceneCutTimes,
+  hasDetectedSceneCuts,
+  findNearestSceneCutWithinFrames,
+  getSceneCutJump,
+} from './scene-cuts.js';
 
 /* 倒帶工作階段：集中管理方向、速率、取消、呈現節流與持續健康檢查。
    對外與 presentation port 一律使用時間軸時間；播放器來源時間只存在 Media 邊界內。 */
@@ -755,18 +761,64 @@ function captureCueTimingIntent() {
     && (!cue || (State.cues.includes(cue) && Object.keys(timing).every(key => cue[key] === timing[key]))) };
 }
 
+function jumpToSceneCut(dir) {
+  const cutTimes = getActiveTimelineSceneCutTimes();
+  if (!cutTimes.length) {
+    setStatus(
+      hasDetectedSceneCuts()
+        ? '目前靈敏度下沒有可跳轉的切鏡點'
+        : '尚未偵測鏡頭切換 — 請點時間軸「切鏡」執行分析',
+      'err',
+    );
+    return false;
+  }
+  const target = getSceneCutJump({
+    cutTimes,
+    currentTime: Media.displayTime(),
+    dir,
+    fps: State.fps,
+  });
+  if (target == null) {
+    setStatus(dir > 0 ? '已無下一個切鏡點' : '已無上一個切鏡點', 'ok');
+    return false;
+  }
+  if (Media.playing) Media.pause();
+  Media.seek(target);
+  updatePlayhead();
+  emit('playhead:ensure');
+  updateNoteActive(target);
+  emit('render:videoSub');
+  setStatus(`切鏡點 ${fmtClock(target)}`, 'ok');
+  return true;
+}
+
+function maybeSnapIoToSceneCut(snappedFrameTime, fps) {
+  const frames = Number(State.sceneCutIoSnapFrames) || 0;
+  if (frames <= 0) return { time: snappedFrameTime, snappedToCut: false };
+  const cutTime = findNearestSceneCutWithinFrames(
+    snappedFrameTime,
+    getActiveTimelineSceneCutTimes(),
+    fps,
+    frames,
+  );
+  if (cutTime == null) return { time: snappedFrameTime, snappedToCut: false };
+  return { time: cutTime, snappedToCut: Math.abs(cutTime - snappedFrameTime) > 1e-6 };
+}
+
 async function setIn() {
   const intent = captureCueTimingIntent();
   await ensureProjectSaved();
   if (!intent.isCurrent()) return;
   if (State.selectedIds.length > 1) { setStatus('多選模式 — 請用 P 鍵整體位移', 'err'); return; }
-  const t = snapTimeToFrame(intent.time, intent.fps, intent.dropFrame);
+  const rawFrameT = snapTimeToFrame(intent.time, intent.fps, intent.dropFrame);
+  const { time: t, snappedToCut } = maybeSnapIoToSceneCut(rawFrameT, intent.fps);
+  const cutHint = snappedToCut ? '（已貼齊切鏡）' : '';
   let c = intent.cue;
   if (!c) {
     const tk = State.tracks.length === 0 ? 0 : Math.min(State.tracks.length - 1, Math.max(0, State.listTrack));
     c = addCue(t, snapTimeToFrame(t + 2, State.fps, State.dropFrame), '', tk, { historyLabel: '新增字幕(I)' });
     if (!c) return;
-    setStatus('已新增字幕，起點 ' + fmtClock(t), 'ok');
+    setStatus('已新增字幕，起點 ' + fmtClock(t) + cutHint, 'ok');
     return;
   }
   if (cueTrackLocked(c, '調整字幕起點')) return;
@@ -790,7 +842,7 @@ async function setIn() {
   }
   c.timed = true;
   commitCueTimeEdit(c, 'start');
-  recordHistory('設定起點 I' + cueSuffix(c)); setStatus('起點 ' + fmtClock(t), 'ok');
+  recordHistory('設定起點 I' + cueSuffix(c)); setStatus('起點 ' + fmtClock(t) + cutHint, 'ok');
   }});
 }
 
@@ -805,12 +857,16 @@ async function setOut() {
   await ensureProjectSaved();
   if (!intent.isCurrent()) return;
   if (State.selectedIds.length > 1) { setStatus('多選模式 — 請用 P 鍵整體位移', 'err'); return; }
-  const t = snapTimeToFrame(intent.time, intent.fps, intent.dropFrame);
+  const rawFrameT = snapTimeToFrame(intent.time, intent.fps, intent.dropFrame);
   const c = intent.cue;
   if (!c) { setStatus('請先選擇字幕（或按 I 新建）', 'err'); return; }
   if (cueTrackLocked(c, '調整字幕終點')) return;
 
   const wasUntimed = c.timed === false;
+  const snapCandidate = maybeSnapIoToSceneCut(rawFrameT, intent.fps);
+  const useSnappedOut = wasUntimed || snapCandidate.time > c.start;
+  const t = useSnappedOut ? snapCandidate.time : rawFrameT;
+  const cutHint = (useSnappedOut && snapCandidate.snappedToCut) ? '（已貼齊切鏡）' : '';
   if(!wasUntimed&&t<=c.start){setStatus('終點不得早於或等於起點','err');return;}
   const next={...c,end:t,timed:true};
   if(wasUntimed) next.start=snapTimeToFrame(Math.max(0,t-0.5),State.fps,State.dropFrame);
@@ -827,7 +883,7 @@ async function setOut() {
   c.timed = true;
   delete c._tempEnd;
   commitCueTimeEdit(c, 'end');
-  recordHistory('設定終點 O' + cueSuffix(c)); setStatus('終點 ' + fmtClock(c.end), 'ok');
+  recordHistory('設定終點 O' + cueSuffix(c)); setStatus('終點 ' + fmtClock(c.end) + cutHint, 'ok');
   autoAdvanceSubMode();
   }});
 }
@@ -900,6 +956,7 @@ export {
   seekHome,
   seekEnd,
   jumpToNote,
+  jumpToSceneCut,
   jumpToFirstLastCue,
   jumpToAdjacentCue,
   jumpToCueInMinusFrames,

@@ -59,6 +59,7 @@ import { planCueStyleAssignment } from './subtitle-style-engine.js';
 import { effStyle } from './substyle.js';
 import { assetRange, externalSourceTime } from './external-audio.js';
 import { getProvisionalSourceWaveform } from './provisional-source-waveform.js';
+import { getActiveTimelineSceneCutTimes, clipTimelineSceneCuts } from './scene-cuts.js';
 
 import { on as _onEvent } from './events.js';
 import { selectClip, clearClipSelection } from './clip-model.js';
@@ -195,6 +196,33 @@ function drawRuler(){
   }
   ctx.stroke();
 
+  // 鏡頭切換標記（青色切鏡刻度針，與橘色備註三角、藍色輸出範圍區隔）
+  if(State.sceneCutGuides){
+    const cutTimes=getActiveTimelineSceneCutTimes();
+    if(cutTimes.length){
+      ctx.strokeStyle='rgba(34, 211, 238, 0.88)';
+      ctx.fillStyle='#22d3ee';
+      ctx.lineWidth=1.25;
+      for(let i=0;i<cutTimes.length;i++){
+        const ct=cutTimes[i];
+        if(ct<t0)continue;
+        if(ct>t1)break;
+        const cx=timeToX(ct);
+        if(cx<-6||cx>vw+6)continue;
+        ctx.beginPath();
+        ctx.moveTo(cx,RULER_H);
+        ctx.lineTo(cx,RULER_H-11);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(cx,RULER_H-14);
+        ctx.lineTo(cx+3.5,RULER_H-10.5);
+        ctx.lineTo(cx,RULER_H-7);
+        ctx.lineTo(cx-3.5,RULER_H-10.5);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+  }
   // 備忘標記（可點擊橘色三角）
   if(State.notes.length){
     for(const n of State.notes){
@@ -550,7 +578,12 @@ function renderClipBlocks(){
       timeRangeStr: secToEncore(s, State.fps, State.dropFrame) + ' → ' + secToEncore(e, State.fps, State.dropFrame),
       inStr: Number(c.in).toFixed(2),
       outStr: Number(c.out).toFixed(2),
-      durStr: Seq.sourceDuration(c).toFixed(2)
+      durStr: Seq.sourceDuration(c).toFixed(2),
+      sceneCutOffsetsPx: State.sceneCutGuides
+        ? clipTimelineSceneCuts(c)
+            .filter(ct => ct >= Math.max(s, t0) - 0.01 && ct <= Math.min(e, t1) + 0.01)
+            .map(ct => Math.round((timeToX(ct) - timeToX(s)) * 10) / 10)
+        : [],
     });
   }
   paintClipBlocks(tlVtracks, displayList);
@@ -1558,6 +1591,14 @@ tlScroll?.addEventListener?.('mousedown',e=>{
         e.preventDefault(); return;
       }
     }
+    if(y<=RULER_H && State.sceneCutGuides){
+      const cutTimes=getActiveTimelineSceneCutTimes();
+      const hitCut=cutTimes.find(ct=>Math.abs(timeToX(ct)-x)<=6);
+      if(hitCut!=null){
+        requestPointerSeek(hitCut); updatePlayhead(); emit('render:videoSub'); emit('playhead:ensure');
+        e.preventDefault(); return;
+      }
+    }
     const snaps = snapTargets(new Set());
     const currentThr = e.altKey ? 0 : 8/State.pxPerSec;
     const t = xToTime(x);
@@ -2155,7 +2196,10 @@ export function paintClipBlocks(container, displayList) {
           `<span class="clip-effect-badge ${effect.kind}" data-clip-effect="${effect.kind}" role="img" aria-label="${escapeHTML(effect.title)}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="${effect.path}"/></svg><span class="clip-effect-value">${effect.value}</span></span>`
         ).join('')}</div>`;
       }
-      el.innerHTML = `<div class="edge l"></div><div class="clip-label">${icon} ${c.escapedName}${trimmedMarker}${fadeMarker}${fxMarker}</div>${effectMarkers}<div class="edge r"></div>`;
+      const cutMarks = Array.isArray(c.sceneCutOffsetsPx) && c.sceneCutOffsetsPx.length
+        ? `<div class="clip-scene-cuts" aria-hidden="true">${c.sceneCutOffsetsPx.map(px => `<span class="clip-scene-cut-line" style="left:${px}px"></span>`).join('')}</div>`
+        : '';
+      el.innerHTML = `<div class="edge l"></div>${cutMarks}<div class="clip-label">${icon} ${c.escapedName}${trimmedMarker}${fadeMarker}${fxMarker}</div>${effectMarkers}<div class="edge r"></div>`;
       row.appendChild(el);
     } catch(err) {
       console.error('renderClipBlocks error on clip', c, err);

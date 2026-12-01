@@ -19,6 +19,7 @@ const readSourceFingerprint = (channel,source) => {
 contextBridge.exposeInMainWorld('subtool', {
   isDesktop: true,
   status:       waitForEncoder => ipcRenderer.invoke('app:status', waitForEncoder === true),
+  processes:    () => ipcRenderer.invoke('app:processes'),
   // 拖放的 File 物件 → 絕對路徑（Electron 32 起 File.path 已移除，官方替代為 webUtils.getPathForFile）。
   // 只接受真正的 File 物件，無法被字串偽造；解析失敗回 null，呼叫端退回瀏覽器路徑。
   getFilePath:  (file) => { try { return webUtils.getPathForFile(file) || null; } catch (e) { return null; } },
@@ -111,6 +112,24 @@ contextBridge.exposeInMainWorld('subtool', {
   cancelVocalWaveChunk: (requestId) => {
     if (!isVocalWaveRequestId(requestId)) throw new TypeError('人聲波形 requestId 格式不正確');
     return ipcRenderer.invoke('audio:vocal-wave-cancel', { requestId });
+  },
+  detectSceneCuts: (request) => {
+    if (!request || typeof request !== 'object' || Array.isArray(request)) throw new TypeError('缺少鏡頭切換偵測參數');
+    const { path, requestId, force = false } = request;
+    if (typeof path !== 'string' || !path.trim() || path.length > 32767 || path.includes('\0')) throw new TypeError('缺少有效的母素材路徑');
+    if (!isVocalWaveRequestId(requestId)) throw new TypeError('鏡頭切換偵測 requestId 格式不正確');
+    if (typeof force !== 'boolean') throw new TypeError('鏡頭切換偵測 force 必須是布林值');
+    return ipcRenderer.invoke('video:scene-cuts', { path, requestId, force });
+  },
+  cancelSceneCuts: (requestId) => {
+    if (!isVocalWaveRequestId(requestId)) throw new TypeError('鏡頭切換偵測 requestId 格式不正確');
+    return ipcRenderer.invoke('video:scene-cuts-cancel', { requestId });
+  },
+  onSceneCutProgress: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, data) => callback(data);
+    ipcRenderer.on('video:scene-cuts-progress', listener);
+    return () => ipcRenderer.removeListener('video:scene-cuts-progress', listener);
   },
   normalizeAudio: (p, options, duration, requestId) => { if(typeof p!=='string') throw new TypeError('path must be a string'); return ipcRenderer.invoke('audio:normalize', { path: p, options, duration, requestId }); },
   audioNormalizationSourceEvidence: true,

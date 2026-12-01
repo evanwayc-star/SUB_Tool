@@ -174,6 +174,7 @@ function createMediaIntakeRuntime(options = {}) {
   for (const source of options.cleanupState?.sources || []) activeCacheSources.set(source, 1);
   for (const directory of options.cleanupState?.directories || []) activeCacheDirs.set(directory, 1);
   for (const [key, value] of options.cleanupState?.portable || []) portableHits.set(key, value);
+  for (const [key, value] of options.completedWaves || []) completedContinuousWaves.set(key, value);
   const sourceWaveKey = file => {
     const absolute = path.resolve(file);
     return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
@@ -741,7 +742,7 @@ function createMediaIntakeRuntime(options = {}) {
       }
       const variants = resolved.map(({ meta, raw }) => {
         const inspected = inspectMeta(meta, sizes);
-        const supportedProfile = [PREVIEW_PROXY_PROFILE, '480p-1000k-fast-v1'].includes(raw.proxyProfileVersion);
+        const supportedProfile = [PREVIEW_PROXY_PROFILE, '720p-4000k-fast-v2', '480p-1000k-fast-v1'].includes(raw.proxyProfileVersion);
         if (options.describeVideo && (raw.proxyColorVersion !== 1 || !supportedProfile)) inspected.meta.proxy = null;
         inspected.proxyProfileVersion = raw.proxyProfileVersion;
         // Even a previously versioned entry can be a proxy-only publication
@@ -2517,7 +2518,7 @@ function createMediaIntakeRuntime(options = {}) {
     const reuseChannels = expected.map((_, index) => sameAudioLayout
       && hit.meta.channels.some(channel => channel.file === hit.audioLayout[index].file));
     const reuseAudio = reuseWave && reuseChannels.every(Boolean);
-    const previewMix = isStream && buildProxy && audioSources.length > 0;
+    const previewMix = buildProxy && audioSources.length > 0;
     const audioPlan = buildAudioIngestPlan(reuseAudio && !previewMix ? [] : audioSources, { waveOnly: !!(reuseAudio && previewMix) });
     const channels = !audioSources.length ? (hit?.meta.channels || []).map(channel => ({ ...channel, file: reuseFile(channel.file) })) : expected.map((_, index) =>
       reuseChannels[index] ? { ...hit.audioLayout[index], file: reuseFile(hit.audioLayout[index].file) }
@@ -3210,8 +3211,79 @@ function createMediaIntakeRuntime(options = {}) {
     } finally { sourceWave.writing = false; }
   }
 
+  async function backgroundIngest(request, session = {}) {
+    const current = () => { if (closed || cancelled(session)) throw new IngestSupersededError(); };
+    current();
+    await Promise.allSettled([...cleanupTasks.keys()]);
+    current();
+    if (request.needsProxy && options.readyEncoder) {
+      await options.readyEncoder();
+      current();
+    }
+    const recovery = waveformRecoveryRoot(), recoveryKey = recovery && sourceWaveKey(recovery);
+    const task = runSourceWaveformWorker({
+      operation: 'ingest',
+      request,
+      encoder: getEncoder(),
+      proxyCheckpointSeconds: options.proxyCheckpointSeconds,
+      hasDescribeVideo: typeof options.describeVideo === 'function',
+      hasDescribeProxyPart: typeof options.describeProxyPart === 'function',
+      cacheRoot: cacheRoot(),
+      allowSidecarCache,
+      waveformRecoveryRoot: recovery,
+      cacheAuthority: cleanupRoots.get(sourceWaveKey(cacheRoot())),
+      cleanupState: {
+        roots: [...cleanupRoots],
+        sidecars: [...sidecarRoots],
+        portable: [...portableHits],
+        ...(cleanupRoots.has(recoveryKey) ? {} : {}),
+      },
+      completedWaves: [...completedContinuousWaves],
+    }, {
+      describeAudio: options.describeAudio,
+      describeVideo: options.describeVideo,
+      describeProxyPart: options.describeProxyPart,
+      execute: (args, nativeOptions) => ffmpegExecution.execute(args, nativeOptions),
+      session: { ...session, isCancelled: () => closed || cancelled(session) },
+      progress: payload => reportProgress(session, payload),
+      publish: async ({ value: result, publishedCache, terminalProgress }) => {
+        current();
+        if (publishedCache?.dir) {
+          fileAuthority.grantManagedCacheDirectory(publishedCache.dir);
+          for (const [key, authority] of publishedCache.roots || []) {
+            if (!cleanupRoots.has(key)) cleanupRoots.set(key, authority);
+          }
+          for (const [key, authority] of publishedCache.sidecars || []) {
+            if (!sidecarRoots.has(key)) sidecarRoots.set(key, authority);
+          }
+          if (publishedCache.sourceKey && publishedCache.portableHit) {
+            portableHits.set(publishedCache.sourceKey, publishedCache.portableHit);
+          }
+        }
+        for (const file of [result?.proxy, result?.wave, ...(result?.channels || []).map(ch => ch.file)].filter(Boolean)) {
+          fileAuthority.grantTrustedFile(file);
+        }
+        if (terminalProgress) reportProgress(session, terminalProgress);
+        return result;
+      },
+    });
+    waveformTasks.add(task);
+    task.then(() => waveformTasks.delete(task), () => waveformTasks.delete(task));
+    try {
+      const result = await task;
+      current();
+      return result;
+    } catch (error) {
+      if (error?.code === 'INGEST_SUPERSEDED') throw new IngestSupersededError();
+      if (error?.terminalProgress) reportProgress(session, error.terminalProgress);
+      else reportCompletion(session, 'ingest', '媒體轉檔', error, null);
+      throw error;
+    }
+  }
+
   async function ingest(request, session = {}) {
     if (closed || cancelled(session)) throw new IngestSupersededError();
+    if (options.backgroundWaveforms) return backgroundIngest(request, session);
     while (sourceCleanupTasks(request.src).length) await waitSourceCleanups(request.src);
     if (closed || cancelled(session)) throw new IngestSupersededError();
     let portable = await preparePortableCache(request, session);
@@ -3235,6 +3307,13 @@ function createMediaIntakeRuntime(options = {}) {
       plan = planIntake(request, false, description, portable, pipelines[index]);
     }
     if (plan.cached) {
+      options.onPublishedCache?.({
+        dir: plan.dir,
+        roots: [...cleanupRoots],
+        sidecars: [...sidecarRoots],
+        sourceKey: portable?.sourceKey || null,
+        portableHit: portable?.sourceKey ? portableHits.get(portable.sourceKey) || null : null,
+      });
       reportCacheHit(session, plan.meta);
       if (closed || cancelled(session)) throw new IngestSupersededError();
       plan.assertSource();
@@ -3254,7 +3333,7 @@ function createMediaIntakeRuntime(options = {}) {
             onProgress: payload => reportProgress(session, { ...payload, stage: 'transcoding', outputs: plan.outputs }),
             onStderr: text => { stderr = (stderr + text).slice(-16000); },
             duration: request.duration, jobId: 'ingest', label: plan.label,
-            onProcess: process => session.ownProcess?.(process),
+            onProcess: process => ownWaveformProcess(process, session.ownProcess),
             shouldSend: () => !cancelled(session),
           };
           const seconds = options.proxyCheckpointSeconds || 120;
@@ -3286,10 +3365,17 @@ function createMediaIntakeRuntime(options = {}) {
       }
       if (closed || cancelled(session)) throw new IngestSupersededError();
       plan.commit();
-      if (plan.buildProxy && options.describeProxyPart) {
+      if (plan.buildProxy) {
         await retireProxyCheckpoints(plan, () => !closed && !cancelled(session));
       }
       if (closed || cancelled(session)) throw new IngestSupersededError();
+      options.onPublishedCache?.({
+        dir: plan.dir,
+        roots: [...cleanupRoots],
+        sidecars: [...sidecarRoots],
+        sourceKey: portable?.sourceKey || null,
+        portableHit: portable?.sourceKey ? portableHits.get(portable.sourceKey) || null : null,
+      });
       reportCompletion(session, 'ingest', plan.label, null, plan);
       if (closed || cancelled(session)) throw new IngestSupersededError();
       plan.assertSource();
@@ -3434,7 +3520,11 @@ function createMediaIntakeRuntime(options = {}) {
             },
             onStderr: text => { stderr = (stderr + text).slice(-16000); },
             duration, jobId: id, label: plan.label,
-            onProcess: process => { writer = process; session.ownProcess?.(process); if (readinessError) stopUnreadyWriter(); },
+            onProcess: process => ownWaveformProcess(process, child => {
+              writer = child;
+              session.ownProcess?.(child);
+              if (readinessError) stopUnreadyWriter();
+            }),
             shouldSend: () => !cancelled(session),
           };
           if(pinned) {
@@ -3482,7 +3572,7 @@ function createMediaIntakeRuntime(options = {}) {
         reportCompletion(session, id, plan.label, readinessError, plan);
       } else if (!cancelled(session)) {
         plan.commit();
-        if (plan.buildProxy && options.describeProxyPart) {
+        if (plan.buildProxy) {
           await retireProxyCheckpoints(plan, () => !closed && !cancelled(session));
         }
         if (closed || cancelled(session)) return;

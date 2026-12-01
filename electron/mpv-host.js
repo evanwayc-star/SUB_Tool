@@ -1791,7 +1791,23 @@ function createMpvHost(deps) {
     rate: value => send(['set_property', 'speed', value]),
     brightness: value => send(['set_property', 'brightness', Math.max(-100, Math.min(0, Math.round(value)))]),
     isPresent: () => alive(hostWin),
-    snapshot: () => ({ visible, hasHostWindow: alive(hostWin), hasGuideWindow: alive(guideWin), hasClient: !!client, hasProcess: !!proc, rect }),
+    snapshot: () => {
+      let hostRendererPid = null, guideRendererPid = null;
+      try { if (alive(hostWin)) hostRendererPid = hostWin.webContents?.getOSProcessId?.() || null; } catch (_) {}
+      try { if (alive(guideWin)) guideRendererPid = guideWin.webContents?.getOSProcessId?.() || null; } catch (_) {}
+      return {
+        visible,
+        hasHostWindow: alive(hostWin),
+        hasGuideWindow: alive(guideWin),
+        hostRendererPid,
+        guideRendererPid,
+        hasClient: !!client,
+        hasProcess: !!proc,
+        mpvPid: proc?.pid || null,
+        sourcePath: fileLoadSession?.path || null,
+        rect,
+      };
+    },
   };
 }
 

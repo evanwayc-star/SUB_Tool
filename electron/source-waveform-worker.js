@@ -14,7 +14,7 @@ function ownWaveformProcess(child, own) {
 
 // The worker owns blocking NAS validation. Native writers remain in the main
 // execution owner, and settlement includes both their close and worker exit.
-function runSourceWaveformWorker(config, { describeAudio, execute, progress, publish, removed, session = {} }) {
+function runSourceWaveformWorker(config, { describeAudio, describeVideo, describeProxyPart, execute, progress, publish, removed, session = {} }) {
   const cancellation = new Int32Array(new SharedArrayBuffer(4));
   const worker = new Worker(require.resolve('./source-waveform-task.js'), { workerData: { ...config, cancellation: cancellation.buffer } });
   let child, failure, result, complete = false;
@@ -28,7 +28,12 @@ function runSourceWaveformWorker(config, { describeAudio, execute, progress, pub
     if (Atomics.load(cancellation, 0)) throw Object.assign(new Error('媒體波形工作已取消'), { code: 'INGEST_SUPERSEDED' });
   };
   const reply = message => { try { worker.postMessage(message); } catch (_) {} };
-  const errorData = error => ({ message: error.message, code: error.code, name: error.name });
+  const errorData = error => ({
+    message: error.message,
+    code: error.code,
+    name: error.name,
+    ...(error.signal ? { signal: error.signal } : {}),
+  });
   try { session.ownProcess?.({ kill: cancel }); } catch (error) { failure = error; cancel(); }
   const poll = setInterval(() => { if (session.isCancelled?.()) cancel(); }, 20);
   worker.on('message', message => {
@@ -50,14 +55,22 @@ function runSourceWaveformWorker(config, { describeAudio, execute, progress, pub
       return;
     }
     if (message.type === 'complete') { complete = true; return; }
-    if (message.type === 'error') { failure = Object.assign(new Error(message.error.message), message.error); return; }
+    if (message.type === 'error') {
+      const reported = Object.assign(new Error(message.error.message), message.error);
+      if (!failure || reported.code !== 'INGEST_SUPERSEDED') failure = reported;
+      return;
+    }
     const work = (async () => {
       current();
       if (message.type === 'describe') return describeAudio ? await describeAudio(config.request.src) : config.request.audio;
+      if (message.type === 'describeVideo') return describeVideo ? await describeVideo(message.src || config.request.src) : null;
+      if (message.type === 'describeProxyPart') return describeProxyPart ? await describeProxyPart(message.file) : null;
       if (message.type === 'execute') {
         const pcmTasks = new Set(); let pcmFailure;
         try {
-          const value = await execute(message.args, { ...message.options,
+          const { forwardStderr, ...execOptions } = message.options;
+          const value = await execute(message.args, { ...execOptions,
+            ...(forwardStderr ? { onStderr: text => reply({ type: 'nativeStderr', text }) } : {}),
             onProcess: process => ownWaveformProcess(process, value => {
               child = value;
               if (message.options.streamPcm) value.stdout?.on('data', bytes => {
@@ -86,9 +99,11 @@ function runSourceWaveformWorker(config, { describeAudio, execute, progress, pub
     })();
     native.add(work);
     work.then(value => reply({ type: 'reply', id: message.id, value }), error => {
-      // The worker owns both bounded retries. A bad PCM prefix stops only its
-      // current decoder. Cancelling the entire job here would preempt recovery.
-      const retryable = message.type === 'execute' && ['SOURCE_WAVE_RESUME_MISMATCH', 'CONTINUOUS_WAVE_CACHE_CHANGED'].includes(error.code);
+      // The worker owns bounded retries (PCM resume/cache change and ingest GPU
+      // fallback). Cancelling the job here would preempt recovery and turn a real
+      // FFmpeg failure into IngestSupersededError.
+      const retryable = message.type === 'execute'
+        && (config.operation === 'ingest' || ['SOURCE_WAVE_RESUME_MISMATCH', 'CONTINUOUS_WAVE_CACHE_CHANGED'].includes(error.code));
       if (!retryable) { failure ||= error; cancel(); }
       reply({ type: 'reply', id: message.id, error: errorData(error) });
     }).finally(() => native.delete(work));

@@ -10,7 +10,7 @@ const { sharedSourceFingerprintSync } = require('./mother-source-evidence');
 const { sameSnapshot } = require('./file-content-evidence');
 const { captureOutputDirectory, captureOutputAuthority } = require('./export-lease');
 
-const pending = new Map(); let serial = 0, nativeProgress, nativePcm;
+const pending = new Map(); let serial = 0, nativeProgress, nativePcm, nativeStderr;
 const cancellation = new Int32Array(workerData.cancellation);
 const cancelled = () => !!Atomics.load(cancellation, 0);
 const send = value => parentPort.postMessage(value);
@@ -22,6 +22,7 @@ function call(type, data, transfer = []) {
 }
 parentPort.on('message', message => {
   if (message.type === 'nativeProgress') { nativeProgress?.(message.payload); return; }
+  if (message.type === 'nativeStderr') { nativeStderr?.(message.text); return; }
   if (message.type === 'nativePcm') {
     try { nativePcm?.(Buffer.from(message.bytes)); send({ type: 'pcmAck', id: message.id }); }
     catch (error) { send({ type: 'pcmAck', id: message.id, error: { message: error.message, code: error.code, name: error.name } }); }
@@ -41,23 +42,52 @@ async function run() {
   const fileAuthority = new FileAuthority({ internalDirectories: [tempRoot, cacheRoot, waveformRecoveryRoot].filter(Boolean) });
   if (request.src) fileAuthority.grantTrustedFile(request.src);
   if (cacheAuthority && !sourceOnly) captureOutputAuthority(path.join(cacheRoot, '.wave-worker-check'), cacheAuthority);
+  let terminalProgress = null, publishedCache = null;
   const runtime = createMediaIntakeRuntime({ tempRoot, tempRootAuthority: tempAuthority, cacheRoot, waveformRecoveryRoot, allowSidecarCache, fileAuthority,
     cleanupState: workerData.cleanupState,
+    completedWaves: workerData.completedWaves,
+    getEncoder: () => workerData.encoder || 'libx264',
+    ...(workerData.proxyCheckpointSeconds !== undefined ? { proxyCheckpointSeconds: workerData.proxyCheckpointSeconds } : {}),
+    ...(workerData.hasDescribeVideo ? { describeVideo: src => call('describeVideo', { src }) } : {}),
+    ...(workerData.hasDescribeProxyPart ? { describeProxyPart: file => call('describeProxyPart', { file }) } : {}),
+    onPublishedCache: info => { publishedCache = info; },
     onCacheDirectoryRemoved: result => send({ type: 'cacheRemoved', result }),
     describeAudio: () => call('describe'),
     sendProgress: (_target, payload) => {
+      if (workerData.operation === 'ingest' && payload.done) {
+        terminalProgress = payload;
+        return;
+      }
       // The parent publishes completion after receiving this worker's result.
       // A warm peak lookup has no decoding stage between cache check and ready.
       if (!request.displayPeaks || !payload.done) send({ type: 'progress', payload: payload.done ? { ...payload, done: false } : payload });
     },
     ffmpegExecution: { execute: async (args, options) => {
-      const { onProgress, onPcm, onProcess: _onProcess, ...plain } = options;
-      nativeProgress = onProgress; nativePcm = onPcm;
-      try { return await call('execute', { args, options: plain }); } finally { nativeProgress = null; nativePcm = null; }
+      const { onProgress, onPcm, onStderr, onProcess: _onProcess, shouldSend: _shouldSend, ...plain } = options;
+      nativeProgress = onProgress; nativePcm = onPcm; nativeStderr = onStderr;
+      try { return await call('execute', { args, options: { ...plain, forwardStderr: typeof onStderr === 'function' } }); }
+      finally { nativeProgress = null; nativePcm = null; nativeStderr = null; }
     } },
   });
   let prepared;
   try {
+    if (workerData.operation === 'ingest') {
+      try {
+        const result = await runtime.ingest(request, { isCancelled: cancelled });
+        if (cancelled()) throw Object.assign(new Error('媒體轉檔已被較新的載入取代'), { code: 'INGEST_SUPERSEDED', name: 'IngestSupersededError' });
+        if (publishedCache?.roots) {
+          const workerTemp = path.resolve(tempRoot).toLowerCase();
+          publishedCache.roots = publishedCache.roots.filter(([, auth]) =>
+            path.resolve(auth.requestedPath).toLowerCase() !== workerTemp);
+        }
+        await call('publish', { result: { value: result, publishedCache, terminalProgress } });
+        send({ type: 'complete' });
+        return;
+      } catch (error) {
+        if (terminalProgress) error.terminalProgress = terminalProgress;
+        throw error;
+      }
+    }
     if (workerData.operation === 'cache-info') {
       const result = runtime.cacheInfo(request.src, { isCancelled: cancelled, sourceOnly });
       await call('publish', { result });send({ type: 'complete' });return;
@@ -98,5 +128,8 @@ async function run() {
     try { captureOutputAuthority(path.join(tempRoot, '.cleanup'), tempAuthority); fs.rmdirSync(tempRoot); } catch (_) {}
   }
 }
-run().catch(error => send({ type: 'error', error: { message: error.message, code: error.code, name: error.name } }))
-  .finally(() => parentPort.close());
+run().catch(error => send({ type: 'error', error: {
+  message: error.message, code: error.code, name: error.name,
+  ...(error.signal ? { signal: error.signal } : {}),
+  ...(error.terminalProgress ? { terminalProgress: error.terminalProgress } : {}),
+} })).finally(() => parentPort.close());

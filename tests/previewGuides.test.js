@@ -1,0 +1,131 @@
+import { createRequire } from 'node:module';
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_PREVIEW_GUIDES,
+  normalizePreviewGuides,
+  computeAspectGuideBox,
+  describePreviewGuidesSummary,
+  buildMpvPreviewGuideEvents,
+} from '../src/preview-guides.js';
+
+const require = createRequire(import.meta.url);
+const { mergeRendererConfig } = require('../electron/ipc-guards.js');
+
+describe('preview-guides 播放器安全框與遮幅參考線', () => {
+  it('正規化設定並夾取超出範圍的基準線位置與未知比例', () => {
+    const normalized = normalizePreviewGuides({
+      frame100: false,
+      thirdsGrid: true,
+      aspectRatio: 'invalid-ratio',
+      subtitleBaseline: true,
+      subtitleBaselineY: 150,
+    });
+    expect(normalized).toEqual({
+      ...DEFAULT_PREVIEW_GUIDES,
+      frame100: false,
+      thirdsGrid: true,
+      aspectRatio: 'none',
+      subtitleBaseline: true,
+      subtitleBaselineY: 98,
+    });
+  });
+
+  it('在 16:9 畫布精確計算寬銀幕上下遮幅（Letterbox）與 4:3 左右遮幅（Pillarbox）', () => {
+    const scope = computeAspectGuideBox('2.39:1', 1920, 1080);
+    expect(scope.mode).toBe('letterbox');
+    expect(scope.widthPct).toBe(100);
+    expect(scope.heightPct).toBeCloseTo((1920 / 1080 / 2.39) * 100, 3);
+    expect(scope.topPct).toBeCloseTo((100 - scope.heightPct) / 2, 3);
+
+    const tv = computeAspectGuideBox('4:3', 1920, 1080);
+    expect(tv.mode).toBe('pillarbox');
+    expect(tv.widthPct).toBeCloseTo(75, 4);
+    expect(tv.leftPct).toBeCloseTo(12.5, 4);
+    expect(tv.barSizePct).toBeCloseTo(12.5, 4);
+
+    const exact = computeAspectGuideBox('16:9', 1920, 1080);
+    expect(exact.mode).toBe('exact');
+    expect(exact.barSizePct).toBe(0);
+  });
+
+  it('在 9:16 直式畫布下自動將 4:3 轉為上下遮幅', () => {
+    const box = computeAspectGuideBox('4:3', 1080, 1920);
+    expect(box.mode).toBe('letterbox');
+    expect(box.widthPct).toBe(100);
+    expect(box.heightPct).toBeCloseTo(((1080 / 1920) / (4 / 3)) * 100, 4);
+  });
+
+  it('mpv ASS 向量繪圖與 HTML 百分比座標完全同構（如 4:3 左右遮幅落在 240 與 1680）', () => {
+    const lines = buildMpvPreviewGuideEvents({
+      guides: {
+        frame100: false,
+        actionSafe90: false,
+        titleSafe80: false,
+        centerCross: false,
+        thirdsGrid: true,
+        aspectRatio: '4:3',
+        aspectMask: true,
+        subtitleBaseline: true,
+        subtitleBaselineY: 85,
+      },
+      safeEnd: '1:00:00.00',
+      canvasWidth: 1920,
+      canvasHeight: 1080,
+    });
+
+    // 左右黑幕：0..240 與 1680..1920；遮幅綠框：240..1680
+    expect(lines.some(line => line.includes('m 0 0 l 240 0 l 240 1080 l 0 1080'))).toBe(true);
+    expect(lines.some(line => line.includes('m 1680 0 l 1920 0 l 1920 1080 l 1680 1080'))).toBe(true);
+    expect(lines.some(line => line.includes('m 240 0 l 1680 0 l 1680 1080 l 240 1080'))).toBe(true);
+    // 三分線：640, 1280 與 360, 720
+    expect(lines.some(line => line.includes('m 639 0 l 641 0'))).toBe(true);
+    // 字幕基準線 Y=85% -> round(0.85 * 1080) = 918
+    expect(lines.some(line => line.includes('m 0 917 l 1920 917 l 1920 919 l 0 919'))).toBe(true);
+  });
+
+  it('摘要文字清楚反映目前啟用的參考線組合', () => {
+    expect(describePreviewGuidesSummary(DEFAULT_PREVIEW_GUIDES, false)).toBe('安全框與參考線：關');
+    const summary = describePreviewGuidesSummary({
+      ...DEFAULT_PREVIEW_GUIDES,
+      thirdsGrid: true,
+      aspectRatio: '2.39:1',
+      subtitleBaseline: true,
+      subtitleBaselineY: 88,
+    }, true);
+    expect(summary).toContain('100%／90%／80%');
+    expect(summary).toContain('三分線');
+    expect(summary).toContain('遮幅 2.39:1');
+    expect(summary).toContain('字幕基準 88%');
+  });
+
+  it('electron ipc-guards 安全合併並過濾 previewGuides 與切鏡偏好設定', () => {
+    const merged = mergeRendererConfig(
+      { safeFrame: false },
+      {
+        safeFrame: true,
+        sceneCutGuides: false,
+        sceneCutSnap: true,
+        sceneCutSensitivity: 'high',
+        sceneCutIoSnapFrames: 3,
+        previewGuides: {
+          thirdsGrid: true,
+          aspectRatio: '2.39:1',
+          subtitleBaselineY: 90.24,
+          injectedField: 'blocked',
+        },
+        arbitraryKey: 'blocked',
+      },
+    );
+    expect(merged.safeFrame).toBe(true);
+    expect(merged.sceneCutGuides).toBe(false);
+    expect(merged.sceneCutSnap).toBe(true);
+    expect(merged.sceneCutSensitivity).toBe('high');
+    expect(merged.sceneCutIoSnapFrames).toBe(3);
+    expect(merged.previewGuides).toEqual({
+      thirdsGrid: true,
+      aspectRatio: '2.39:1',
+      subtitleBaselineY: 90.2,
+    });
+    expect(merged).not.toHaveProperty('arbitraryKey');
+  });
+});

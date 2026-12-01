@@ -174,7 +174,7 @@ function streamPrefixStore(plan,sourceContent,video,audio,duration) {
     if(prefix.sealed&&prefix.snapshot.size===BigInt(prefix.bytes)){
       if(!sameSnapshot(prefix.snapshot,fs.lstatSync(prefix.path,{bigint:true})))throw new Error('已驗證的串流前段在重開前變更');
       try{await fs.promises.link(prefix.path,file);linked=true;}
-      catch(error){if(!['EACCES','EPERM','EXDEV','ENOTSUP','ENOSYS'].includes(error.code))throw error;}
+      catch(error){if(!['EACCES','EPERM','EXDEV','ENOTSUP','ENOSYS','EISDIR','EINVAL'].includes(error.code)||fs.existsSync(file))throw error;}
     }
     if(!linked){
       const input=await fs.promises.open(prefix.path,'r');

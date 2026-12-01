@@ -12,6 +12,7 @@ import { showToast, openModal, closeModal, togglePanel, closePanel, openCacheDia
 import { showSettingsModal } from './settings.js';
 import { showProjectSettings } from './project-settings.js';
 import { openStatusErrorReport } from './status-error-report.js';
+import { openProcessMonitorDialog } from './process-monitor-dialog.js';
 import { openSpeechRecognitionDialog } from './speech-recognition.js';
 import { openScreenTextMonitorDialog } from './screen-text-recognition-dialog.js';
 import { openPlayheadOcr } from './playhead-ocr-dialog.js';
@@ -40,12 +41,19 @@ import {
 import {
   togglePlayPause,
   nudge,
+  jumpToSceneCut,
   setIn,
   setOut,
   setExportIn,
   setExportOut,
   clearExport,
 } from './transport-controller.js';
+import {
+  renderSceneCutPanel,
+  startSceneCutDetection,
+  stopSceneCutDetection,
+  clearSceneCutDisplay,
+} from './scene-cut-panel.js';
 import {
   doAddTrack,
   zoomIn,
@@ -75,6 +83,7 @@ const CLOSE_PANELS = {
   'close-history': 'historyPanel',
   'close-notes': 'notesPanel',
   'close-mixer': 'mixerPanel',
+  'close-scenecuts': 'sceneCutPanel',
 };
 
 function createCommands() {
@@ -90,6 +99,7 @@ function createCommands() {
     'cache-manage': openCacheDialog,
     'project-settings': showProjectSettings,
     'status-errors': () => openStatusErrorReport(openModal),
+    'process-monitor': () => openProcessMonitorDialog({ openModal, closeModal, showToast }),
 
     // Subtitle I/O
     'imp-auto': importSub,
@@ -182,6 +192,20 @@ function createCommands() {
     'notes': () => { togglePanel('notesPanel'); renderNotes(); },
     'add-note': () => addNote({toggle:false}),
     'clear-notes': clearAllNotes,
+
+    // Scene Cuts
+    'scene-cuts': () => {
+      togglePanel('sceneCutPanel');
+      renderSceneCutPanel();
+    },
+    'scene-cut-detect': () => {
+      const force = $('sceneCutDetectBtn')?.dataset.force === 'true';
+      void startSceneCutDetection({ force });
+    },
+    'scene-cut-cancel': () => stopSceneCutDetection(),
+    'scene-cut-clear': () => clearSceneCutDisplay(),
+    'scene-cut-prev': () => jumpToSceneCut(-1),
+    'scene-cut-next': () => jumpToSceneCut(1),
 
     // Mixer
     'mixer': () => { togglePanel('mixerPanel'); renderMixer(); },
