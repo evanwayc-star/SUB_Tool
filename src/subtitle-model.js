@@ -9,6 +9,7 @@ import { effStyle, trackStyleSnapshot, CUE_STYLE_KEYS } from './substyle.js';
 import { Project } from './project.js';
 import { Seq } from './sequence.js';
 import { assetRange } from './external-audio.js';
+import { getActiveTimelineSceneCutTimes, hasDetectedSceneCuts, planShotChangeAlignments } from './scene-cuts.js';
 
 // FPS-SYNC：定時字幕的兩個端點以數值一起落格，至少保留一個可顯示的影格。
 export function snapCueToFrames(cue, {fps=State.fps,dropFrame=State.dropFrame}={}) {
@@ -817,6 +818,50 @@ export function trimTrackSpaces() {
   } else {
     showToast('目前軌道沒有需要 Trim 的空白');
   }
+}
+
+export function alignTrackShotChanges() {
+  if (trackLocked(State.listTrack, '切鏡對齊字幕')) return 0;
+  if (!hasDetectedSceneCuts()) {
+    showToast('尚未偵測鏡頭切換，請先在「切鏡」面板執行偵測');
+    return 0;
+  }
+  const cutTimes = getActiveTimelineSceneCutTimes();
+  if (!cutTimes.length) {
+    showToast('目前靈敏度下沒有可用的切鏡點');
+    return 0;
+  }
+  const trackCues = State.cues.filter(c => (c.track || 0) === State.listTrack);
+  const { updates, skipped } = planShotChangeAlignments({
+    cues: trackCues,
+    cutTimes,
+    fps: State.fps,
+    dropFrame: State.dropFrame,
+  });
+  if (!updates.length) {
+    showToast(skipped
+      ? `有 ${skipped} 句因鄰近字幕重疊或過短而略過，請手動微調`
+      : '目前軌道沒有需要切鏡對齊的字幕');
+    return 0;
+  }
+  const byId = new Map(trackCues.map(c => [c.id, c]));
+  let applied = 0;
+  for (const u of updates) {
+    const cue = byId.get(u.cueId);
+    if (!cue) continue;
+    cue.start = u.start;
+    cue.end = u.end;
+    applied++;
+  }
+  if (applied) {
+    sortCues();
+    emit('render:all');
+    emit('render:videoSub');
+    recordHistory(`切鏡對齊字幕 (${applied}條)`);
+    emit('render:checkPanel');
+    showToast(`已切鏡對齊 ${applied} 句字幕${skipped ? `（另有 ${skipped} 句因鄰近限制略過）` : ''}`);
+  }
+  return applied;
 }
 
 export function currentSubtitleCompareSnapshot() {

@@ -4647,7 +4647,8 @@ const Media = {
         (track.kind==='buffer'||track.kind==='element')&&
         (track.source||'video')===source&&!track._srcHidden);
       const adapter=getPlayerAdapter();
-      if(sourceHasElements||this._reverseShuttleMuted||active?.audioDetached||active?.reverse){
+      const mpvHoldsMotherAudio=!this.webCodecsTakeover()&&!!active?.path&&(!this._mpvPath||this._mpvPath===active.path)&&routedChannels.length>0;
+      if(sourceHasElements||this._reverseShuttleMuted||active?.audioDetached||active?.reverse||!mpvHoldsMotherAudio){
         adapter.mute(true).catch(()=>{});
       }else{
         const gains=routedChannels.map(track=>{

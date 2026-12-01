@@ -455,6 +455,10 @@ const State = {
   sceneCutSnap: true,
   sceneCutIoSnapFrames: 0,
   sceneCutSensitivity: 'medium',
+  // 切鏡防跨鏡檢查規則（偵測容許範圍 ±N 格、切鏡前保留 N 格收、切鏡後保留 N 格進）。
+  sceneCutQcDangerFrames: 4,
+  sceneCutQcOutGapFrames: 2,
+  sceneCutQcInGapFrames: 0,
   previewMode: 'smooth',
   monitorPlaybackRate: 1, // 此次使用期間選定的監看倍率，獨立於片段變速及 JKL 穿梭。
   activeTrackKind: 'sub', // 目前焦點軌道類型：'sub' | 'video' | 'audio'
@@ -532,6 +536,15 @@ function applyConfig(conf) {
   if (['high', 'medium', 'low'].includes(conf.sceneCutSensitivity)) {
     State.sceneCutSensitivity = conf.sceneCutSensitivity;
   }
+  if (Number.isInteger(conf.sceneCutQcDangerFrames) && conf.sceneCutQcDangerFrames >= 1 && conf.sceneCutQcDangerFrames <= 12) {
+    State.sceneCutQcDangerFrames = conf.sceneCutQcDangerFrames;
+  }
+  if (Number.isInteger(conf.sceneCutQcOutGapFrames) && conf.sceneCutQcOutGapFrames >= 0 && conf.sceneCutQcOutGapFrames <= 6) {
+    State.sceneCutQcOutGapFrames = conf.sceneCutQcOutGapFrames;
+  }
+  if (Number.isInteger(conf.sceneCutQcInGapFrames) && conf.sceneCutQcInGapFrames >= 0 && conf.sceneCutQcInGapFrames <= 6) {
+    State.sceneCutQcInGapFrames = conf.sceneCutQcInGapFrames;
+  }
   if (conf.previewMode === 'smooth' || conf.previewMode === 'original') State.previewMode = conf.previewMode;
 }
 
@@ -552,6 +565,9 @@ function saveConfig() {
     sceneCutSnap: State.sceneCutSnap,
     sceneCutIoSnapFrames: State.sceneCutIoSnapFrames,
     sceneCutSensitivity: State.sceneCutSensitivity,
+    sceneCutQcDangerFrames: State.sceneCutQcDangerFrames,
+    sceneCutQcOutGapFrames: State.sceneCutQcOutGapFrames,
+    sceneCutQcInGapFrames: State.sceneCutQcInGapFrames,
     previewMode: State.previewMode
   });
 }

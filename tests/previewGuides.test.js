@@ -107,6 +107,9 @@ describe('preview-guides 播放器安全框與遮幅參考線', () => {
         sceneCutSnap: true,
         sceneCutSensitivity: 'high',
         sceneCutIoSnapFrames: 3,
+        sceneCutQcDangerFrames: 5,
+        sceneCutQcOutGapFrames: 2,
+        sceneCutQcInGapFrames: 1,
         previewGuides: {
           thirdsGrid: true,
           aspectRatio: '2.39:1',
@@ -121,6 +124,9 @@ describe('preview-guides 播放器安全框與遮幅參考線', () => {
     expect(merged.sceneCutSnap).toBe(true);
     expect(merged.sceneCutSensitivity).toBe('high');
     expect(merged.sceneCutIoSnapFrames).toBe(3);
+    expect(merged.sceneCutQcDangerFrames).toBe(5);
+    expect(merged.sceneCutQcOutGapFrames).toBe(2);
+    expect(merged.sceneCutQcInGapFrames).toBe(1);
     expect(merged.previewGuides).toEqual({
       thirdsGrid: true,
       aspectRatio: '2.39:1',

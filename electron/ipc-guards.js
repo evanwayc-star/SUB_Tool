@@ -183,6 +183,15 @@ function mergeRendererConfig(current, incoming) {
   if (Number.isInteger(incoming.sceneCutIoSnapFrames) && incoming.sceneCutIoSnapFrames >= 0 && incoming.sceneCutIoSnapFrames <= 8) {
     next.sceneCutIoSnapFrames = incoming.sceneCutIoSnapFrames;
   }
+  if (Number.isInteger(incoming.sceneCutQcDangerFrames) && incoming.sceneCutQcDangerFrames >= 1 && incoming.sceneCutQcDangerFrames <= 12) {
+    next.sceneCutQcDangerFrames = incoming.sceneCutQcDangerFrames;
+  }
+  if (Number.isInteger(incoming.sceneCutQcOutGapFrames) && incoming.sceneCutQcOutGapFrames >= 0 && incoming.sceneCutQcOutGapFrames <= 6) {
+    next.sceneCutQcOutGapFrames = incoming.sceneCutQcOutGapFrames;
+  }
+  if (Number.isInteger(incoming.sceneCutQcInGapFrames) && incoming.sceneCutQcInGapFrames >= 0 && incoming.sceneCutQcInGapFrames <= 6) {
+    next.sceneCutQcInGapFrames = incoming.sceneCutQcInGapFrames;
+  }
   if (Array.isArray(incoming.subPresets)) {
     next.subPresets = incoming.subPresets;
   }

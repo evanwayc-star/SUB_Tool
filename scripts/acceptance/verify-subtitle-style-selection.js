@@ -45,7 +45,7 @@ const checks=[];
   await click('.sub-row[data-id="a"] .txt');await click('#tsUnify');await click('#modalFoot button:last-child');await H.delay(350);
   await filter('__non_default');let s=await summary();assert.deepEqual(s.ids,['a','b','c']);assert.ok(s.overrides.every(v=>v===null));assert.ok(s.effective.every(v=>v.fontSize===99));assert.ok(s.labels.every(v=>v.includes('自訂')),JSON.stringify(s));assert.equal(s.panelDisabled,true,'篩選取消選取後，樣式面板需同步停用');checks.push({name:'全軌套用非預設：所有繼承字幕完整納入自訂',result:s});
   const screenshot=await client.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(artifact,'whole-track-custom.png'),Buffer.from(screenshot.data,'base64'));
-  const individual=await evaluate(`document.querySelector('#sublist .sub-row .sub-styname').textContent.trim()`);await filter(individual);assert.deepEqual((await summary()).ids,['a','b','c']);checks.push({name:'未命名軌道自訂代碼可單獨篩選',code:individual});
+  const individual=await evaluate(`document.querySelector('#sublist .sub-row .sub-styname .nm').textContent.trim()`);await filter(individual);assert.deepEqual((await summary()).ids,['a','b','c']);checks.push({name:'未命名軌道自訂代碼可單獨篩選',code:individual});
   await boot("S.SubStyle.savePresets([{name:'電影字幕',style:{...S.SubStyle.STYLE_DEFAULTS,fontSize:99}}]);S.State.tracks[0].fontSize=99;");await filter('__non_default');s=await summary();assert.deepEqual(s.ids,['a','b','c']);assert.ok(s.labels.every(v=>v.includes('電影字幕')));checks.push({name:'已命名的非預設整軌仍屬自訂',result:s});
   await boot('S.State.cues[0].style={fontSize:120};S.State.cues[2].style={fontSize:120};');await filter('__non_default');await click('.sub-row[data-id="a"] .txt');await click('.sub-row[data-id="c"] .txt',8);s=await summary();assert.deepEqual(s.selected,['a','c']);assert.equal(s.filter,'__non_default');checks.push({name:'列表 Shift 範圍僅涵蓋當前可見列',result:s});
   await ctrlA();s=await summary();assert.deepEqual(s.selected,['a','c']);assert.equal(s.filter,'__non_default');checks.push({name:'Ctrl+A 僅選取樣式篩選後可見字幕',result:s});
@@ -63,7 +63,7 @@ const checks=[];
   await evaluate('window.SUB.State.listTrack=1;window.SUB.renderSubList()');await ctrlA();assert.deepEqual((await summary()).selected,retained);checks.push({name:'鎖定字幕 Ctrl+A 保留原選取'});
   const lockedRow=await evaluate(`(()=>{const r=document.querySelector('.sub-row[data-id="foreign"] .txt').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};})()`);
   await client.send('Input.dispatchMouseEvent',{type:'mousePressed',...lockedRow,button:'left',clickCount:2});await client.send('Input.dispatchMouseEvent',{type:'mouseReleased',...lockedRow,button:'left',clickCount:2});await frame();
-  assert.equal(await evaluate('document.querySelector(\'.sub-row[data-id="foreign"] .txt\').contentEditable'),'false');assert.deepEqual((await summary()).selected,retained);checks.push({name:'鎖定字幕雙擊不進入文字編輯'});
+  assert.equal(await evaluate('document.querySelector(\'.sub-row[data-id="foreign"] .txt\').contentEditable'),'false');assert.deepEqual((await summary()).selected,['foreign']);checks.push({name:'鎖定字幕列表點擊可選取校對但不進入文字編輯'});
   await evaluate(`(async()=>{const pending=window.SUB.setIn();if(document.getElementById('modalTitle').textContent==='開始前先儲存專案')document.querySelector('#modalFoot button:last-child')?.click();await pending;return true;})()`);
   await boot();await click('.cue-block[data-id="a"]');await click('.cue-block[data-id="c"]',2);
   // 50px＝0.5秒；25fps 的最近影格是 0.52秒，群組應共同吸附至影格。

@@ -474,6 +474,31 @@ function initUI(){
   // 字幕檢查：包含文字輸入
   $('cpContainsInput').addEventListener('input',renderCheckPanel);
   $('cpContainsInput').addEventListener('keydown',e=>{if(e.key!=='Escape'||e.isComposing||e.keyCode===229)e.stopPropagation();});
+  // 字幕檢查：切鏡防跨鏡規則輸入（±偵測格數、前收格數、後進格數）
+  for (const [id, key, min, max] of [
+    ['cpShotDangerInput', 'sceneCutQcDangerFrames', 1, 12],
+    ['cpShotOutGapInput', 'sceneCutQcOutGapFrames', 0, 6],
+    ['cpShotInGapInput', 'sceneCutQcInGapFrames', 0, 6],
+  ]) {
+    const el = $(id);
+    if (!el) continue;
+    const syncRule = () => {
+      const parsed = Math.floor(Number(el.value));
+      if (!Number.isFinite(parsed)) return;
+      const clamped = Math.max(min, Math.min(max, parsed));
+      if (State[key] !== clamped) {
+        State[key] = clamped;
+        void saveConfig();
+      }
+      renderCheckPanel();
+    };
+    el.addEventListener('input', syncRule);
+    el.addEventListener('change', () => {
+      syncRule();
+      el.value = String(State[key]);
+    });
+    el.addEventListener('keydown', e => { if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) e.stopPropagation(); });
+  }
   // 搜尋浮動視窗
   const searchInput=$('searchInput');
   searchInput.addEventListener('input',event=>{if(!event.isComposing)searchUpdate(searchInput.value);});

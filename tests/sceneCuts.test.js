@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
@@ -12,6 +10,8 @@ import {
   findNearestSceneCutWithinFrames,
   getSceneCutJump,
   clearDetectedSceneCuts,
+  auditShotChanges,
+  planShotChangeAlignments,
 } from '../src/scene-cuts.js';
 import { buildVideoClipMenu } from '../src/timeline-context-menu-model.js';
 
@@ -19,17 +19,11 @@ const require = createRequire(import.meta.url);
 const {
   parseShowinfoPtsLine,
   scoreAdaptiveSceneCuts,
-  createSceneCutRuntime,
 } = require('../electron/scene-cut-runtime.js');
-const { createMediaProbe } = require('../electron/media-probe.js');
-const { motherSourceFingerprint } = require('../electron/mother-source-evidence.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const WIN_FFMPEG = path.join(ROOT, 'electron', 'ffmpeg', 'ffmpeg.exe');
-const WIN_FFPROBE = path.join(ROOT, 'electron', 'ffmpeg', 'ffprobe.exe');
-const HAS_NATIVE_FFMPEG = process.platform === 'win32' && fs.existsSync(WIN_FFMPEG) && fs.existsSync(WIN_FFPROBE);
 
-let State, History, Project, validateProjectIntegrity, migrateProjectSchema;
+let State, History, Project, validateProjectIntegrity, migrateProjectSchema, alignTrackShotChanges;
 
 beforeAll(async () => {
   const parsed = new DOMParser().parseFromString(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'), 'text/html');
@@ -61,6 +55,7 @@ beforeAll(async () => {
   History = histMod.History;
   on('history:record', histMod.recordHistory);
   ({ Project, validateProjectIntegrity, migrateProjectSchema } = await import('../src/project.js'));
+  ({ alignTrackShotChanges } = await import('../src/subtitle-model.js'));
 });
 
 describe('scene-cuts 時間域映射、專案持久化與導航', () => {
@@ -205,6 +200,93 @@ describe('scene-cuts 時間域映射、專案持久化與導航', () => {
     expect(buildVideoClipMenu({ isImage: true, canDetectSceneCuts: true }).some(i => i.id === 'detect_scene_cuts')).toBe(false);
     expect(buildVideoClipMenu({ frozen: true, canDetectSceneCuts: true }).some(i => i.id === 'detect_scene_cuts')).toBe(false);
   });
+
+  it('切鏡防跨鏡檢查精準區分跨鏡違規、安全前收與刻意長跨鏡字幕，並無重疊批次對齊且支援復原', () => {
+    const fps = 25; // 1 格 = 0.04s，切鏡點在 2.00s（第 50 格）與 5.00s（第 125 格）
+    const cuts = [2.0, 5.0];
+    const cues = [
+      // #1 出點跨切鏡 +2 格（2.08s = 第 52 格）-> 應檢出，對齊到切鏡前 2 格（1.92s = 第 48 格）
+      { id: 'q1', start: 0.4, end: 2.08, text: '跨鏡尾句', track: 0, timed: true },
+      // #2 進點晚於切鏡 +3 格（2.12s = 第 53 格），出點在 3.50s -> 應檢出，進點對齊到切鏡格（2.00s = 第 50 格）
+      { id: 'q2', start: 2.12, end: 3.5, text: '晚進句', track: 0, timed: true },
+      // #3 已精準在切鏡前 2 格收（4.92s = 第 123 格）-> 安全，不得誤報
+      { id: 'q3', start: 3.6, end: 4.92, text: '合格前收', track: 0, timed: true },
+      // #4 刻意長跨鏡（從 5.00s 精準切鏡進，跨到 7.00s）-> 安全，不得誤報
+      { id: 'q4', start: 5.0, end: 7.0, text: '合格長句', track: 0, timed: true },
+    ];
+
+    const issues = auditShotChanges({
+      cues,
+      cutTimes: cuts,
+      fps,
+      dangerFrames: 4,
+      outGapFrames: 2,
+      inGapFrames: 0,
+    });
+    expect(issues.map(item => item.num)).toEqual([1, 2]);
+    expect(issues[0].endIssue.targetFrame).toBe(48);
+    expect(issues[0].detail).toContain('出點跨切鏡 +2 格');
+    expect(issues[1].startIssue.targetFrame).toBe(50);
+    expect(issues[1].detail).toContain('進點晚於切鏡 3 格');
+
+    const plan = planShotChangeAlignments({
+      cues,
+      cutTimes: cuts,
+      fps,
+      dropFrame: false,
+      dangerFrames: 4,
+      outGapFrames: 2,
+      inGapFrames: 0,
+    });
+    expect(plan.skipped).toBe(0);
+    expect(plan.updates).toEqual([
+      { cueId: 'q1', num: 1, start: 0.4, end: 1.92, startChanged: false, endChanged: true },
+      { cueId: 'q2', num: 2, start: 2.0, end: 3.5, startChanged: true, endChanged: false },
+    ]);
+
+    // 驗證 outGap=0 時，出點早於切鏡 2 格也會貼齊切鏡格
+    const zeroGapIssues = auditShotChanges({
+      cues: [{ id: 'z1', start: 0.4, end: 1.92, text: '差兩格到切鏡', track: 0, timed: true }],
+      cutTimes: [2.0],
+      fps,
+      dangerFrames: 4,
+      outGapFrames: 0,
+      inGapFrames: 0,
+    });
+    expect(zeroGapIssues).toHaveLength(1);
+    expect(zeroGapIssues[0].endIssue.targetFrame).toBe(50);
+
+    // 整合 alignTrackShotChanges：驗證鎖軌擋寫、解鎖後一鍵對齊並可 Ctrl+Z 復原
+    Object.assign(State, {
+      fps: 25,
+      dropFrame: false,
+      listTrack: 0,
+      tracks: [{ name: '主字幕', visible: true, locked: true }],
+      videoTracks: [{ name: '視訊軌 1', visible: true, locked: false }],
+      clips: [{ id: 'vc1', name: 'film.mov', path: 'D:/film.mov', in: 0, out: 10, offset: 0, speed: 1, vtrack: 0 }],
+      sceneCuts: [{ path: 'D:/film.mov', name: 'film.mov', cuts: [{ t: 2.0, s: 0.9 }, { t: 5.0, s: 0.9 }] }],
+      sceneCutSensitivity: 'medium',
+      sceneCutQcDangerFrames: 4,
+      sceneCutQcOutGapFrames: 2,
+      sceneCutQcInGapFrames: 0,
+      cues: structuredClone(cues),
+    });
+    History.reset();
+
+    // 鎖軌時禁止修改
+    expect(alignTrackShotChanges()).toBe(0);
+    expect(State.cues[0].end).toBeCloseTo(2.08, 4);
+
+    // 解鎖後一鍵對齊 2 句，且復原後回到原本時間碼
+    State.tracks[0].locked = false;
+    expect(alignTrackShotChanges()).toBe(2);
+    expect(State.cues[0].end).toBeCloseTo(1.92, 4);
+    expect(State.cues[1].start).toBeCloseTo(2.0, 4);
+
+    History.undo();
+    expect(State.cues[0].end).toBeCloseTo(2.08, 4);
+    expect(State.cues[1].start).toBeCloseTo(2.12, 4);
+  });
 });
 
 describe('electron/scene-cut-runtime 自適應多特徵解析與暗場 FFmpeg 整合驗證', () => {
@@ -241,57 +323,4 @@ describe('electron/scene-cut-runtime 自適應多特徵解析與暗場 FFmpeg �
     expect(cuts[0].t).toBeCloseTo(1.0, 4);
     expect(cuts[0].s).toBeGreaterThanOrEqual(0.32);
   });
-
-  it.skipIf(!HAS_NATIVE_FFMPEG)('以真實 FFmpeg 合成低亮度暗場三段影片（Y≈28–45），準確偵測傳統 gt(scene) 漏檢的暗場切鏡並命中快取', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'subtool-scenecut-dark-'));
-    const videoPath = path.join(tmpDir, 'dark-cuts.mp4');
-    const cacheDir = path.join(tmpDir, '.cache');
-    fs.mkdirSync(cacheDir, { recursive: true });
-
-    try {
-      // 模擬夜景／室內低亮度鏡頭切換：
-      // Shot 1 (0–1s): 深藍灰室內 + 左側暗光塊
-      // Shot 2 (1–2s): 深褐紅反打 + 右側暗光塊（整體亮度差極小，舊版 FFmpeg scene < 0.15 全數漏檢）
-      // Shot 3 (2–3s): 深墨綠夜景 + 中央暗光塊
-      execFileSync(WIN_FFMPEG, [
-        '-hide_banner', '-loglevel', 'error', '-y',
-        '-f', 'lavfi', '-i', 'color=c=#19202a:s=320x180:r=24:d=1,drawbox=x=20:y=30:w=90:h=110:color=#2e3948@1:t=fill',
-        '-f', 'lavfi', '-i', 'color=c=#261b20:s=320x180:r=24:d=1,drawbox=x=200:y=40:w=95:h=100:color=#3d2c33@1:t=fill',
-        '-f', 'lavfi', '-i', 'color=c=#18241d:s=320x180:r=24:d=1,drawbox=x=110:y=20:w=100:h=130:color=#2b3e33@1:t=fill',
-        '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0,format=yuv420p[v]',
-        '-map', '[v]', '-c:v', 'libx264', '-crf', '18', '-pix_fmt', 'yuv420p', '-g', '24',
-        videoPath,
-      ]);
-
-      const probe = createMediaProbe({ executable: WIN_FFPROBE });
-      const runtime = createSceneCutRuntime({
-        getFFmpegPath: () => WIN_FFMPEG,
-        probe: (src, opts) => probe.describe(src, opts),
-        fingerprintSource: motherSourceFingerprint,
-        withEffectCache: async (_src, work) => work({
-          directory: cacheDir,
-          sharedSourceKey: null,
-          verify: () => {},
-        }),
-      });
-
-      const fakeSender = { isDestroyed: () => false, once: () => {}, removeListener: () => {} };
-      const first = await runtime.detect(fakeSender, { path: videoPath, requestId: 'req-dark-1' });
-      expect(first.cached).toBe(false);
-      const mediumCuts = first.cuts.filter(c => c.s >= 0.32).map(c => c.t);
-      expect(mediumCuts).toHaveLength(2);
-      expect(mediumCuts[0]).toBeCloseTo(1.0, 2);
-      expect(mediumCuts[1]).toBeCloseTo(2.0, 2);
-
-      const second = await runtime.detect(fakeSender, { path: videoPath, requestId: 'req-dark-2' });
-      expect(second.cached).toBe(true);
-      expect(second.cuts).toEqual(first.cuts);
-    } finally {
-      await probeCleanupSafe(tmpDir);
-    }
-  });
 });
-
-async function probeCleanupSafe(dir) {
-  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
-}

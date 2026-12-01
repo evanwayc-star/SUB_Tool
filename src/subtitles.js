@@ -32,6 +32,7 @@ import {
 } from './subtitle-style-engine.js';
 import { showCueMenu } from './menus.js';
 import { analyzeSubtitles, consecutiveIdenticalGroups } from './subtitle-audit.js';
+import { getActiveTimelineSceneCutTimes, hasDetectedSceneCuts, auditShotChanges, normalizeShotChangeQcRules } from './scene-cuts.js';
 
 // Domain imports
 import { 
@@ -383,6 +384,35 @@ function renderCheckPanel(){
   setCheckResult('cpOverLen',_checkLenLimit?mkNums(overLenNums):'未設定');
   setCheckResult('cpContains',_checkContains.length?mkNums(containsNums):'未設定');
   setCheckResult('cpDictionary',`<span class="cp-dictionary-count">${dictionaryIssues.length} 句</span>${dictionaryNumbers ? ' '+dictionaryNumbers : ''}`);
+  const qcRules = normalizeShotChangeQcRules();
+  const dangerInput = $('cpShotDangerInput');
+  const outGapInput = $('cpShotOutGapInput');
+  const inGapInput = $('cpShotInGapInput');
+  if (dangerInput && document.activeElement !== dangerInput && dangerInput.value !== String(qcRules.dangerFrames)) {
+    dangerInput.value = String(qcRules.dangerFrames);
+  }
+  if (outGapInput && document.activeElement !== outGapInput && outGapInput.value !== String(qcRules.outGapFrames)) {
+    outGapInput.value = String(qcRules.outGapFrames);
+  }
+  if (inGapInput && document.activeElement !== inGapInput && inGapInput.value !== String(qcRules.inGapFrames)) {
+    inGapInput.value = String(qcRules.inGapFrames);
+  }
+  const hasCuts = hasDetectedSceneCuts();
+  const cutTimes = hasCuts ? getActiveTimelineSceneCutTimes() : [];
+  const shotChangeIssues = cutTimes.length ? auditShotChanges({ cues: list, cutTimes, fps: State.fps }) : [];
+  if (!hasCuts) {
+    setCheckResult('cpShotChange', '尚未偵測 <button type="button" class="mini cp-act" data-act="scene-cuts" title="開啟切鏡面板進行偵測">去偵測</button>');
+  } else if (!cutTimes.length) {
+    setCheckResult('cpShotChange', '目前靈敏度無切鏡點');
+  } else if (!shotChangeIssues.length) {
+    setCheckResult('cpShotChange', '無');
+  } else {
+    const shotBtns = shotChangeIssues.map(({ num, detail }) => {
+      const safeDetail = escapeHTML(detail);
+      return `<button type="button" class="cp-num" data-idx="${num}" title="${safeDetail}" aria-label="前往第 ${num} 句字幕，${safeDetail}">${num}</button>`;
+    }).join(' ');
+    setCheckResult('cpShotChange', shotBtns);
+  }
   const limitChanged=previousLimit!==_checkLenLimit;
   const containsChanged=previousContains.length!==_checkContains.length || previousContains.some((word,i)=>word!==_checkContains[i]);
   if(limitChanged||containsChanged){
@@ -404,6 +434,8 @@ function renderCheckPanel(){
   const locked=!!State.tracks[State.listTrack]?.locked;
   const trimButton=panel.querySelector('[data-act="trim-track"]');
   if(trimButton)trimButton.disabled=locked||!trimNums.length;
+  const alignShotButton=panel.querySelector('[data-act="align-shot-changes"]');
+  if(alignShotButton)alignShotButton.disabled=locked||!shotChangeIssues.length;
   panel.onclick=event=>{
     const button=event.target.closest('.cp-num');
     if(!button)return;

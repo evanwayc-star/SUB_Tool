@@ -253,6 +253,250 @@ export function getSceneCutJump({ cutTimes = [], currentTime = 0, dir = 1, fps =
   return null;
 }
 
+/* ===== 切鏡防跨鏡檢查與批次安全對齊（Shot-Change QC） ==================== */
+
+function clampInt(value, min, max, fallback) {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+export function normalizeShotChangeQcRules({
+  dangerFrames = State.sceneCutQcDangerFrames,
+  outGapFrames = State.sceneCutQcOutGapFrames,
+  inGapFrames = State.sceneCutQcInGapFrames,
+} = {}) {
+  return {
+    dangerFrames: clampInt(dangerFrames, 1, 12, 4),
+    outGapFrames: clampInt(outGapFrames, 0, 6, 2),
+    inGapFrames: clampInt(inGapFrames, 0, 6, 0),
+  };
+}
+
+function sortedUniqueCutFrames(cutTimes, exactFps) {
+  if (!Array.isArray(cutTimes) || !cutTimes.length) return [];
+  const frames = [];
+  for (const item of cutTimes) {
+    const t = typeof item === 'number' ? item : item?.time;
+    if (!Number.isFinite(t) || t < 0) continue;
+    frames.push(Math.round(t * exactFps));
+  }
+  if (!frames.length) return [];
+  frames.sort((a, b) => a - b);
+  const unique = [frames[0]];
+  for (let i = 1; i < frames.length; i++) {
+    if (frames[i] !== frames[i - 1]) unique.push(frames[i]);
+  }
+  return unique;
+}
+
+function nearestCutFrame(frame, cutFrames) {
+  const len = cutFrames.length;
+  if (!len) return null;
+  let lo = 0;
+  let hi = len - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (cutFrames[mid] < frame) lo = mid + 1;
+    else hi = mid;
+  }
+  let best = cutFrames[lo];
+  if (lo > 0 && Math.abs(cutFrames[lo - 1] - frame) < Math.abs(best - frame)) {
+    best = cutFrames[lo - 1];
+  }
+  return best;
+}
+
+/**
+ * 檢查字幕軌中進點或出點落於切鏡危險區（尷尬跨鏡／緊貼切鏡）的字幕。
+ * 嚴格於整數專案影格空間計算（FPS-SYNC I3）。
+ */
+export function auditShotChanges({
+  cues = [],
+  cutTimes = [],
+  fps = State.fps,
+  dangerFrames = State.sceneCutQcDangerFrames,
+  outGapFrames = State.sceneCutQcOutGapFrames,
+  inGapFrames = State.sceneCutQcInGapFrames,
+} = {}) {
+  const rules = normalizeShotChangeQcRules({ dangerFrames, outGapFrames, inGapFrames });
+  const exactFps = getExactFps(fps || 24);
+  const cutFrames = sortedUniqueCutFrames(cutTimes, exactFps);
+  if (!cutFrames.length || !Array.isArray(cues) || !cues.length) return [];
+
+  const issues = [];
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i];
+    if (!cue || cue.timed === false) continue;
+    const start = Number(cue.start);
+    const end = Number(cue.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+
+    const startFrame = Math.round(start * exactFps);
+    const endFrame = Math.round(end * exactFps);
+    if (endFrame <= startFrame) continue;
+
+    let startIssue = null;
+    const cIn = nearestCutFrame(startFrame, cutFrames);
+    if (cIn != null) {
+      const targetIn = Math.max(0, cIn + rules.inGapFrames);
+      const delta = startFrame - cIn;
+      if (startFrame !== targetIn && startFrame >= cIn - rules.dangerFrames && startFrame <= cIn + rules.dangerFrames) {
+        const reason = delta < 0
+          ? `進點早於切鏡 ${-delta} 格`
+          : (delta === 0 ? `進點落於切鏡格（建議後留 ${rules.inGapFrames} 格）` : `進點晚於切鏡 ${delta} 格`);
+        startIssue = { cutFrame: cIn, currentFrame: startFrame, targetFrame: targetIn, deltaFrames: delta, reason };
+      }
+    }
+
+    let endIssue = null;
+    const cOut = nearestCutFrame(endFrame, cutFrames);
+    if (cOut != null) {
+      const targetOut = Math.max(0, cOut - rules.outGapFrames);
+      const delta = endFrame - cOut;
+      const inOutDanger = rules.outGapFrames > 0
+        ? (endFrame > targetOut && endFrame <= cOut + rules.dangerFrames)
+        : (endFrame !== cOut && endFrame >= cOut - rules.dangerFrames && endFrame <= cOut + rules.dangerFrames);
+      if (inOutDanger) {
+        const reason = delta > 0
+          ? `出點跨切鏡 +${delta} 格`
+          : (delta === 0
+            ? `出點落於切鏡格（建議前收 ${rules.outGapFrames} 格）`
+            : (rules.outGapFrames > 0 ? `出點緊貼切鏡前 ${-delta} 格` : `出點早於切鏡 ${-delta} 格`));
+        endIssue = { cutFrame: cOut, currentFrame: endFrame, targetFrame: targetOut, deltaFrames: delta, reason };
+      }
+    }
+
+    if (startIssue || endIssue) {
+      const parts = [];
+      if (startIssue) parts.push(startIssue.reason);
+      if (endIssue) parts.push(endIssue.reason);
+      issues.push({
+        num: i + 1,
+        cueId: cue.id || null,
+        startIssue,
+        endIssue,
+        detail: parts.join('；'),
+      });
+    }
+  }
+  return issues;
+}
+
+/**
+ * 規劃整軌切鏡安全邊界批次對齊方案：
+ * - 不製造與前後字幕重疊
+ * - 不反轉時間碼，且不將字幕壓縮至低於安全最短格數
+ * - 所有時間以 snapTimeToFrame 寫回專案影格格網（FPS-SYNC I3）
+ */
+export function planShotChangeAlignments({
+  cues = [],
+  cutTimes = [],
+  fps = State.fps,
+  dropFrame = State.dropFrame,
+  dangerFrames = State.sceneCutQcDangerFrames,
+  outGapFrames = State.sceneCutQcOutGapFrames,
+  inGapFrames = State.sceneCutQcInGapFrames,
+} = {}) {
+  const issues = auditShotChanges({ cues, cutTimes, fps, dangerFrames, outGapFrames, inGapFrames });
+  if (!issues.length) return { updates: [], skipped: 0 };
+
+  const exactFps = getExactFps(fps || 24);
+  const issueByNum = new Map(issues.map(item => [item.num, item]));
+
+  const timedEntries = [];
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i];
+    if (!cue || cue.timed === false) continue;
+    const start = Number(cue.start);
+    const end = Number(cue.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+    const startFrame = Math.round(start * exactFps);
+    const endFrame = Math.round(end * exactFps);
+    if (endFrame <= startFrame) continue;
+    timedEntries.push({
+      cue,
+      num: i + 1,
+      origStartFrame: startFrame,
+      origEndFrame: endFrame,
+      plannedStartFrame: startFrame,
+      plannedEndFrame: endFrame,
+      issue: issueByNum.get(i + 1) || null,
+    });
+  }
+  timedEntries.sort((a, b) => a.origStartFrame - b.origStartFrame || a.origEndFrame - b.origEndFrame);
+
+  const defaultMinDurFrames = Math.max(2, Math.round(exactFps * 0.25));
+  const updates = [];
+  let skipped = 0;
+
+  for (let idx = 0; idx < timedEntries.length; idx++) {
+    const entry = timedEntries[idx];
+    const issue = entry.issue;
+    if (!issue) continue;
+
+    const prevEntry = idx > 0 ? timedEntries[idx - 1] : null;
+    const nextEntry = idx + 1 < timedEntries.length ? timedEntries[idx + 1] : null;
+    const origDur = entry.origEndFrame - entry.origStartFrame;
+    const minDur = Math.max(1, Math.min(origDur, defaultMinDurFrames));
+
+    let nextStart = entry.origStartFrame;
+    let nextEnd = entry.origEndFrame;
+    let wantedStart = false;
+    let wantedEnd = false;
+
+    if (issue.startIssue) {
+      wantedStart = true;
+      const target = issue.startIssue.targetFrame;
+      const minAllowed = prevEntry ? prevEntry.plannedEndFrame : 0;
+      if (target >= minAllowed) {
+        nextStart = target;
+      }
+    }
+
+    if (issue.endIssue) {
+      wantedEnd = true;
+      const target = issue.endIssue.targetFrame;
+      const maxAllowed = nextEntry ? nextEntry.origStartFrame : Number.POSITIVE_INFINITY;
+      if (target <= maxAllowed) {
+        nextEnd = target;
+      }
+    }
+
+    // 若雙邊同時調整導致反轉或過短，先嘗試僅修正單邊（優先修出點跨鏡），仍不安全則略過
+    if (nextEnd - nextStart < minDur) {
+      if (wantedEnd && nextEnd - entry.origStartFrame >= minDur) {
+        nextStart = entry.origStartFrame;
+      } else if (wantedStart && entry.origEndFrame - nextStart >= minDur) {
+        nextEnd = entry.origEndFrame;
+      } else {
+        skipped += 1;
+        continue;
+      }
+    }
+
+    const startChanged = nextStart !== entry.origStartFrame;
+    const endChanged = nextEnd !== entry.origEndFrame;
+    if (!startChanged && !endChanged) {
+      skipped += 1;
+      continue;
+    }
+
+    entry.plannedStartFrame = nextStart;
+    entry.plannedEndFrame = nextEnd;
+    updates.push({
+      cueId: entry.cue.id || null,
+      num: entry.num,
+      start: startChanged ? snapTimeToFrame(nextStart / exactFps, fps, dropFrame) : entry.cue.start,
+      end: endChanged ? snapTimeToFrame(nextEnd / exactFps, fps, dropFrame) : entry.cue.end,
+      startChanged,
+      endChanged,
+    });
+  }
+
+  return { updates, skipped };
+}
+
 /* ===== 執行期背景分析工作管理 ============================================== */
 
 let _jobSeq = 1;

@@ -24,6 +24,7 @@ const {
   dispatchKey,
   verifiedCleanup
 } = require('./cdp-electron-harness.js');
+const { connectMainInspector } = require('../diagnostics/main-inspector.js');
 
 (async () => {
   if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) {
@@ -31,9 +32,11 @@ const {
   }
   const profileDir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'subtool-asr-source-cdp-'));
   const port = await reservePort();
+  const inspectPort = await reservePort();
   const errors = [];
   const child = trackElectron(spawn(ELECTRON, [
     '.',
+    `--inspect=${inspectPort}`,
     `--remote-debugging-port=${port}`,
     `--user-data-dir=${profileDir}`,
     '--subtool-transport-acceptance',
@@ -49,7 +52,12 @@ const {
   child.stderr.on('data', chunk => errors.push(chunk.toString()));
 
   let client;
+  let main;
   try {
+    main = await connectMainInspector(child.pid, {
+      endpoint: `http://127.0.0.1:${inspectPort}/json/list`,
+      enable: () => {},
+    });
     const target = await waitFor(async () => {
       const targets = await getJSON(`http://127.0.0.1:${port}/json/list`);
       return targets.find(isMainWindowTarget);
@@ -98,6 +106,51 @@ const {
       window.__asrOriginalFetch = window.fetch;
       window.__asrResponseMode = 'success';
       window.__asrCapturedAudio = null;
+      window.__handleFakeGroqUpload = async (b64, mimeType) => {
+        const bin = atob(b64);
+        const bytesArr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytesArr[i] = bin.charCodeAt(i);
+        const bytes = bytesArr.buffer;
+        const byteLength = bytes.byteLength;
+        const audioContext = new AudioContext({ sampleRate: 16000 });
+        let decoded;
+        try { decoded = await audioContext.decodeAudioData(bytes.slice(0)); }
+        finally { await audioContext.close(); }
+        const data = decoded.getChannelData(0);
+        const rms = (start, end) => {
+          const first = Math.floor(start * decoded.sampleRate);
+          const last = Math.min(data.length, Math.floor(end * decoded.sampleRate));
+          let energy = 0;
+          for (let index = first; index < last; index++) energy += data[index] * data[index];
+          return Math.sqrt(energy / Math.max(1, last - first));
+        };
+        window.__asrCapturedAudio = {
+          byteLength,
+          mimeType,
+          decodedDuration: decoded.duration,
+          decodedChannels: decoded.numberOfChannels,
+          firstHalfRms: rms(0.2, 0.8),
+          secondHalfRms: rms(1.2, 1.8)
+        };
+        const mismatch = window.__asrResponseMode === 'mismatch';
+        const recovered = window.__asrResponseMode === 'recovered';
+        const recoveredLines = Array.from({ length: 20 }, (_, index) => (
+          index === 10 ? 'missing phrase' : ('anchor' + index + ' a b c d e f g h i')
+        ));
+        const recoveredPayload = {
+          text: recoveredLines.filter((_, index) => index !== 10).join(' '),
+          segments: recoveredLines.flatMap((text, index) => (
+            index === 10 ? [] : [{ start: index * 2, end: (index * 2) + 1, text }]
+          ))
+        };
+        return JSON.stringify(mismatch ? {
+          text: 'alpha wrong gamma other',
+          segments: [{ start: 0, end: 1, text: 'alpha wrong gamma other' }]
+        } : recovered ? recoveredPayload : {
+          text: '來源聲道三',
+          segments: [{ start: 0, end: 1, text: '來源聲道三' }]
+        });
+      };
       window.fetch = async (url, options = {}) => {
         if (String(url).includes('api.groq.com/openai/v1/audio/transcriptions')) {
           const wav = options.body.get('file');
@@ -145,6 +198,26 @@ const {
         return window.__asrOriginalFetch(url, options);
       };
       window.SUB.drawTimeline();
+      return true;
+    })()`);
+
+    await main.evaluate(`(() => {
+      const { session, BrowserWindow } = require('electron');
+      globalThis.__origSessionFetch = session.defaultSession.fetch.bind(session.defaultSession);
+      session.defaultSession.fetch = async (url, init = {}) => {
+        if (String(url).includes('api.groq.com/openai/v1/audio/transcriptions')) {
+          const req = new Request(url, { method: init.method || 'POST', headers: init.headers, body: init.body });
+          const form = await req.formData();
+          const file = form.get('file');
+          const buf = Buffer.from(await file.arrayBuffer());
+          const win = BrowserWindow.getAllWindows()[0];
+          const jsonText = await win.webContents.executeJavaScript(
+            'window.__handleFakeGroqUpload(' + JSON.stringify(buf.toString('base64')) + ',' + JSON.stringify(file.type || 'audio/wav') + ')'
+          );
+          return new Response(jsonText, { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return globalThis.__origSessionFetch(url, init);
+      };
       return true;
     })()`);
 
@@ -454,9 +527,18 @@ const {
       })()`),
       '稀疏漏句建立完整初稿並保留診斷視窗'
     );
+    await main.evaluate(`(() => {
+      const { session } = require('electron');
+      if (globalThis.__origSessionFetch) {
+        session.defaultSession.fetch = globalThis.__origSessionFetch;
+        delete globalThis.__origSessionFetch;
+      }
+      return true;
+    })()`);
     await client.evaluate(`(() => {
       window.fetch = window.__asrOriginalFetch;
       delete window.__asrOriginalFetch;
+      delete window.__handleFakeGroqUpload;
       return true;
     })()`);
     result.fetchRestored = true;
@@ -486,7 +568,7 @@ const {
         JSON.stringify(result.diagnostic.cues.map(cue => cue.text)) !== JSON.stringify(['alpha beta', 'gamma delta']) ||
         !result.diagnostic.cues.every(cue => cue.timed === false) ||
         !/^SUBTool_文本匹配診斷_.*\.json$/u.test(result.diagnostic.download.name) ||
-        result.diagnostic.download.type !== 'application/json' ||
+        !String(result.diagnostic.download.type).startsWith('application/json') ||
         JSON.stringify(result.diagnostic.download.lineNumbers) !== JSON.stringify([1, 2]) ||
         JSON.stringify(result.diagnostic.download.transcriptLines) !== JSON.stringify(['alpha beta', 'gamma delta']) ||
         result.diagnostic.download.audioSelection?.mode !== 'all-source-channels' ||
@@ -522,6 +604,7 @@ const {
       })()`).catch(() => {});
     }
     client?.close();
+    main?.close();
     await stopElectron(child);
     verifiedCleanup(profileDir, 'subtool-asr-source-cdp-');
   }

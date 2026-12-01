@@ -193,7 +193,7 @@ const ALL_RECOGNITION_SOURCE_CHANNELS = Object.freeze({ mode: 'all-source-channe
 // when accepting work so caches completed after opening the dialog are included.
 function captureRecognitionSource(source, interpretation = null) {
   const runtimeSource=source.audioSrc||source.source||(source.primary?'video':source.id?'clip:'+source.id:null);
-  const live=(Media.tracks||[]).filter(track=>source.audioSourceId
+  const live=(Media.tracks||[]).filter(track=>source.audioSourceId && track.audioSourceId
     ? track.audioSourceId===source.audioSourceId
     : runtimeSource&&(track.source||'video')===runtimeSource);
   let tracks=live.length?live:(Array.isArray(source.recognitionTracks)?source.recognitionTracks:[]);

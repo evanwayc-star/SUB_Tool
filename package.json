@@ -1,6 +1,6 @@
 {
   "name": "sub-tool",
-  "version": "9.8.4",
+  "version": "9.8.5",
   "description": "SUB Tool 上字幕工具",
   "author": "Evan",
   "repository": "evanwayc-star/SUB_Tool",
@@ -30,7 +30,8 @@
     "test": "vitest run",
     "test:ci:portable": "node scripts/ci/run-test-group.mjs portable",
     "test:ci:windows": "node scripts/ci/run-test-group.mjs windows",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "verify:acceptance": "node scripts/acceptance/run-full-acceptance.js"
   },
   "build": {
     "appId": "com.subtool.app",

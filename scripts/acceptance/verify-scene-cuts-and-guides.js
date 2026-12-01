@@ -242,6 +242,28 @@ if (require.main === module) (async () => {
     const createdCue = await client.evaluate(`({ start: window.SUB.State.cues[0].start, end: window.SUB.State.cues[0].end })`);
     assert.ok(Math.abs(createdCue.start - 1.0) < 0.001, `0.92s 打點應自動貼齊至 1.00s 切鏡格，實際為 ${createdCue.start}`);
 
+    // 4.5. 驗證字幕檢查面板「切鏡跨鏡」檢出與一鍵「對齊」
+    await client.evaluate(`(() => {
+      const cue = window.SUB.State.cues[0];
+      cue.start = 0.2;
+      cue.end = 1.08; // 25fps 下跨過 1.00s 切鏡點 +2 格
+      return true;
+    })()`);
+    await dispatchClick(client, await getRect(client, '#checkPanelBtn'));
+    await waitFor(
+      () => client.evaluate(`document.querySelectorAll('#cpShotChange .cp-num').length === 1`),
+      '字幕檢查面板「切鏡跨鏡」檢出第 1 句跨鏡字幕',
+      5000,
+    );
+    await dispatchClick(client, await getRect(client, '[data-act="align-shot-changes"]'));
+    await waitFor(
+      () => client.evaluate(`Math.abs(window.SUB.State.cues[0].end - 0.92) < 0.002 && document.querySelector('#cpShotChange .cp-nums')?.textContent?.trim() === '無'`),
+      '一鍵切鏡對齊後出點收至切鏡前 2 格（0.92s）且跨鏡清單歸零',
+      5000,
+    );
+    const alignedCueEnd = await client.evaluate(`window.SUB.State.cues[0].end`);
+    await dispatchClick(client, await getRect(client, '[data-act="close-check"]'));
+
     // 5. 驗證切鏡結果寫入 .subtool 專案檔，清除母素材快取後重開專案可直接還原切鏡，無須再次辨識
     await client.evaluate(`window.SUB.Project.save()`);
     const savedRaw = fs.readFileSync(projectPath);
@@ -253,7 +275,9 @@ if (require.main === module) (async () => {
     // 刪除 .subtool_Cache，確保後續還原完全來自專案檔而非外部快取
     fs.rmSync(path.join(profileDir, '.subtool_Cache'), { recursive: true, force: true });
 
-    // 先清除目前畫面上的切鏡標記，再重新載入專案檔
+    // 先重新打開切鏡面板並清除目前畫面上的切鏡標記，再重新載入專案檔
+    await dispatchClick(client, await getRect(client, '#sceneCutToolbarBtn'));
+    await waitFor(() => client.evaluate(`document.getElementById('sceneCutPanel')?.classList.contains('show') === true`), '重新開啟切鏡面板', 5000);
     await dispatchClick(client, await getRect(client, '#sceneCutClearBtn'));
     await waitFor(() => client.evaluate(`document.querySelectorAll('.clip-scene-cut-line').length === 0`), '清除切鏡標記線', 5000);
 
@@ -274,6 +298,7 @@ if (require.main === module) (async () => {
       persistedCutRecords: savedJson.sceneCuts.length,
       jumps: [firstJump, secondJump],
       snappedCueStart: createdCue.start,
+      alignedCueEnd,
     }, null, 2));
   } finally {
     try { await client?.close(); } catch (_) {}

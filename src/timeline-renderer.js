@@ -1211,12 +1211,18 @@ function renderAtrackGutter(){
     vocalBtn?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
     vocalBtn?.addEventListener('click',ev=>{
       ev.preventDefault(); ev.stopPropagation();
-      const next=vocalPending?'cancel-vocals':vocalSelected?'mix':'vocals';
+      const liveLane=Wave.getSourceWaveLaneState?.(laneSources);
+      const liveOptions=liveLane?.options||Wave.getSourceWaveOptions?.(source)||[];
+      const liveVocal=liveOptions.find(item=>item.id==='vocals');
+      const livePending=liveLane?.pending??!!liveVocal?.preparing;
+      const liveSelected=liveLane?.vocalsSelected??((Wave.getSourceWaveSelection?.(source)||'mix')==='vocals');
+      const next=livePending?'cancel-vocals':liveSelected?'mix':'vocals';
       const changed=Wave.setSourceWaveLaneSelection
         ? Wave.setSourceWaveLaneSelection(laneSources,next) : Wave.setSourceWaveSelection?.(source,next);
+      updateWaveControls();
       Promise.resolve(changed).catch(error=>{
         showToast(`人聲分離未完成：${error?.message||'請重試'}`);
-      });
+      }).finally(()=>updateWaveControls());
     });
     const lockBtn=g.querySelector('.alock');
     lockBtn?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });

@@ -339,12 +339,12 @@
           <button type="button" class="icon desktop-only" id="playheadOcrToolbar" data-act="playhead-ocr"
             style="display:none" title="辨識播放點文字 (Ctrl+E / ⌘E)" aria-label="OCR 辨識播放點文字" aria-haspopup="dialog">OCR</button>
           <div class="sep desktop-only" style="display:none" aria-hidden="true"></div>
-          <button type="button" class="icon" id="sceneCutToolbarBtn" data-act="scene-cuts" aria-controls="sceneCutPanel" aria-expanded="false"
-            title="鏡頭切換偵測、時間軸吸附與快速跳轉（Alt+← / Alt+→）"><span data-ui-icon="scene-cut" aria-hidden="true"></span> <span class="lbl">切鏡</span><span class="scene-cut-badge" id="sceneCutCountBadge" hidden></span></button>
-          <div class="sep"></div>
           <button class="icon" data-act="split-clip" title="在播放點切割選取素材；未選取音檔時切割影片段 (Ctrl+K)"><span data-ui-icon="scissors" aria-hidden="true"></span> <span class="lbl">切割</span></button>
           <div class="sep"></div>
           <button class="icon" data-act="unlink-clip-audio" title="將選取影片的原音解除連結，成為可獨立剪輯的音訊素材"><span data-ui-icon="unlink" aria-hidden="true"></span> <span class="lbl">影音分離</span></button>
+          <div class="sep"></div>
+          <button type="button" class="icon" id="sceneCutToolbarBtn" data-act="scene-cuts" aria-controls="sceneCutPanel" aria-expanded="false"
+            title="鏡頭切換偵測、時間軸吸附與快速跳轉（Alt+← / Alt+→）"><span data-ui-icon="scene-cut" aria-hidden="true"></span> <span class="lbl">切鏡</span><span class="scene-cut-badge" id="sceneCutCountBadge" hidden></span></button>
           <div class="sep"></div>
           <button class="icon" id="subModeBtn" data-act="sub-mode" title="上字幕模式（預設 Shift+Y）：啟動後播放，I/O 設定字幕起訖，O 後自動前進下一句"><span data-ui-icon="target" aria-hidden="true"></span> <span
               class="lbl">上字幕</span></button>
@@ -462,6 +462,13 @@
       </div>
       <div class="cp-row cp-issue" id="cpOverlap"><span class="cp-label">時間碼重疊</span><span class="cp-nums"></span>
       </div>
+      <div class="cp-row cp-issue cp-shotchange-row" id="cpShotChange"><span class="cp-label">切鏡跨鏡</span><button
+          class="mini cp-act" data-act="align-shot-changes"
+          title="一鍵將目前軌道跨鏡字幕安全對齊至切鏡邊界（可按 Ctrl+Z 復原）">對齊</button><span class="cp-shotchange-rules"
+          title="設定切鏡防跨鏡檢查與自動對齊的影格規則"><label>±<input id="cpShotDangerInput" type="number" min="1" max="12" value="4"
+              aria-label="切鏡跨鏡偵測範圍格數">格</label><label>前收<input id="cpShotOutGapInput" type="number" min="0" max="6"
+              value="2" aria-label="切鏡前保留格數"></label><label>後進<input id="cpShotInGapInput" type="number" min="0" max="6"
+              value="0" aria-label="切鏡後保留格數"></label></span><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpMulti"><span class="cp-label">字幕３行以上</span><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpTrim"><span class="cp-label">頭尾為空白</span><button class="mini cp-act"
           data-act="trim-track" title="自動刪除該軌道所有頭尾空白">清除</button><span class="cp-nums"></span></div>

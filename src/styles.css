@@ -1589,7 +1589,7 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .check-panel .cp-num:hover{color:var(--accent)}
 .check-panel .cp-num:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .check-panel .cp-sep{height:1px;background:var(--border);margin:14px 0}
-@media(max-width:480px){.check-panel{padding:10px}.check-panel .cp-label{width:7.5em;min-width:7.5em}.check-panel .cp-row{gap:4px}.check-panel .cp-contains-row .cp-nums{padding-left:calc(7.5em + 4px)}}
+@media(max-width:480px){.check-panel{padding:10px}.check-panel .cp-label{width:7.5em;min-width:7.5em}.check-panel .cp-row{gap:4px}.check-panel .cp-contains-row .cp-nums,.check-panel .cp-shotchange-row .cp-nums{padding-left:calc(7.5em + 4px)}}
 #cpBlank:has(.cp-num) .cp-label,#cpBlank .cp-num{color:var(--green)}
 /* 用亮一點的藍：--cue（#2A75D3）在深色底上偏暗不好讀，這裡要的是可讀的資訊色 */
 #cpTwo:has(.cp-num) .cp-label,#cpTwo .cp-num{color:#5b9fff}
@@ -1610,6 +1610,12 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .cp-contains-row{flex-wrap:wrap;row-gap:2px}
 .cp-contains-row input{flex:1;min-width:100px;padding:2px 6px;background:var(--panel2);border:1px solid var(--border2);color:var(--text);border-radius:3px;font-size:12px;font-family:inherit}
 .cp-contains-row .cp-nums{flex-basis:100%;padding-left:calc(8em + 12px)}
+.cp-shotchange-row{flex-wrap:wrap;row-gap:3px}
+.cp-shotchange-rules{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:var(--text-dim);flex-wrap:wrap}
+.cp-shotchange-rules label{display:inline-flex;align-items:center;gap:2px;white-space:nowrap}
+.cp-shotchange-rules input[type="number"]{width:30px;padding:1px 2px;background:var(--panel2);border:1px solid var(--border2);color:var(--text);border-radius:3px;font-size:11px;text-align:center;-moz-appearance:textfield}
+.cp-shotchange-rules input[type="number"]::-webkit-inner-spin-button{display:none}
+.cp-shotchange-row .cp-nums{flex-basis:100%;padding-left:calc(8em + 12px)}
 #cpDictionary:has(.cp-num) .cp-label,#cpDictionary .cp-nums .cp-num{color:var(--pink-soft)}
 .check-panel .cp-edit-dictionary{display:inline-block;vertical-align:baseline;margin:0 2px;padding:0 4px;min-height:24px;font:inherit;line-height:1.3}
 .cp-dictionary-count{white-space:nowrap}

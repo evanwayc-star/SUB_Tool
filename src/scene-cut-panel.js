@@ -7,7 +7,7 @@ import { State, saveConfig } from './state.js';
 import { Project } from './project.js';
 import { drawTimeline } from './timeline-renderer.js';
 import { showToast, setStatus, togglePanel } from './ui.js';
-import { on } from './events.js';
+import { on, emit } from './events.js';
 import {
   getSceneCutStatus,
   runSceneCutDetection,
@@ -157,6 +157,7 @@ export function initSceneCutPanel() {
       void saveConfig();
       renderSceneCutPanel();
       drawTimeline();
+      emit('render:checkPanel');
     }
   });
 
@@ -185,6 +186,7 @@ export function initSceneCutPanel() {
   on('scenecuts:changed', () => {
     renderSceneCutPanel();
     drawTimeline();
+    emit('render:checkPanel');
   });
   on('sceneCuts:detectClip', clip => {
     void startSceneCutDetection({ targetClip: clip, openPanelIfNeeded: true });
