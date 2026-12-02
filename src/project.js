@@ -1275,13 +1275,13 @@ async function openMedia({ relink: requestedRelink = null } = {}) {
       if (!ownsWorkspace() || !isCurrent()) return;
       const picked = IS_DESKTOP ? await DESK.openMedia() : await pickMediaFiles($('fileMedia'));
       const owns = () => ownsWorkspace() && isCurrent();
-      if (!owns()) return;
+      if (!owns() || !picked || (Array.isArray(picked) && !picked.length)) return;
       if (IS_DESKTOP) await importDesktopMediaFiles(picked, relink, owns);
       else await importBrowserMediaFiles(picked, relink, owns);
     });
   } else {
     const picked = IS_DESKTOP ? await DESK.openMedia() : await pickMediaFiles($('fileMedia'));
-    if (!ownsWorkspace()) return;
+    if (!ownsWorkspace() || !picked || (Array.isArray(picked) && !picked.length)) return;
     if (IS_DESKTOP) await importDesktopMediaFiles(picked, null, ownsWorkspace);
     else await importBrowserMediaFiles(picked, null, ownsWorkspace);
   }
