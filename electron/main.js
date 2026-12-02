@@ -8,6 +8,8 @@
    提供：原生檔案對話框、平台原生 ffmpeg/ffprobe（MXF 轉檔、多音軌抽取、波形）、
          專案/字幕直接讀寫磁碟。前端沿用同一份 index.html。 */
 const { app, BrowserWindow, ipcMain, dialog, protocol, session, webContents, screen, safeStorage } = require('electron');
+const { runNativeFileDialogChildMode, createNativeFileDialogRunner } = require('./native-file-dialog');
+const IS_DIALOG_HELPER = runNativeFileDialogChildMode({ app, BrowserWindow, dialog });
 const path = require('path');
 const fs = require('fs');
 /* RecentProjects 的 missing probe 會觸及 SMB 路徑，不可用同步 stat 阻塞
@@ -108,7 +110,7 @@ function prepareApplicationSharedLeaseRoot() {
 }
 /* 每個主程序獨占暫存根；不同 userData（或尚未取得單例鎖的程序）仍共用 OS temp，
    不能用共同目錄讓同毫秒檔名碰撞，或在退出時清掉另一個程序的中間檔。 */
-const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'subtool_cache-'));
+const TMP = IS_DIALOG_HELPER ? os.tmpdir() : fs.mkdtempSync(path.join(os.tmpdir(), 'subtool_cache-'));
 // The name alone is not authority: another process can replace this directory.
 const TMP_OWNER = ExportLease.captureOutputDirectory(TMP);
 const tempFiles = new Set();
@@ -313,10 +315,10 @@ app.on('open-file', (e, projectPath) => {
   void deliverExternalProjectOpen(projectPath);
 });
 
-const gotTheLock = app.requestSingleInstanceLock();
-if (!gotTheLock) {
+const gotTheLock = IS_DIALOG_HELPER ? false : app.requestSingleInstanceLock();
+if (!IS_DIALOG_HELPER && !gotTheLock) {
   app.quit();
-} else {
+} else if (!IS_DIALOG_HELPER) {
   app.on('second-instance', async (event, commandLine, workingDirectory) => {
     const fileArg = commandLine.find(a => !a.startsWith('-') && (a.endsWith('.subtool') || a.endsWith('.json')));
     if (fileArg) await deliverExternalProjectOpen(fileArg);
@@ -393,6 +395,7 @@ app.on('before-quit', (event) => {
         typeof sceneCutRuntime !== 'undefined' ? sceneCutRuntime.cancelAllAndWait() : undefined,
         nativeAudioMeter.stop(),
         typeof processMonitor !== 'undefined' ? processMonitor.stop?.() : undefined,
+        typeof nativeFileDialogRunner !== 'undefined' ? nativeFileDialogRunner.dispose() : undefined,
         mediaIngestCoordinator.cancelAllAndWait(),
         mediaWaveformCoordinator.cancelAllAndWait(),
         directoryOutput.close(),
@@ -679,6 +682,14 @@ function rememberDir(kind, filePath) {
 }
 
 
+const nativeFileDialogRunner = createNativeFileDialogRunner({
+  app,
+  dialog,
+  tempRoot: () => TMP,
+});
+const showIsolatedOpenDialog = (owner, opts) => nativeFileDialogRunner.showOpenDialog(owner, opts);
+const showIsolatedSaveDialog = (owner, opts) => nativeFileDialogRunner.showSaveDialog(owner, opts);
+
 let _nativeFileDialogBusy = false;
 ipcMain.handle('dialog:openMedia', async (e) => {
   if (_nativeFileDialogBusy) return null;
@@ -695,7 +706,9 @@ ipcMain.handle('dialog:openMedia', async (e) => {
   };
   let r;
   try {
-    r = await (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts));
+    r = await (typeof showIsolatedOpenDialog === 'function'
+      ? showIsolatedOpenDialog(owner, opts)
+      : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     _nativeFileDialogBusy = false;
     if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
@@ -720,7 +733,9 @@ ipcMain.handle('dialog:openAudio', async (e) => {
   };
   let r;
   try {
-    r = await (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts));
+    r = await (typeof showIsolatedOpenDialog === 'function'
+      ? showIsolatedOpenDialog(owner, opts)
+      : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     _nativeFileDialogBusy = false;
     if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
@@ -789,7 +804,9 @@ ipcMain.handle('dialog:openProject', async (e) => {
   };
   let r;
   try {
-    r = await (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts));
+    r = await (typeof showIsolatedOpenDialog === 'function'
+      ? showIsolatedOpenDialog(owner, opts)
+      : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = false;
     if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
@@ -800,8 +817,11 @@ ipcMain.handle('dialog:openProject', async (e) => {
 });
 ipcMain.handle('dialog:saveProject', async (e, { name, b64 }) => {
   if (!projectWorkspace.acceptsRendererProject(b64)) return null;
-  const r = await dialog.showSaveDialog(mainWin, { title: '儲存專案', defaultPath: name, filters: [{ name: 'SUB Tool 專案', extensions: ['subtool'] }] });
-  if (r.canceled) return null;
+  const opts = { title: '儲存專案', defaultPath: name, filters: [{ name: 'SUB Tool 專案', extensions: ['subtool'] }] };
+  const r = await (typeof showIsolatedSaveDialog === 'function'
+    ? showIsolatedSaveDialog(mainWin, opts)
+    : dialog.showSaveDialog(mainWin, opts));
+  if (!r || r.canceled) return null;
   /* 儲存時的 JSON 來自 renderer；只授權使用者剛在原生對話框選定的專案檔，
      不可據此替其中任意宣告的 media path 升權。重新從原生開啟該專案時，才會走
      projectWorkspace 解析已取得的檔案內容。 */
@@ -819,7 +839,9 @@ ipcMain.handle('dialog:importSub', async (e, kind) => {
   const opts = { title: '匯入字幕', properties: ['openFile'], filters: [{ name: kind.toUpperCase(), extensions: filt }, { name: '全部', extensions: ['*'] }] };
   let r;
   try {
-    r = await (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts));
+    r = await (typeof showIsolatedOpenDialog === 'function'
+      ? showIsolatedOpenDialog(owner, opts)
+      : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
   }
@@ -833,7 +855,9 @@ ipcMain.handle('dialog:exportSub', async (e, { name, b64, ext }) => {
   const opts = { title: '匯出字幕', defaultPath: name, filters: [{ name: (ext || 'txt').toUpperCase(), extensions: [ext || 'txt'] }] };
   let r;
   try {
-    r = await (owner ? dialog.showSaveDialog(owner, opts) : dialog.showSaveDialog(opts));
+    r = await (typeof showIsolatedSaveDialog === 'function'
+      ? showIsolatedSaveDialog(owner, opts)
+      : (owner ? dialog.showSaveDialog(owner, opts) : dialog.showSaveDialog(opts)));
   } finally {
     if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
   }
@@ -850,7 +874,9 @@ ipcMain.handle('dialog:importFont', async (e) => {
   const opts = { title: '匯入字型', properties: ['openFile'], filters: [{ name: '字型檔', extensions: ['ttf', 'otf', 'woff', 'woff2', 'ttc'] }, { name: '全部', extensions: ['*'] }] };
   let r;
   try {
-    r = await (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts));
+    r = await (typeof showIsolatedOpenDialog === 'function'
+      ? showIsolatedOpenDialog(owner, opts)
+      : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
   }
@@ -1643,7 +1669,9 @@ ipcMain.handle('dialog:importDirectory', async (e) => {
   };
   let r;
   try {
-    r = await (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts));
+    r = await (typeof showIsolatedOpenDialog === 'function'
+      ? showIsolatedOpenDialog(owner, opts)
+      : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
   }
@@ -1665,7 +1693,9 @@ ipcMain.handle('dialog:exportDirectory', async (e, files) => {
   };
   let r;
   try {
-    r = await (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts));
+    r = await (typeof showIsolatedOpenDialog === 'function'
+      ? showIsolatedOpenDialog(owner, opts)
+      : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
   }
