@@ -160,4 +160,43 @@ describe('dialog:openMedia 父視窗歸屬、獨立子行程隔離與取消後�
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('自動清除超過 10 分鐘的陳舊 dlg-helper-* 暫存資料夾且支援全部選檔通道防重入', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'subtool-nfd-prune-'));
+    try {
+      const staleDir = path.join(tmp, 'dlg-helper-stale01');
+      fs.mkdirSync(staleDir);
+      const oldDate = new Date(Date.now() - 15 * 60 * 1000);
+      fs.utimesSync(staleDir, oldDate, oldDate);
+
+      const spawnImpl = vi.fn((_exec, _args) => {
+        const proc = new EventEmitter();
+        proc.stdout = new EventEmitter();
+        proc.stdout.setEncoding = () => {};
+        proc.stderr = new EventEmitter();
+        proc.stderr.setEncoding = () => {};
+        proc.killed = false;
+        proc.kill = vi.fn();
+        setTimeout(() => {
+          proc.stdout.emit('data', `__SUBTOOL_DLG_JSON__:${JSON.stringify({ ok: true, result: { canceled: true, filePath: '' } })}\n`);
+          proc.emit('close', 0);
+        }, 5);
+        return proc;
+      });
+
+      const runner = createNativeFileDialogRunner({
+        app: { isPackaged: true },
+        dialog: { showOpenDialog: vi.fn(), showSaveDialog: vi.fn() },
+        tempRoot: tmp,
+        platform: 'win32',
+        spawnImpl,
+      });
+
+      const res = await runner.showSaveDialog(null, { title: '儲存專案' });
+      expect(res).toEqual({ canceled: true, filePath: '' });
+      expect(fs.existsSync(staleDir)).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

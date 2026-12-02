@@ -131,6 +131,25 @@ function createNativeFileDialogRunner({
   const initialShowOpenDialog = dialog?.showOpenDialog;
   const initialShowSaveDialog = dialog?.showSaveDialog;
   let activeChild = null;
+  let prunedStaleDirs = false;
+
+  function pruneStaleHelperDirs(baseTmp) {
+    if (prunedStaleDirs) return;
+    prunedStaleDirs = true;
+    try {
+      const cutoff = Date.now() - 10 * 60 * 1000;
+      for (const entry of fs.readdirSync(baseTmp, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !entry.name.startsWith('dlg-helper-')) continue;
+        const full = path.join(baseTmp, entry.name);
+        try {
+          const st = fs.statSync(full);
+          if (st.mtimeMs < cutoff) {
+            fs.rmSync(full, { recursive: true, force: true });
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
 
   function shouldUseInProcess(mode) {
     if (platform !== 'win32') return true;
@@ -157,6 +176,7 @@ function createNativeFileDialogRunner({
     }
 
     const baseTmp = (typeof tempRoot === 'function' ? tempRoot() : tempRoot) || os.tmpdir();
+    pruneStaleHelperDirs(baseTmp);
     const workDir = fs.mkdtempSync(path.join(baseTmp, 'dlg-helper-'));
     const profileDir = path.join(workDir, 'profile');
     const reqPath = path.join(workDir, 'req.json');

@@ -16,14 +16,15 @@ Renderer 透過 contextBridge 呼叫 main。`main.js` 組裝視窗與下列模�
 
 | 工作 | 主要入口（均在 `electron/`） |
 |---|---|
-| 檔案准入／提交 | `file-authority.js`、`ipc-guards.js`、`project-file-authority-engine.js`、`file-commit-coordinator.js`、`file-content-evidence.js` |
-| 檔案輸出／設定 | `directory-output.js`、`style-directory-import.js`、`screenshot-output.js`、`settings-file.js`、`local-resource.js` |
+| 檔案准入／提交 | `file-authority.js`、`ipc-guards.js`、`project-file-authority-engine.js`、`file-commit-coordinator.js`、`file-content-evidence.js`、`native-file-dialog.js` |
+| 檔案輸出／設定 | `directory-output.js`、`style-directory-import.js`、`screenshot-output.js`、`settings-file.js`、`project-draft-store.js`、`local-resource.js` |
 | 來源與預覽 | `mother-source-evidence.js`、`media-probe.js`、`media-source-clock.js`、`media-intake-runtime.js` |
 | 波形與片段快取 | `source-waveform-task.js`／`source-waveform-worker.js`、`continuous-source-waveform.js`／`continuous-waveform-cache.js`、`clip-frame-cache.js`／`clip-audio-cache.js` |
 | 音訊 | `native-audio-meter.js`、`audio-normalization-runtime.js`、`audio-effect-cache.js`、`vocal-waveform-runtime.js`、`speech-audio-reader.js`／`speech-audio-compressor.js` |
+| 切鏡與畫面辨識 | `scene-cut-runtime.js`、`frame-text-runtime.js`、`screen-text-runtime.js`、`card-vision/` |
 | mpv／視窗 | `mpv-host.js`、`mpv-window-region.js`、`compare-window.js` |
 | 交付准入／計畫／執行 | `delivery-consent.js`、`delivery-runner.js`、`export-plan.js`、`ffmpeg-execution-engine.js` |
-| 排程／成品／復原 | `export-queue.js`、`queue-store.js`、`export-watchdog.js`、`export-lease.js`、`export-artifact.js`、`owned-output-handle.js`、`diagnostic-log.js` |
+| 排程／監看／復原 | `export-queue.js`、`queue-store.js`、`export-watchdog.js`、`export-lease.js`、`export-artifact.js`、`owned-output-handle.js`、`process-monitor.js`、`diagnostic-log.js` |
 
 產品操作見[使用說明](使用說明.md)，renderer 資料流見[技術架構](技術架構說明.md)，驗收與發版命令見[開發與驗證](開發與驗證.md)。
 
@@ -289,6 +290,8 @@ Rust 建置會依 Cargo.lock 與目標平台產生 `THIRD_PARTY_NOTICES.txt`，�
 | 字幕、疊層或音訊不符 | 字幕查 effStyle、PlayResY、內部 family、跳脫。拖曳查 guide 讓位與 renderer layer。聲音沿來源→bus→交付比對 PCM 及尾音。 |
 | 專案／字幕輸出、備份遺留 tmp | 查原目錄、write／sync／close 結果、關檔後快照及完整 SHA。保留衝突與不明歸屬資料。 |
 | 交付路徑無法重試、關閉後留 stage | 核原目錄與覆寫證據、owner.json、PID／pipe、log、native close、journal。身分不足時保留現場，可改檔名重送。[使用說明](使用說明.md#匯出序列) |
+| Windows 選檔視窗取消後無法重開 | NAS UNC 路徑（如 `\\Storage\...`）取消 `IFileOpenDialog` 會鎖死同行程 Chromium COM STA 執行緒；Windows 由 `native-file-dialog.js` 以獨立短生命週期子行程（`--subtool-native-file-dialog`）執行選檔／存檔對話框，結果回傳即釋放主視窗鎖定並於背景回收。 |
+| 轉檔／切鏡硬體效率判讀 | 按 `Shift+Esc` 或點底部「程序」（`process-monitor.js`）核對逐 PID 64-bit CPU %、Windows `GPUEngine`（3D／ENC／DEC／Copy）、NVIDIA 顯卡總覽與 FFmpeg 即時 `speedX`／`fps`／硬體管線標籤。 |
 | 本機資源或按鈕無反應 | 查 token、Range、CORS、sender 與實際 renderer handler。Electron 輸入使用 `promptModal()`。 |
 
 工具用法及量測界限見[問題回報](開發與驗證.md#5-問題回報)。

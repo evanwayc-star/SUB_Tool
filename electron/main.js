@@ -695,7 +695,7 @@ ipcMain.handle('dialog:openMedia', async (e) => {
   if (_nativeFileDialogBusy) return null;
   _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
-    || (typeof mainWin !== 'undefined' && mainWin && !mainWin.isDestroyed() ? mainWin : null);
+    || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   const opts = {
     title: '匯入影片或音訊檔', properties: ['openFile', 'multiSelections'],
     defaultPath: lastDir('media'),   // 見 lastDir 的註解：繞開 shell 的 MRU／PIDL 解析
@@ -711,7 +711,7 @@ ipcMain.handle('dialog:openMedia', async (e) => {
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     _nativeFileDialogBusy = false;
-    if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
+    if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled) return null;
   rememberDir('media', r.filePaths[0]);
@@ -726,7 +726,7 @@ ipcMain.handle('dialog:openAudio', async (e) => {
   if (_nativeFileDialogBusy) return [];
   _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
-    || (typeof mainWin !== 'undefined' && mainWin && !mainWin.isDestroyed() ? mainWin : null);
+    || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   const opts = {
     title: '加入音軌檔', properties: ['openFile', 'multiSelections'],
     filters: [{ name: '音訊', extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg'] }]
@@ -738,7 +738,7 @@ ipcMain.handle('dialog:openAudio', async (e) => {
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     _nativeFileDialogBusy = false;
-    if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
+    if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled) return [];
   r.filePaths.forEach(p => {
@@ -796,7 +796,7 @@ ipcMain.handle('dialog:openProject', async (e) => {
   if (typeof _nativeFileDialogBusy !== 'undefined' && _nativeFileDialogBusy) return null;
   if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
-    || (typeof mainWin !== 'undefined' && mainWin && !mainWin.isDestroyed() ? mainWin : null);
+    || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   const opts = {
     title: '開啟專案', properties: ['openFile'],
     defaultPath: lastDir('project'),
@@ -809,7 +809,7 @@ ipcMain.handle('dialog:openProject', async (e) => {
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
     if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = false;
-    if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
+    if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled) return null;
   rememberDir('project', r.filePaths[0]);
@@ -817,10 +817,20 @@ ipcMain.handle('dialog:openProject', async (e) => {
 });
 ipcMain.handle('dialog:saveProject', async (e, { name, b64 }) => {
   if (!projectWorkspace.acceptsRendererProject(b64)) return null;
+  if (typeof _nativeFileDialogBusy !== 'undefined' && _nativeFileDialogBusy) return null;
+  if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
+  const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
+    || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   const opts = { title: '儲存專案', defaultPath: name, filters: [{ name: 'SUB Tool 專案', extensions: ['subtool'] }] };
-  const r = await (typeof showIsolatedSaveDialog === 'function'
-    ? showIsolatedSaveDialog(mainWin, opts)
-    : dialog.showSaveDialog(mainWin, opts));
+  let r;
+  try {
+    r = await (typeof showIsolatedSaveDialog === 'function'
+      ? showIsolatedSaveDialog(owner, opts)
+      : (owner ? dialog.showSaveDialog(owner, opts) : dialog.showSaveDialog(opts)));
+  } finally {
+    if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = false;
+    if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
+  }
   if (!r || r.canceled) return null;
   /* 儲存時的 JSON 來自 renderer；只授權使用者剛在原生對話框選定的專案檔，
      不可據此替其中任意宣告的 media path 升權。重新從原生開啟該專案時，才會走
@@ -833,9 +843,11 @@ ipcMain.handle('dialog:saveProject', async (e, { name, b64 }) => {
 });
 
 ipcMain.handle('dialog:importSub', async (e, kind) => {
+  if (typeof _nativeFileDialogBusy !== 'undefined' && _nativeFileDialogBusy) return null;
+  if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const filt = { srt: ['srt'], ass: ['ass', 'ssa'], encore: ['txt'], txt: ['txt'] }[kind] || ['*'];
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
-    || (typeof mainWin !== 'undefined' && mainWin && !mainWin.isDestroyed() ? mainWin : null);
+    || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   const opts = { title: '匯入字幕', properties: ['openFile'], filters: [{ name: kind.toUpperCase(), extensions: filt }, { name: '全部', extensions: ['*'] }] };
   let r;
   try {
@@ -843,15 +855,18 @@ ipcMain.handle('dialog:importSub', async (e, kind) => {
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
-    if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
+    if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = false;
+    if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled) return null;
   const buf = fs.readFileSync(r.filePaths[0]);
   return { path: r.filePaths[0], b64: buf.toString('base64') };
 });
 ipcMain.handle('dialog:exportSub', async (e, { name, b64, ext }) => {
+  if (typeof _nativeFileDialogBusy !== 'undefined' && _nativeFileDialogBusy) return null;
+  if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
-    || (typeof mainWin !== 'undefined' && mainWin && !mainWin.isDestroyed() ? mainWin : null);
+    || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   const opts = { title: '匯出字幕', defaultPath: name, filters: [{ name: (ext || 'txt').toUpperCase(), extensions: [ext || 'txt'] }] };
   let r;
   try {
@@ -859,7 +874,8 @@ ipcMain.handle('dialog:exportSub', async (e, { name, b64, ext }) => {
       ? showIsolatedSaveDialog(owner, opts)
       : (owner ? dialog.showSaveDialog(owner, opts) : dialog.showSaveDialog(opts)));
   } finally {
-    if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
+    if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = false;
+    if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled) return null;
   // 單檔與批次共用完整寫入後才發布的交易，失敗不可先截斷使用者的舊字幕。
@@ -869,8 +885,10 @@ ipcMain.handle('dialog:exportSub', async (e, { name, b64, ext }) => {
   return r.filePath;
 });
 ipcMain.handle('dialog:importFont', async (e) => {
+  if (typeof _nativeFileDialogBusy !== 'undefined' && _nativeFileDialogBusy) return null;
+  if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
-    || (typeof mainWin !== 'undefined' && mainWin && !mainWin.isDestroyed() ? mainWin : null);
+    || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   const opts = { title: '匯入字型', properties: ['openFile'], filters: [{ name: '字型檔', extensions: ['ttf', 'otf', 'woff', 'woff2', 'ttc'] }, { name: '全部', extensions: ['*'] }] };
   let r;
   try {
@@ -878,7 +896,8 @@ ipcMain.handle('dialog:importFont', async (e) => {
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
-    if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
+    if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = false;
+    if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled || !r.filePaths[0]) return null;
   const src = r.filePaths[0];
@@ -1661,8 +1680,10 @@ ipcMain.handle('ffmpeg:exportVideo', async (e, payload) => {
 });
 
 ipcMain.handle('dialog:importDirectory', async (e) => {
+  if (typeof _nativeFileDialogBusy !== 'undefined' && _nativeFileDialogBusy) return null;
+  if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
-    || (typeof mainWin !== 'undefined' && mainWin && !mainWin.isDestroyed() ? mainWin : null);
+    || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   const opts = {
     title: '選擇匯入資料夾',
     properties: ['openDirectory']
@@ -1673,7 +1694,8 @@ ipcMain.handle('dialog:importDirectory', async (e) => {
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
-    if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
+    if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = false;
+    if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled || r.filePaths.length === 0) return null;
   const dir = r.filePaths[0];
@@ -1685,8 +1707,10 @@ ipcMain.handle('dialog:importDirectory', async (e) => {
 });
 
 ipcMain.handle('dialog:exportDirectory', async (e, files) => {
+  if (typeof _nativeFileDialogBusy !== 'undefined' && _nativeFileDialogBusy) return null;
+  if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
-    || (typeof mainWin !== 'undefined' && mainWin && !mainWin.isDestroyed() ? mainWin : null);
+    || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   const opts = {
     title: '選擇匯出資料夾',
     properties: ['openDirectory', 'createDirectory']
@@ -1697,7 +1721,8 @@ ipcMain.handle('dialog:exportDirectory', async (e, files) => {
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
   } finally {
-    if (owner && !owner.isDestroyed()) { try { owner.focus(); } catch (_) {} }
+    if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = false;
+    if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled || r.filePaths.length === 0) return null;
   const dir = r.filePaths[0];
