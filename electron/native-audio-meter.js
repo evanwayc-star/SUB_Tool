@@ -1,6 +1,7 @@
 /* mpv 直接播放時的只讀音量取樣。只在面板輪詢期間解碼，不播放、不落檔。 */
 'use strict';
 
+const os = require('node:os');
 const { sourceClockSeek, sourceAudioClockFilter, timestampOffset } = require('./media-source-clock');
 const SAMPLE_RATE = 48000, WINDOW_FRAMES = 2400, WINDOW_SECONDS = WINDOW_FRAMES / SAMPLE_RATE;
 const HISTORY_WINDOWS = 32, IDLE_MS = 1000, FRESH_MS = 500, SEEK_TOLERANCE = 0.5;
@@ -158,6 +159,9 @@ function createNativeAudioMeter({ spawn, ffmpeg, describeSource, now = Date.now,
       if (!owns(session)) return;
       const child = spawn(executable, args, { windowsHide: true,
         stdio: ['ignore', 'ignore', 'pipe', ...audio.map(() => 'pipe')] });
+      if (Number.isInteger(child?.pid) && child.pid > 0) {
+        try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (_) {}
+      }
       session.child = child;
       session.finished = new Promise(resolve => {
         child.once('close', () => {

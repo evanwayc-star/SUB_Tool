@@ -183,6 +183,9 @@ export function initSceneCutPanel() {
     }
   });
 
+  on('scenecuts:progress', () => {
+    renderSceneCutPanel();
+  });
   on('scenecuts:changed', () => {
     renderSceneCutPanel();
     drawTimeline();

@@ -474,7 +474,7 @@ function initUI(){
   // 字幕檢查：包含文字輸入
   $('cpContainsInput').addEventListener('input',renderCheckPanel);
   $('cpContainsInput').addEventListener('keydown',e=>{if(e.key!=='Escape'||e.isComposing||e.keyCode===229)e.stopPropagation();});
-  // 字幕檢查：切鏡防跨鏡規則輸入（±偵測格數、前收格數、後進格數）
+  // 字幕檢查：切鏡防跨鏡規則輸入
   for (const [id, key, min, max] of [
     ['cpShotDangerInput', 'sceneCutQcDangerFrames', 1, 12],
     ['cpShotOutGapInput', 'sceneCutQcOutGapFrames', 0, 6],
@@ -482,8 +482,10 @@ function initUI(){
   ]) {
     const el = $(id);
     if (!el) continue;
+    el.value = String(State[key]);
     const syncRule = () => {
-      const parsed = Math.floor(Number(el.value));
+      const raw = el.value.trim();
+      const parsed = raw === '' ? min : Math.floor(Number(raw));
       if (!Number.isFinite(parsed)) return;
       const clamped = Math.max(min, Math.min(max, parsed));
       if (State[key] !== clamped) {
@@ -518,35 +520,27 @@ function initUI(){
   let _sync=false; const gt=$('tlGutterTracks');
   tlTracks.addEventListener('scroll',()=>{ if(_sync)return; _sync=true; gt.scrollTop=tlTracks.scrollTop; _sync=false; },{passive:true});
   gt.addEventListener('scroll',()=>{ if(_sync)return; _sync=true; tlTracks.scrollTop=gt.scrollTop; _sync=false; },{passive:true});
-  // 同步右下角狀態列的選取狀態至中間時間軸工具列
-  const stSel = $('stSel'), tlSel = $('tlSel');
-  if(stSel && tlSel) {
-    const updateTl = () => {
+  // 維護預覽狀態列右側選取徽章（#stSel）的單選／多選／未選取樣式與完整提示文字
+  const stSel = $('stSel');
+  if(stSel) {
+    const updateSelBadge = () => {
       const txt = stSel.textContent;
-      stSel.title = tlSel.title = txt || '未選取';
-      if(!txt || txt==='未選取') {
-        tlSel.textContent = '未選取';
-        tlSel.className = 'sel-none';
-        stSel.className = 'sel-none';
+      stSel.title = txt || '未選取';
+      if(!txt || txt === '未選取') {
+        if(stSel.className !== 'sel-none') stSel.className = 'sel-none';
         if(txt !== '未選取') stSel.textContent = '未選取';
       } else {
-        tlSel.innerHTML = stSel.innerHTML;
         const isSingle = /已選(取)?\s*1\s*[句條]/.test(txt) ||
                          txt.startsWith('已選圖片') ||
                          txt.startsWith('已選音訊') ||
                          txt.startsWith('已選影片段') ||
                          txt.startsWith('已切換至');
-        if(isSingle) {
-           tlSel.className = 'sel-one';
-           stSel.className = 'sel-one';
-        } else {
-           tlSel.className = 'sel-multi';
-           stSel.className = 'sel-multi';
-        }
+        const nextClass = isSingle ? 'sel-one' : 'sel-multi';
+        if(stSel.className !== nextClass) stSel.className = nextClass;
       }
     };
-    new MutationObserver(updateTl).observe(stSel, { childList: true, characterData: true, subtree: true });
-    updateTl(); // initial sync
+    new MutationObserver(updateSelBadge).observe(stSel, { childList: true, characterData: true, subtree: true });
+    updateSelBadge();
   }
   // 區塊分隔線：拖曳調整 字幕列表寬度 / 時間軸高度
   const _LAYOUT_KEY='sub_layout_v2';
@@ -636,11 +630,46 @@ function initExtras(){
         t.classList.toggle('active',t===tab);
         t.setAttribute('aria-pressed',String(t===tab));
       });
-      const isTc=tab.dataset.tab==='tc';
-      $('shiftPageTc').style.display=isTc?'':'none';
-      $('shiftPageDur').style.display=isTc?'none':'';
+      const mode=tab.dataset.tab;
+      if($('shiftPageTc')) $('shiftPageTc').style.display=mode==='tc'?'':'none';
+      if($('shiftPageDur')) $('shiftPageDur').style.display=mode==='dur'?'':'none';
+      if($('shiftPageSpeech')) $('shiftPageSpeech').style.display=mode==='speech'?'':'none';
     });
   });
+  // 調整面板：語音能量對齊規則與 I/O 即時吸附開關
+  for (const [id, key, min, max] of [
+    ['speechRangeInput', 'speechSnapRangeFrames', 4, 36],
+    ['speechLeadInInput', 'speechLeadInFrames', 0, 8],
+    ['speechTailOutInput', 'speechTailOutFrames', 0, 12],
+  ]) {
+    const el = $(id);
+    if (!el) continue;
+    el.value = String(State[key]);
+    const syncSpeechRule = () => {
+      const parsed = Math.floor(Number(el.value));
+      if (!Number.isFinite(parsed)) return;
+      const clamped = Math.max(min, Math.min(max, parsed));
+      if (State[key] !== clamped) {
+        State[key] = clamped;
+        void saveConfig();
+      }
+    };
+    el.addEventListener('input', syncSpeechRule);
+    el.addEventListener('change', () => {
+      syncSpeechRule();
+      el.value = String(State[key]);
+    });
+    el.addEventListener('keydown', e => { if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) e.stopPropagation(); });
+  }
+  const speechIoChk = $('speechIoSnapChk');
+  if (speechIoChk) {
+    speechIoChk.checked = Boolean(State.speechIoSnap);
+    speechIoChk.addEventListener('change', () => {
+      State.speechIoSnap = Boolean(speechIoChk.checked);
+      void saveConfig();
+      setStatus(`打點語音吸附：${State.speechIoSnap ? '開啟' : '關閉'}`, 'ok');
+    });
+  }
   // 調整持續時間：增減時長 vs 百分比 切換
   $('durAdjMode')?.addEventListener('change',()=>{
     const isTc=$('durAdjMode').value==='tc';
@@ -853,6 +882,7 @@ async function initDesktop(){
     void handleStartupFile(desktopStatus.catch(() => {}).then(() => DESK.getStartupFile()));
   }
   if (DESK.onOpenFile) DESK.onOpenFile(file => handleStartupFile(file));
+  Project.initBrowserDrafts();
   bindScreenTextIndicator($('screenTextMonitorBtn'), getScreenTextSession(), onScreenTextSessionChange);
   const brand=document.querySelector('.brand');
   if(brand && !brand.querySelector('small')){ const sm=document.createElement('small'); sm.style.cssText='opacity:.55;font-size:11px;margin-left:6px;vertical-align:middle'; sm.textContent='桌面版'; brand.appendChild(sm); }

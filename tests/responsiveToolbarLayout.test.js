@@ -92,13 +92,23 @@ describe('Mac 工具列 responsive 版面', () => {
     expect(standaloneDeclarations('.pointer-seek-btn.pause')).toContain('background:rgba(245,158,11,.08)');
   });
 
-  it('時間軸標題後保留收合把手，已選取狀態與縮放控制項獨立於收合群組外保持常駐', () => {
+  it('時間軸標題後保留收合把手，收合／展開控制項等高且預覽與底部狀態列固定單行防抖動', () => {
     expect(html).toMatch(/tl-toolbar-title[\s\S]*id="tlToolbarToggle"[\s\S]*id="tlToolbarOptions"[\s\S]*project-audio-count[\s\S]*data-act="zoom-fit"/);
-    expect(html).toMatch(/id="tlToolbarOptions"[\s\S]*project-audio-count[\s\S]*<\/div>\s*<div class="spacer"><\/div>\s*<span id="tlSel">[\s\S]*class="zoom"/);
+    expect(html).toMatch(/id="previewStatus"[\s\S]*data-preview-return[\s\S]*id="stSel"[\s\S]*<\/div>/);
+    expect(html).not.toMatch(/id="tlSel"/);
+    expect(html).not.toMatch(/class="statusbar"[\s\S]*id="stSel"/);
+    expect(declarations('.tl-toolbar')).toContain('min-height:41px');
+    expect(declarations('.tl-toolbar button.icon')).toContain('height:28px');
+    expect(declarations('.tl-toolbar-toggle')).toContain('height:28px');
+    expect(declarations('.project-audio-count')).toContain('height:28px');
     expect(declarations('.tl-toolbar-options')).toContain('display:flex');
     expect(declarations('.tl-toolbar-options[hidden]')).toContain('display:none');
-    expect(declarations('.tl-toolbar #tlSel')).toContain('min-width:0');
-    expect(declarations('#stSel, #tlSel')).toContain('text-overflow:ellipsis');
+    expect(declarations('.preview-status')).toContain('flex-wrap:nowrap');
+    expect(declarations('.preview-status #stSel')).toContain('margin-inline-start:auto');
+    expect(declarations('.preview-status #stSel')).toContain('min-width:0');
+    expect(standaloneDeclarations('#stSel')).toContain('text-overflow:ellipsis');
+    expect(declarations('.statusbar')).toContain('min-height:33px');
+    expect(declarations('.status-background button')).toContain('height:24px');
     expect(declarations('.tl-toolbar .zoom')).toContain('flex-shrink:0');
   });
 

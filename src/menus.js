@@ -6,7 +6,7 @@ import { escapeHTML } from './util.js';
 import { State, isSel, setSelection, deselect, IS_DESKTOP } from './state.js';
 import { Media, Wave } from './media.js';
 import { selectCue, refreshSelectionUI, filteredSubtitleCues, enterSwapMode, deleteSelected } from './subtitles.js';
-import { addCue, addCueRelative, clearSelectedCuesTime, shiftTextsDown, shiftTextsUp, swapAdjacentCues, mergeAdjacentCues, copyCues, pasteCues } from './subtitle-model.js';
+import { addCue, addCueRelative, clearSelectedCuesTime, shiftTextsDown, shiftTextsUp, swapAdjacentCues, mergeAdjacentCues, copyCues, pasteCues, alignCuesToSpeechEnergy } from './subtitle-model.js';
 import { moveSelectedToTrack, trackFromY, tracksTop, drawTimeline, selectExternalAudioClip } from './timeline-renderer.js';
 import { xToTime } from './timeline-interaction-engine.js';
 import { selectClip, fitClipToStage, crossfadeWithPrev, captureClipEdit, setClipDuration, setClipSpeed, clipFreezeTarget, setClipFreeze, setClipFade, resetClipTrim } from './clip-model.js';
@@ -278,6 +278,15 @@ function showCueMenu(x,y,contextCue=null){
       }
       addNotesFromCues(targets.map(({cue})=>cue));
     }});
+    if(targets.some(({cue})=>cue?.timed!==false)){
+      const timeSources=targets.map(({cue})=>({cue,start:cue?.start,end:cue?.end,timed:cue?.timed}));
+      items.push({id:'speech-align-selected',label:'🎙 語音起訖對齊',act:()=>{
+        if(!ownsSelection()||!ownsHistory()||timeSources.some(({cue,start,end,timed})=>!Object.is(cue.start,start)||!Object.is(cue.end,end)||cue.timed!==timed)){
+          showToast('字幕已變更，請重新開啟右鍵選單');return;
+        }
+        alignCuesToSpeechEnergy({explicitCues:targets.map(({cue})=>cue)});
+      }});
+    }
   }
   items.push({sep:true});
   items.push({label:`<svg viewBox="0 0 512 512" width="13" height="13" fill="currentColor" style="vertical-align:-2px"><path d="M204.3 5C104.9 24.4 24.8 104.3 5.2 203.4c-37 187 131.7 326.4 258.8 306.7 41.2-6.4 61.4-54.6 42.5-91.7-23.1-45.4 9.9-98.4 60.5-98.4h79.7c75.8 0 137.2-61.4 137.2-137.2 0-97-75.1-177.3-172-181.7-68.5-3.1-135.5-2.6-207.6 3.9zM104 224c-22.1 0-40-17.9-40-40s17.9-40 40-40 40 17.9 40 40-17.9 40-40 40zm104-72c-22.1 0-40-17.9-40-40s17.9-40 40-40 40 17.9 40 40-17.9 40-40 40zm128 0c-22.1 0-40-17.9-40-40s17.9-40 40-40 40 17.9 40 40-17.9 40-40 40zm88 96c-22.1 0-40-17.9-40-40s17.9-40 40-40 40 17.9 40 40-17.9 40-40 40z"/></svg> 拷貝樣式`,act:()=>copySelectedStyle()});

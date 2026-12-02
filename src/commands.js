@@ -23,6 +23,7 @@ import {
   addCueRelative,
   trimTrackSpaces,
   alignTrackShotChanges,
+  alignCuesToSpeechEnergy,
   removeSrtTags,
   toggleSubMode,
   toggleAutoSelect,
@@ -146,6 +147,7 @@ function createCommands() {
     'dur-adj-sub': () => applyDurAdjTc(-1),
     'dur-adj-add': () => applyDurAdjTc(1),
     'dur-adj-pct': () => applyDurAdjPct(),
+    'speech-align-cues': () => alignCuesToSpeechEnergy({ scope: $('tcShiftSel')?.value || 'track' }),
 
     // Subtitle Mode
     'sub-mode': () => toggleSubMode(false),

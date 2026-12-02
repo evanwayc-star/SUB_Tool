@@ -459,6 +459,11 @@ const State = {
   sceneCutQcDangerFrames: 4,
   sceneCutQcOutGapFrames: 2,
   sceneCutQcInGapFrames: 0,
+  // 離線語音能量起訖吸附與對齊規則（I/O 即時吸附開關、搜尋範圍 ±N 格、開口前留 N 格、收尾後延 N 格）。
+  speechIoSnap: false,
+  speechSnapRangeFrames: 12,
+  speechLeadInFrames: 2,
+  speechTailOutFrames: 4,
   previewMode: 'smooth',
   monitorPlaybackRate: 1, // 此次使用期間選定的監看倍率，獨立於片段變速及 JKL 穿梭。
   activeTrackKind: 'sub', // 目前焦點軌道類型：'sub' | 'video' | 'audio'
@@ -545,6 +550,16 @@ function applyConfig(conf) {
   if (Number.isInteger(conf.sceneCutQcInGapFrames) && conf.sceneCutQcInGapFrames >= 0 && conf.sceneCutQcInGapFrames <= 6) {
     State.sceneCutQcInGapFrames = conf.sceneCutQcInGapFrames;
   }
+  if (typeof conf.speechIoSnap === 'boolean') State.speechIoSnap = conf.speechIoSnap;
+  if (Number.isInteger(conf.speechSnapRangeFrames) && conf.speechSnapRangeFrames >= 4 && conf.speechSnapRangeFrames <= 36) {
+    State.speechSnapRangeFrames = conf.speechSnapRangeFrames;
+  }
+  if (Number.isInteger(conf.speechLeadInFrames) && conf.speechLeadInFrames >= 0 && conf.speechLeadInFrames <= 8) {
+    State.speechLeadInFrames = conf.speechLeadInFrames;
+  }
+  if (Number.isInteger(conf.speechTailOutFrames) && conf.speechTailOutFrames >= 0 && conf.speechTailOutFrames <= 12) {
+    State.speechTailOutFrames = conf.speechTailOutFrames;
+  }
   if (conf.previewMode === 'smooth' || conf.previewMode === 'original') State.previewMode = conf.previewMode;
 }
 
@@ -568,6 +583,10 @@ function saveConfig() {
     sceneCutQcDangerFrames: State.sceneCutQcDangerFrames,
     sceneCutQcOutGapFrames: State.sceneCutQcOutGapFrames,
     sceneCutQcInGapFrames: State.sceneCutQcInGapFrames,
+    speechIoSnap: State.speechIoSnap,
+    speechSnapRangeFrames: State.speechSnapRangeFrames,
+    speechLeadInFrames: State.speechLeadInFrames,
+    speechTailOutFrames: State.speechTailOutFrames,
     previewMode: State.previewMode
   });
 }

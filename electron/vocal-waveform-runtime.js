@@ -1,6 +1,7 @@
 /* 人聲波形分析的母素材 PCM 邊界；只回傳受限片段，不建立播放或匯出檔案。 */
 'use strict';
 
+const os = require('node:os');
 const { spawn: nativeSpawn } = require('child_process');
 const { sourceClockSeek, sourceAudioClockFilter } = require('./media-source-clock');
 
@@ -125,6 +126,9 @@ function createVocalWaveformRuntime({ getFFmpegPath, probe = null, spawn = nativ
       };
       try {
         entry.child = spawn(binary, buildChunkArgs(chunk, clock), { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        if (Number.isInteger(entry.child?.pid) && entry.child.pid > 0) {
+          try { os.setPriority(entry.child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (_) {}
+        }
         entry.child.on('error', error => {
           if (entry.settled) return;
           // ChildProcess 的 error 也可能表示 kill 失敗；有存活 PID 時不能當作已關閉。

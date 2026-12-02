@@ -17,8 +17,12 @@ import { buildVideoClipMenu } from '../src/timeline-context-menu-model.js';
 
 const require = createRequire(import.meta.url);
 const {
+  buildSceneCutArgs,
   parseShowinfoPtsLine,
+  planSceneCutSegments,
+  mergeSegmentedSceneCuts,
   scoreAdaptiveSceneCuts,
+  createSceneCutRuntime,
 } = require('../electron/scene-cut-runtime.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -322,5 +326,65 @@ describe('electron/scene-cut-runtime 自適應多特徵解析與暗場 FFmpeg �
     expect(cuts).toHaveLength(1);
     expect(cuts[0].t).toBeCloseTo(1.0, 4);
     expect(cuts[0].s).toBeGreaterThanOrEqual(0.32);
+  });
+
+  it('支援長片平行分段規劃、邊界重疊去重、硬體解碼參數與自動退回軟解', async () => {
+    const { EventEmitter } = require('node:events');
+    const args = buildSceneCutArgs('D:/movie.mp4', { timestampOffset: -5.0 }, {
+      hwaccel: true,
+      sourceStart: 60,
+      sourceEnd: 122,
+    });
+    expect(args).toContain('-hwaccel');
+    expect(args).toContain('auto');
+    expect(args).toContain('-copyts');
+    // 來源 60s 對應容器 60 - (-5) = 65s；來源 122s 對應容器 127s
+    expect(args[args.indexOf('-ss') + 1]).toBe('65.000000');
+    expect(args[args.indexOf('-to') + 1]).toBe('127.000000');
+
+    const segs = planSceneCutSegments(240, { minParallelDurationSec: 90, maxParallelWorkers: 3, overlapSec: 2 });
+    expect(segs).toHaveLength(3);
+    expect(segs[0]).toMatchObject({ keepStart: 0, keepEnd: 80, decodeStart: null, decodeEnd: 82 });
+    expect(segs[1]).toMatchObject({ keepStart: 80, keepEnd: 160, decodeStart: 78, decodeEnd: 162 });
+    expect(segs[2]).toMatchObject({ keepStart: 160, keepEnd: Infinity, decodeStart: 158, decodeEnd: null });
+
+    const merged = mergeSegmentedSceneCuts([
+      { segment: segs[0], cuts: [{ t: 12.0, s: 0.6 }, { t: 79.98, s: 0.45 }, { t: 80.5, s: 0.5 }] },
+      { segment: segs[1], cuts: [{ t: 79.5, s: 0.5 }, { t: 80.02, s: 0.72 }, { t: 120.0, s: 0.65 }] },
+      { segment: segs[2], cuts: [{ t: 200.0, s: 0.8 }] },
+    ], { nominalFps: 25, minGapFrames: 5 });
+    // 80.5 在 seg0 超出 keepEnd 被濾掉；79.98 與 80.02 僅差 0.04s (< 5 格) 自動去重保留分數較高之 80.02
+    expect(merged.map(c => c.t)).toEqual([12.0, 80.02, 120.0, 200.0]);
+
+    // 驗證硬體解碼失敗時自動無縫退回軟體解碼（不拋錯）
+    const spawnedArgvs = [];
+    const runtime = createSceneCutRuntime({
+      getFFmpegPath: () => 'ffmpeg-mock',
+      probe: async () => ({ duration: 10, video: { fps: 24 } }),
+      preferHwaccel: true,
+      spawn: (_bin, argv) => {
+        spawnedArgvs.push(argv);
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stderr = new EventEmitter();
+        child.stderr.setEncoding = () => {};
+        child.kill = () => {};
+        setImmediate(() => {
+          if (argv.includes('-hwaccel')) {
+            child.stderr.emit('data', 'hwaccel init failed\n');
+            child.emit('close', 1);
+          } else {
+            child.emit('close', 0);
+          }
+        });
+        return child;
+      },
+    });
+    const fakeSender = { isDestroyed: () => false, once: () => {}, removeListener: () => {} };
+    const res = await runtime.detect(fakeSender, { path: 'D:/movie.mp4', requestId: 'hw-fallback-1' });
+    expect(res.cuts).toEqual([]);
+    expect(spawnedArgvs).toHaveLength(2);
+    expect(spawnedArgvs[0]).toContain('-hwaccel');
+    expect(spawnedArgvs[1]).not.toContain('-hwaccel');
   });
 });

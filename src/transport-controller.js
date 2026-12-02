@@ -14,7 +14,7 @@ import { fmtClock, snapTimeToFrame, getExactFps } from './time.js';
 import { Media } from './media.js';
 import { Seq } from './sequence.js';
 import { selectCueSingle, commitCueTimeEdit } from './subtitles.js';
-import { addCue, cueTrackLocked, subtitleTimeOnFrame, finalizeProvisionalCueEnds, planContainedCueRemovals } from './subtitle-model.js';
+import { addCue, cueTrackLocked, subtitleTimeOnFrame, finalizeProvisionalCueEnds, planContainedCueRemovals, maybeSnapIoToSpeech } from './subtitle-model.js';
 import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
 import { Project, ensureProjectSaved } from './project.js';
 import { updatePlayhead, drawTimeline } from './timeline-renderer.js';
@@ -811,9 +811,16 @@ async function setIn() {
   if (!intent.isCurrent()) return;
   if (State.selectedIds.length > 1) { setStatus('多選模式 — 請用 P 鍵整體位移', 'err'); return; }
   const rawFrameT = snapTimeToFrame(intent.time, intent.fps, intent.dropFrame);
-  const { time: t, snappedToCut } = maybeSnapIoToSceneCut(rawFrameT, intent.fps);
-  const cutHint = snappedToCut ? '（已貼齊切鏡）' : '';
+  const { time: cutT, snappedToCut } = maybeSnapIoToSceneCut(rawFrameT, intent.fps);
   let c = intent.cue;
+  const speechSnap = !snappedToCut
+    ? maybeSnapIoToSpeech('in', rawFrameT, intent.fps, {
+      minTime: 0,
+      maxTime: (c && c.timed !== false && !State.subMode && c.end > rawFrameT) ? c.end - (1 / getExactFps(intent.fps)) : Infinity,
+    })
+    : { time: cutT, snappedToSpeech: false };
+  const t = snappedToCut ? cutT : speechSnap.time;
+  const cutHint = snappedToCut ? '（已貼齊切鏡）' : (speechSnap.snappedToSpeech ? '（已貼齊起音）' : '');
   if (!c) {
     const tk = State.tracks.length === 0 ? 0 : Math.min(State.tracks.length - 1, Math.max(0, State.listTrack));
     c = addCue(t, snapTimeToFrame(t + 2, State.fps, State.dropFrame), '', tk, { historyLabel: '新增字幕(I)' });
@@ -865,8 +872,16 @@ async function setOut() {
   const wasUntimed = c.timed === false;
   const snapCandidate = maybeSnapIoToSceneCut(rawFrameT, intent.fps);
   const useSnappedOut = wasUntimed || snapCandidate.time > c.start;
-  const t = useSnappedOut ? snapCandidate.time : rawFrameT;
-  const cutHint = (useSnappedOut && snapCandidate.snappedToCut) ? '（已貼齊切鏡）' : '';
+  let t = useSnappedOut ? snapCandidate.time : rawFrameT;
+  let cutHint = (useSnappedOut && snapCandidate.snappedToCut) ? '（已貼齊切鏡）' : '';
+  if (!cutHint) {
+    const minOutTime = wasUntimed ? 0 : c.start + (1 / getExactFps(intent.fps));
+    const speechOut = maybeSnapIoToSpeech('out', rawFrameT, intent.fps, { minTime: minOutTime });
+    if (speechOut.snappedToSpeech && (wasUntimed || speechOut.time > c.start)) {
+      t = speechOut.time;
+      cutHint = '（已貼齊收音）';
+    }
+  }
   if(!wasUntimed&&t<=c.start){setStatus('終點不得早於或等於起點','err');return;}
   const next={...c,end:t,timed:true};
   if(wasUntimed) next.start=snapTimeToFrame(Math.max(0,t-0.5),State.fps,State.dropFrame);

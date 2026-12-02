@@ -514,7 +514,7 @@ function ensureDesktopProgressSubscribed() {
       ? Math.round(basePct)
       : Math.min(99, Math.round(basePct + (localPct / 100) * stepShare));
     _activeJob.phase = update.phase || 'scanning';
-    emit('scenecuts:changed');
+    emit('scenecuts:progress');
   });
 }
 
@@ -824,7 +824,7 @@ export async function runSceneCutDetection({ targetClip = null, force = false, o
             const basePct = (i / sources.length) * 100;
             job.pct = Math.min(99, Math.round(basePct + ((update.pct || 0) / 100) * (100 / sources.length)));
             job.phase = update.phase || 'scanning';
-            emit('scenecuts:changed');
+            emit('scenecuts:progress');
           },
         );
         if (job.cancelled || !ownsWorkspace()) return { status: 'cancelled' };

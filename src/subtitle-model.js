@@ -1,6 +1,6 @@
 import { State, newId, setSelection, pruneSelection, ensureTrackCount, cueSuffix, saveConfig } from './state.js';
 import { emit } from './events.js';
-import { Media } from './media.js';
+import { Media, Wave } from './media.js';
 import { snapTimeToFrame, getExactFps, SUBTITLE_FRAME_TOLERANCE_SEC } from './time.js';
 import { History, recordHistory } from './history.js';
 import { showToast, openModal, closeModal, setStatus } from './ui.js';
@@ -9,7 +9,8 @@ import { effStyle, trackStyleSnapshot, CUE_STYLE_KEYS } from './substyle.js';
 import { Project } from './project.js';
 import { Seq } from './sequence.js';
 import { assetRange } from './external-audio.js';
-import { getActiveTimelineSceneCutTimes, hasDetectedSceneCuts, planShotChangeAlignments } from './scene-cuts.js';
+import { getActiveTimelineSceneCutTimes, hasDetectedSceneCuts, normalizeShotChangeQcRules, planShotChangeAlignments } from './scene-cuts.js';
+import { buildTimelineEnergyEnvelope, planSpeechEnergyAlignments, snapSinglePointToSpeech } from './speech-energy-align.js';
 
 // FPS-SYNC：定時字幕的兩個端點以數值一起落格，至少保留一個可顯示的影格。
 export function snapCueToFrames(cue, {fps=State.fps,dropFrame=State.dropFrame}={}) {
@@ -860,6 +861,145 @@ export function alignTrackShotChanges() {
     recordHistory(`切鏡對齊字幕 (${applied}條)`);
     emit('render:checkPanel');
     showToast(`已切鏡對齊 ${applied} 句字幕${skipped ? `（另有 ${skipped} 句因鄰近限制略過）` : ''}`);
+  }
+  return applied;
+}
+
+function resolveBestSpeechPeaks(source, isExternal = false) {
+  if (!source) return null;
+  const res = Wave?.resolution || 100;
+  const state = typeof Wave?._sourceState === 'function' ? Wave._sourceState(source, false) : null;
+  if (state?.vocals?.peaks instanceof Float32Array && state.vocals.peaks.length >= 2) {
+    return { peaks: state.vocals.peaks, resolution: res };
+  }
+  const fallback = source?.peaks instanceof Float32Array
+    ? source.peaks
+    : (!isExternal && (source?.primary || source?.audioSrc === 'video' || source?.audioSourceId === 'video') ? (Wave?.peaks || null) : null);
+  const detail = typeof Wave?.getSourceWaveform === 'function'
+    ? Wave.getSourceWaveform(source, fallback)
+    : { peaks: fallback };
+  if (detail?.peaks instanceof Float32Array && detail.peaks.length >= 2) {
+    return { peaks: detail.peaks, resolution: res };
+  }
+  return null;
+}
+
+export function buildCurrentTimelineSpeechEnvelope(startSec, endSec) {
+  const externalAudioSources = Array.isArray(Media?.externalAudioSources)
+    ? Media.externalAudioSources
+    : (Media?.externalAudio?.list?.() || []);
+  return buildTimelineEnergyEnvelope({
+    clips: State.clips,
+    videoTracks: State.videoTracks,
+    externalAudioSources,
+    audioProject: State.audioProject,
+    getPeaksForSource: resolveBestSpeechPeaks,
+    startSec,
+    endSec,
+  });
+}
+
+export function maybeSnapIoToSpeech(edge, rawFrameTime, fps = State.fps, { minTime = 0, maxTime = Infinity } = {}) {
+  if (!State.speechIoSnap || !Number.isFinite(rawFrameTime)) {
+    return { time: rawFrameTime, snappedToSpeech: false };
+  }
+  const env = buildCurrentTimelineSpeechEnvelope(Math.max(0, rawFrameTime - 2.0), rawFrameTime + 2.0);
+  if (!env.hasSignal) return { time: rawFrameTime, snappedToSpeech: false };
+  return snapSinglePointToSpeech({
+    edge,
+    rawFrameTime,
+    minTime,
+    maxTime,
+    envelope: env.envelope,
+    envelopeStartSec: env.startSec,
+    resolution: env.resolution,
+    fps,
+    dropFrame: State.dropFrame,
+    rules: State,
+  });
+}
+
+export function alignCuesToSpeechEnergy({ scope = 'track', explicitCues = null } = {}) {
+  let targetCues = [];
+  if (Array.isArray(explicitCues)) {
+    targetCues = explicitCues.filter(c => c && c.timed !== false);
+  } else if (scope === 'sel') {
+    const selSet = new Set(State.selectedIds?.length ? State.selectedIds : (State.selectedId ? [State.selectedId] : []));
+    targetCues = State.cues.filter(c => (c.track || 0) === State.listTrack && selSet.has(c.id) && c.timed !== false);
+    if (!targetCues.length) {
+      showToast('請先在目前軌道選取至少一條字幕');
+      return 0;
+    }
+  } else if (scope === 'all') {
+    targetCues = State.cues.filter(c => c.timed !== false && !State.tracks[c.track || 0]?.locked);
+  } else {
+    if (trackLocked(State.listTrack, '語音起訖對齊')) return 0;
+    targetCues = State.cues.filter(c => (c.track || 0) === State.listTrack && c.timed !== false);
+  }
+
+  if (!targetCues.length) {
+    showToast('沒有可供語音對齊的定時字幕');
+    return 0;
+  }
+  if (cuesTrackLocked(targetCues, '語音起訖對齊')) return 0;
+
+  let minSec = Infinity;
+  let maxSec = 0;
+  for (const c of targetCues) {
+    if (Number.isFinite(c.start) && c.start < minSec) minSec = c.start;
+    if (Number.isFinite(c.end) && c.end > maxSec) maxSec = c.end;
+  }
+  if (!Number.isFinite(minSec) || maxSec <= minSec) {
+    showToast('沒有有效的字幕時間區間可供語音對齊');
+    return 0;
+  }
+
+  const env = buildCurrentTimelineSpeechEnvelope(Math.max(0, minSec - 2.5), maxSec + 2.5);
+  if (!env.hasSignal) {
+    showToast('目前時間軸尚無可用的音訊波形資料，請先載入影音並等待波形就緒');
+    return 0;
+  }
+
+  const cutTimes = hasDetectedSceneCuts() ? getActiveTimelineSceneCutTimes() : [];
+  const { updates, skipped } = planSpeechEnergyAlignments({
+    cues: targetCues,
+    envelope: env.envelope,
+    envelopeStartSec: env.startSec,
+    resolution: env.resolution,
+    fps: State.fps,
+    dropFrame: State.dropFrame,
+    cutTimes,
+    rules: State,
+    shotQcRules: State,
+    minReadableFrames: 15,
+    maxCps: 15,
+  });
+
+  if (!updates.length) {
+    showToast(skipped
+      ? `有 ${skipped} 句因鄰近限制略過，其餘字幕已貼齊語音邊界`
+      : '所選範圍內的字幕已貼齊語音邊界，或該區段無明顯說話起訖');
+    return 0;
+  }
+
+  const byId = new Map(targetCues.map(c => [c.id, c]));
+  let applied = 0;
+  for (const u of updates) {
+    const cue = byId.get(u.cueId);
+    if (!cue) continue;
+    cue.start = u.start;
+    cue.end = u.end;
+    delete cue._tempEnd;
+    applied++;
+  }
+
+  if (applied) {
+    sortCues();
+    emit('render:all');
+    emit('render:videoSub');
+    recordHistory(`語音起訖對齊 (${applied}條)`);
+    emit('render:checkPanel');
+    showToast(`已語音對齊 ${applied} 句字幕${skipped ? `（另有 ${skipped} 句因鄰近限制略過）` : ''}`);
   }
   return applied;
 }

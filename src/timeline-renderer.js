@@ -314,9 +314,21 @@ _onEvent('media:waveform',({controls=false}={})=>{
     syncProvisionalWave();
   });
 });
+function activateTrackNameEdit(nm, e){
+  if(e){ e.preventDefault(); e.stopPropagation(); }
+  if(nm.contentEditable==='true') return;
+  nm.contentEditable='true';
+  nm.focus();
+  try{const r=document.createRange(),s=window.getSelection();r.selectNodeContents(nm);s.removeAllRanges();s.addRange(r);}catch(_){}
+}
 function renderTrackRows(){
   tlTracks.innerHTML='';
-  const gut=$('tlGutterTracks'); if(gut)gut.innerHTML='';
+  const gut=$('tlGutterTracks');
+  let activeEditRow=null, keptActiveEdit=false;
+  if(gut){
+    activeEditRow=[...gut.children].find(el=>el._trackMeta && el.querySelector('.gname')?.contentEditable==='true')||null;
+    for(const ch of [...gut.children]){ if(ch!==activeEditRow) ch.remove(); }
+  }
   for(let tk=0;tk<State.trackCount;tk++){
     const meta=State.tracks[tk];
     const update=(field,value)=>updateTimelineTrack({kind:'subtitle',index:State.tracks.indexOf(meta),expectedTarget:meta,field,value});
@@ -325,7 +337,15 @@ function renderTrackRows(){
     row.className='tl-track'+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':''); row.style.height=trackH(tk)+'px'; row.dataset.track=tk;
     tlTracks.appendChild(row);
     if(gut){
+      if(activeEditRow && activeEditRow._trackMeta===meta){
+        keptActiveEdit=true;
+        activeEditRow.className='tl-gtrack'+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':'');
+        activeEditRow.style.height=trackH(tk)+'px';
+        activeEditRow.dataset.track=tk;
+        continue;
+      }
       const g=document.createElement('div');
+      g._trackMeta=meta;
       g.className='tl-gtrack'+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':''); g.style.height=trackH(tk)+'px'; g.dataset.track=tk;
       const isLocked=!!State.tracks[tk].locked;
       g.innerHTML=`<span class="drag-handle" title="拖曳重排">⠿</span>`+
@@ -337,26 +357,30 @@ function renderTrackRows(){
         e.stopPropagation();
         update('visible',meta.visible===false);
       };
+      const nm = g.querySelector('.gname');
       g.addEventListener('click', e => {
         if (e.target.closest('.eye,.glock,.gdel,.drag-handle') || nm.contentEditable === 'true') return;
         e.stopPropagation();
+        const curTk = State.tracks.indexOf(meta);
+        if (curTk < 0) return;
+        const alreadyActiveEmpty = State.activeTrackKind === 'sub' && State.listTrack === curTk
+          && !State.selectedIds.length && !State.selectedClipId && !State.selectedAudioClipId;
         setSelection({ kind: 'sub', ids: [] });   // 切到字幕軌並清空三種選取（互斥由 setSelection 保證）
-        focusTrackKind('sub', tk);                // 焦點類別＋哪一軌一次寫入（同一條不變量）
-        refreshSelectionUI();
-        renderClipBlocks();
-        const sel = $('listTrackSel'); if (sel) sel.value = String(tk);
-        emit('render:trackStyle');
-        emit('render:all');
+        focusTrackKind('sub', curTk);             // 焦點類別＋哪一軌一次寫入（同一條不變量）
+        const sel = $('listTrackSel'); if (sel) sel.value = String(curTk);
         refreshTrackGutterActive();
-        const stSel = $('stSel'); if (stSel) stSel.textContent = '已切換至字幕軌：' + (State.tracks[tk]?.name || ('軌道 ' + (tk + 1)));
-      });
-      const nm = g.querySelector('.gname');
-      nm.addEventListener('mousedown',e=>{
-        if(e.detail>=2){
-          e.preventDefault(); nm.contentEditable='true'; nm.focus();
-          try{const r=document.createRange(),s=window.getSelection();r.selectNodeContents(nm);s.removeAllRanges();s.addRange(r);}catch(_){}
+        if (!alreadyActiveEmpty) {
+          refreshSelectionUI();
+          renderClipBlocks();
+          emit('render:trackStyle');
+          emit('render:all');
         }
+        const stSel = $('stSel'); if (stSel) stSel.textContent = '已切換至字幕軌：' + (State.tracks[curTk]?.name || ('軌道 ' + (curTk + 1)));
       });
+      nm.addEventListener('mousedown',e=>{
+        if(e.button===0 && e.detail>=2) activateTrackNameEdit(nm,e);
+      });
+      nm.addEventListener('dblclick',e=>activateTrackNameEdit(nm,e));
       nm.onkeydown=(e)=>{ e.stopPropagation(); if(e.isComposing||e.keyCode===229)return; if(e.key==='Enter'){e.preventDefault();nm.blur();} else if(e.key==='Escape'){e.preventDefault();nm.innerText=meta.name;nm.blur();} };
       nm.onblur=()=>{
         nm.contentEditable='false';
@@ -373,15 +397,17 @@ function renderTrackRows(){
       resH.addEventListener('mousedown',e=>{
         if(e.button!==0)return;
         e.preventDefault();e.stopPropagation();
+        const curTk=State.tracks.indexOf(meta);
+        if(curTk<0)return;
         const now=performance.now();
-        if(_lastHandleClick.tk===tk && now-_lastHandleClick.t<400){
+        if(_lastHandleClick.tk===curTk && now-_lastHandleClick.t<400){
           _lastHandleClick={tk:-1,t:0};
           update('height',undefined);
           return;
         }
-        _lastHandleClick={tk,t:now};
-        _rowResize={type:'track',tk,startY:e.clientY,startH:trackH(tk),
-          edit:beginTimelineTrackEdit({kind:'subtitle',index:State.tracks.indexOf(meta),expectedTarget:meta,field:'height',beginPreview:targets=>History.beginPreview(targets,()=>true,cancelRowResize)})};
+        _lastHandleClick={tk:curTk,t:now};
+        _rowResize={type:'track',tk:curTk,startY:e.clientY,startH:trackH(curTk),
+          edit:beginTimelineTrackEdit({kind:'subtitle',index:curTk,expectedTarget:meta,field:'height',beginPreview:targets=>History.beginPreview(targets,()=>true,cancelRowResize)})};
         document.addEventListener('mousemove',_onRowResizeMove);
         document.addEventListener('mouseup',_onRowResizeUp,{once:true});
       });
@@ -396,9 +422,11 @@ function renderTrackRows(){
         document.addEventListener('mousemove',_onTrackDragMove);
         document.addEventListener('mouseup',_onTrackDragUp,{once:true});
       });
-      gut.appendChild(g);
+      if(activeEditRow && !keptActiveEdit && activeEditRow.parentNode===gut) gut.insertBefore(g,activeEditRow);
+      else gut.appendChild(g);
     }
   }
+  if(activeEditRow && !keptActiveEdit) activeEditRow.remove();
   if(gut)gut.scrollTop=tlTracks.scrollTop;
   renderCueBlocks();
 }
@@ -1012,8 +1040,10 @@ function renderVtrackGutter(){
   const gut=$('tlGutterVtracks'); if(!gut) return;
   const toggle=$('btnToggleVtracks');
   if(toggle) toggle.style.opacity=State.vtracksCollapsed?'0.4':'1';
-  gut.innerHTML='';
-  if(!Seq.active() || State.vtracksCollapsed) { gut.style.display = 'none'; return; }
+  if(!Seq.active() || State.vtracksCollapsed) { gut.innerHTML=''; gut.style.display = 'none'; return; }
+  const activeEditRow=[...gut.children].find(el=>el._trackMeta && el.querySelector('.gname')?.contentEditable==='true')||null;
+  let keptActiveEdit=false;
+  for(const ch of [...gut.children]){ if(ch!==activeEditRow) ch.remove(); }
   gut.style.display = 'block';
   const N=vtrackCount();
   for(let disp=0; disp<N; disp++){
@@ -1021,8 +1051,18 @@ function renderVtrackGutter(){
     const meta=State.videoTracks[v]||(State.videoTracks[v]={name:'視訊軌 '+(v+1),visible:true,locked:false});
     const update=(field,value)=>updateTimelineTrack({kind:'video',index:State.videoTracks.indexOf(meta),expectedTarget:meta,field,value});
     const vis=videoTrackVisible(v);
+    if(activeEditRow && activeEditRow._trackMeta===meta){
+      keptActiveEdit=true;
+      activeEditRow.className='vgtrack'+(vis?'':' hidden-tk')+(State.activeTrackKind==='video'&&v===State.activeVtrack?' tl-active':'');
+      activeEditRow.style.height=vtrackH(v)+'px';
+      activeEditRow.dataset.vtrack=v;
+      const vlabel=activeEditRow.querySelector('.vlabel');
+      if(vlabel) vlabel.textContent='V'+(v+1);
+      continue;
+    }
     const g=document.createElement('div');
-    g.className='vgtrack'+(vis?'':' hidden-tk'); g.style.height=vtrackH(v)+'px'; g.dataset.vtrack=v;
+    g._trackMeta=meta;
+    g.className='vgtrack'+(vis?'':' hidden-tk')+(State.activeTrackKind==='video'&&v===State.activeVtrack?' tl-active':''); g.style.height=vtrackH(v)+'px'; g.dataset.vtrack=v;
     const isLocked = !!meta.locked;
     const lockBtn = `<button class="glock${isLocked?' locked':''}" title="${isLocked?'解鎖此軌':'鎖定此軌（禁止移動／修剪／切割／選取片段）'}">${isLocked?'🔒':'🔓'}</button>`;
     g.innerHTML=`<div class="vgrow1">`+
@@ -1033,26 +1073,31 @@ function renderVtrackGutter(){
         `<button class="gdel" title="刪除此軌">✕</button>`+
         lockBtn+
       `</div>`;
+    const nm=g.querySelector('.gname');
     g.addEventListener('click', e => {
-      if (e.target.closest('.eye,.glock,.gdel,.gadd') || g.querySelector('.gname')?.contentEditable === 'true') return;
+      if (e.target.closest('.eye,.glock,.gdel,.gadd') || nm?.contentEditable === 'true') return;
+      const curV = State.videoTracks.indexOf(meta);
+      if (curV < 0) return;
+      const alreadyActiveEmpty = State.activeTrackKind === 'video' && State.activeVtrack === curV
+        && !State.selectedClipId && !State.selectedIds.length && !State.selectedAudioClipId;
       setSelection({ kind: 'video', ids: [] });
-      focusTrackKind('video', v);
-      refreshSelectionUI();
-      renderClipBlocks();
-      renderAudioTrackRows();
+      focusTrackKind('video', curV);
       refreshTrackGutterActive();
-      const stSel = $('stSel'); if (stSel) stSel.textContent = '已切換至視訊軌：' + (meta.name || ('視訊軌 ' + (v + 1)));
+      if (!alreadyActiveEmpty) {
+        refreshSelectionUI();
+        renderClipBlocks();
+        renderAudioTrackRows();
+      }
+      const stSel = $('stSel'); if (stSel) stSel.textContent = '已切換至視訊軌：' + (meta.name || ('視訊軌 ' + (curV + 1)));
     });
     g.querySelector('.eye').onclick=(e)=>{
       e.stopPropagation();
       update('visible',meta.visible===false);
     };
-    const nm=g.querySelector('.gname');
     nm.addEventListener('mousedown',e=>{
-      if(e.detail>=2){ e.preventDefault(); nm.contentEditable='true'; nm.focus();
-        try{const r=document.createRange(),s=window.getSelection();r.selectNodeContents(nm);s.removeAllRanges();s.addRange(r);}catch(_){}
-      }
+      if(e.button===0 && e.detail>=2) activateTrackNameEdit(nm,e);
     });
+    nm.addEventListener('dblclick',e=>activateTrackNameEdit(nm,e));
     nm.onkeydown=(e)=>{ e.stopPropagation(); if(e.isComposing||e.keyCode===229)return; if(e.key==='Enter'){e.preventDefault();nm.blur();} else if(e.key==='Escape'){e.preventDefault();nm.innerText=meta.name;nm.blur();} };
     nm.onblur=()=>{
       nm.contentEditable='false';
@@ -1069,21 +1114,25 @@ function renderVtrackGutter(){
     resH.addEventListener('mousedown',e=>{
       if(e.button!==0)return;
       e.preventDefault();e.stopPropagation();
+      const curV=State.videoTracks.indexOf(meta);
+      if(curV<0)return;
       const now=performance.now();
-      if(_lastHandleClick.tk==='v'+v && now-_lastHandleClick.t<400){
+      if(_lastHandleClick.tk==='v'+curV && now-_lastHandleClick.t<400){
         _lastHandleClick={tk:-1,t:0};
         update('height',undefined);
         return;
       }
-      _lastHandleClick={tk:'v'+v,t:now};
-      _rowResize={type:'vtrack',tk:v,startY:e.clientY,startH:vtrackH(v),
-        edit:beginTimelineTrackEdit({kind:'video',index:State.videoTracks.indexOf(meta),expectedTarget:meta,field:'height',beginPreview:targets=>History.beginPreview(targets,()=>true,cancelRowResize)})};
+      _lastHandleClick={tk:'v'+curV,t:now};
+      _rowResize={type:'vtrack',tk:curV,startY:e.clientY,startH:vtrackH(curV),
+        edit:beginTimelineTrackEdit({kind:'video',index:curV,expectedTarget:meta,field:'height',beginPreview:targets=>History.beginPreview(targets,()=>true,cancelRowResize)})};
       document.addEventListener('mousemove',_onRowResizeMove);
       document.addEventListener('mouseup',_onRowResizeUp,{once:true});
     });
     g.appendChild(resH);
-    gut.appendChild(g);
+    if(activeEditRow && !keptActiveEdit && activeEditRow.parentNode===gut) gut.insertBefore(g,activeEditRow);
+    else gut.appendChild(g);
   }
+  if(activeEditRow && !keptActiveEdit) activeEditRow.remove();
 }
 /* 在指定索引插入一條新視訊軌（idx＝插入位置；原本 vtrack≥idx 的片段整體上移一軌） */
 function addVideoTrack(idx){

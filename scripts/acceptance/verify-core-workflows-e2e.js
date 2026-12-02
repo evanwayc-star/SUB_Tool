@@ -126,12 +126,12 @@ if (require.main === module) (async () => {
   const fixturePath = path.join(workDir, 'dark-bg.mp4');
   const projectPath = path.join(workDir, 'core-e2e.subtool');
 
-  // 建立純深藍底影片 + 440Hz 雙聲道音訊（讓燒錄白色字幕像素對比極度鮮明、可精準讀回驗證）
+  // 建立純深藍底影片 + 分段發聲雙聲道音訊（0.88..2.04s 與 2.36..2.80s 有明確語音能量突波，其餘為微底噪）
   execFileSync(ffmpeg, [
     '-hide_banner', '-loglevel', 'error', '-y',
     '-f', 'lavfi', '-i', 'color=c=#101824:s=640x360:r=25:d=3',
     '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=3',
-    '-filter_complex', '[1:a]pan=stereo|c0=c0|c1=c0[a]',
+    '-filter_complex', "[1:a]volume='if(between(t,0.88,2.04)+between(t,2.36,2.80),0.65,0.002)':eval=frame,pan=stereo|c0=c0|c1=c0[a]",
     '-map', '0:v:0', '-map', '[a]',
     '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-g', '25',
     '-c:a', 'aac', '-b:a', '128k', '-shortest',
@@ -221,6 +221,76 @@ if (require.main === module) (async () => {
     const resetState = await client.evaluate(`window.SUB.State.audioProject.buses.every(b => !b.muted && Math.abs((b.volume ?? 1) - 1) < 1e-6)`);
     assert.equal(resetState, true, '混音器重設後應回歸 0 dB (volume=1) 且取消靜音');
     await dispatchClick(client, await getRect(client, '[data-act="close-mixer"]'));
+
+    // 3B. 桌面未存檔草稿磁碟倉儲（saveProjectDraft / listProjectDrafts / openProjectDraft / 零信任攔截）
+    const draftVerify = await client.evaluate(`(async () => {
+      const validPayload = ${JSON.stringify(projectBytes(fixturePath, fs.statSync(fixturePath).size).toString('base64'))};
+      const saved = await window.subtool.saveProjectDraft({
+        id: 'e2e-draft-1',
+        name: '未命名測試草稿.subtool',
+        projectName: '未命名測試草稿.subtool',
+        savedAt: Date.now(),
+        payload: validPayload,
+      });
+      const list = await window.subtool.listProjectDrafts();
+      const opened = await window.subtool.openProjectDraft('e2e-draft-1');
+      const removed = await window.subtool.removeProjectDraft('e2e-draft-1');
+      const listAfter = await window.subtool.listProjectDrafts();
+      return {
+        saved,
+        count: list.length,
+        cueCount: list[0]?.cueCount,
+        openedPathIsNull: opened?.path === null,
+        openedHasB64: Boolean(opened?.b64),
+        removed,
+        countAfter: listAfter.length,
+      };
+    })()`);
+    assert.equal(draftVerify.saved, true, '桌面已授權草稿應成功寫入本機磁碟');
+    assert.equal(draftVerify.count, 1);
+    assert.equal(draftVerify.cueCount, 3);
+    assert.equal(draftVerify.openedPathIsNull, true, '草稿還原應維持未存檔狀態 (path: null)');
+    assert.equal(draftVerify.openedHasB64, true);
+    assert.equal(draftVerify.removed, true);
+    assert.equal(draftVerify.countAfter, 0);
+
+    // 3C. 離線語音能量對齊（驗證後 Undo 還原）
+    // 等待真實 FFmpeg 母素材波形就緒後，測試「調整 -> 語音對齊」面板自動回溯晚按起點
+    await waitFor(
+      () => client.evaluate(`Boolean(window.SUB.Wave?.getSourceWaveform?.(window.SUB.State.clips[0])?.peaks?.length > 50)`),
+      '母素材真實音訊波形解碼完成',
+      15000,
+    );
+    await client.evaluate(`(() => {
+      const { State } = window.SUB;
+      document.getElementById('tcShiftSel').value = 'sel';
+      const first = State.cues.filter(c => (c.track || 0) === 0)[0];
+      first.start = 1.08; // 模擬聽打反應延遲（晚按 5 格落在說話中段）
+      return true;
+    })()`);
+    await dispatchClick(client, await getRect(client, '#sublist .sub-row'));
+    await dispatchClick(client, await getRect(client, '[data-act="shift-tc"]'));
+    await waitFor(() => client.evaluate(`document.getElementById('shiftPanel')?.classList.contains('show') === true`), '調整面板開啟', 5000);
+    await dispatchClick(client, await getRect(client, '#shiftPanel .shift-tab[data-tab="speech"]'));
+    await waitFor(() => client.evaluate(`getComputedStyle(document.getElementById('shiftPageSpeech')).display !== 'none'`), '切換至語音對齊分頁', 5000);
+    await dispatchClick(client, await getRect(client, '[data-act="speech-align-cues"]'));
+    const speechAlignedStart = await waitFor(async () => {
+      const s = await client.evaluate(`window.SUB.State.cues.filter(c => (c.track || 0) === 0)[0]?.start`);
+      return Number.isFinite(s) && Math.abs(s - 0.80) <= 0.05 ? s : null;
+    }, '語音對齊依真實解碼波形將起點回溯至 0.88s 前留 2 格 (~0.80s)', 5000);
+    assert.ok(Math.abs(speechAlignedStart - 0.80) <= 0.05);
+    await dispatchClick(client, await getRect(client, '[data-act="close-shift"]'));
+
+    // 復原剛才測試變更回到原始字幕時間
+    await client.evaluate(`(() => {
+      window.SUB.History.undo();
+      const tk0 = window.SUB.State.cues.filter(c => (c.track || 0) === 0);
+      tk0[0].start = 0.8;
+      tk0[0].end = 2.2;
+      tk0[1].start = 2.32;
+      tk0[1].end = 2.88;
+      return true;
+    })()`);
 
     // 4. 字幕全格式序列化與讀回往返核對（SRT / ASS / Encore / TXT / XLSX）
     const formatRoundTrip = await client.evaluate(`(async () => {

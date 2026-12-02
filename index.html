@@ -123,6 +123,7 @@
           <span class="preview-wait" data-preview-wait role="status" aria-live="polite" hidden></span>
           <span class="preview-preparation" data-preview-preparation hidden></span>
           <button type="button" data-preview-return hidden>回到可播處</button>
+          <span id="stSel" class="sel-none">未選取</span>
         </div>
 
         <div class="transport">
@@ -355,8 +356,6 @@
             style="width: 44px; justify-content: center;">Out</button>
         </div>
         <div class="spacer"></div>
-        <span id="tlSel">未選取</span>
-        <div class="sep"></div>
         <div class="zoom">
           <label class="lbl" for="zoomBar">縮放</label> <button class="icon" data-act="zoom-out" title="縮小時間軸" aria-label="縮小時間軸">－</button>
           <input type="range" id="zoomBar" aria-label="時間軸縮放" min="0.1" max="400" value="80" step="0.1" style="width:120px">
@@ -410,8 +409,6 @@
       <button type="button" class="status-errors desktop-only" id="stProcessesBtn" data-act="process-monitor" aria-haspopup="dialog" aria-label="查看內部處理程序（Shift+Esc）" title="查看內部處理程序（Shift+Esc）">程序</button>
       <div class="sep"></div>
       <span id="stEngine">音訊引擎：原生</span>
-      <div class="sep"></div>
-      <span id="stSel"></span>
     </div>
   </div>
 
@@ -540,6 +537,7 @@
       <div class="shift-tabs" role="group" aria-label="調整方式">
         <button class="shift-tab active" aria-pressed="true" data-tab="tc">時間碼位移</button>
         <button class="shift-tab" aria-pressed="false" data-tab="dur">調整持續時間</button>
+        <button class="shift-tab" aria-pressed="false" data-tab="speech">語音對齊</button>
       </div>
       <div class="shift-page" id="shiftPageTc">
         <div class="shift-row">
@@ -562,6 +560,17 @@
           <input type="number" id="durAdjPctInput" aria-label="時長百分比" min="1" max="999" value="100" placeholder="100"
             style="width:66px;text-align:center"> %
           <button class="icon" data-act="dur-adj-pct" data-enter-default aria-keyshortcuts="Enter">套用</button>
+        </div>
+      </div>
+      <div class="shift-page speech-align-page" id="shiftPageSpeech" style="display:none">
+        <div class="speech-align-rules" title="設定離線語音能量對齊規則（優先採用已分離之人聲波形，免連網）">
+          <label>搜尋 ±<input type="number" id="speechRangeInput" min="4" max="36" value="12" aria-label="語音搜尋範圍格數">格</label>
+          <label>前留<input type="number" id="speechLeadInInput" min="0" max="8" value="2" aria-label="開口前預留格數">格</label>
+          <label>後延<input type="number" id="speechTailOutInput" min="0" max="12" value="4" aria-label="收尾後延格數">格</label>
+        </div>
+        <label class="scene-cut-check speech-io-check"><input type="checkbox" id="speechIoSnapChk"> <span>按 I／O 打點時自動吸附說話起訖</span></label>
+        <div class="shift-row speech-align-act-row">
+          <button type="button" class="primary mini speech-align-btn" data-act="speech-align-cues" title="依時間軸音訊波形能量自動對齊套用範圍內字幕的說話起音與收尾（支援 Ctrl+Z 復原）">套用語音對齊</button>
         </div>
       </div>
     </div>

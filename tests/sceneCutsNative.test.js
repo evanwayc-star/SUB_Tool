@@ -55,6 +55,20 @@ describe('electron/scene-cut-runtime 暗場低對比真 FFmpeg 整合驗證', ()
       const second = await runtime.detect(fakeSender, { path: videoPath, requestId: 'req-dark-2' });
       expect(second.cached).toBe(true);
       expect(second.cuts).toEqual(first.cuts);
+
+      // 驗證多段平行掃描（3 段平行 + 邊界重疊拼接）與單路完整掃描結果一致
+      const parallelRuntime = createSceneCutRuntime({
+        getFFmpegPath: () => FFMPEG,
+        probe: (src, opts) => probe.describe(src, opts),
+        minParallelDurationSec: 2,
+        maxParallelWorkers: 3,
+        segmentOverlapSec: 0.45,
+      });
+      const parallel = await parallelRuntime.detect(fakeSender, { path: videoPath, requestId: 'req-dark-parallel', force: true });
+      const parallelMedium = parallel.cuts.filter(c => c.s >= 0.32).map(c => c.t);
+      expect(parallelMedium).toHaveLength(2);
+      expect(parallelMedium[0]).toBeCloseTo(1.0, 2);
+      expect(parallelMedium[1]).toBeCloseTo(2.0, 2);
     } finally {
       try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
     }

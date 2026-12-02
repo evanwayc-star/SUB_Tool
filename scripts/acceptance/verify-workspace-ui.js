@@ -315,14 +315,18 @@ async function inspect(client, dir) {
   }
   fs.writeFileSync(path.join(dir,'workspace-sidebar.json'),JSON.stringify(sidebarLayouts,null,2));
   const longSelection = await client.evaluate(`(async () => {
-    const source = document.getElementById('stSel'), badge = document.getElementById('tlSel');
+    const source = document.getElementById('stSel');
+    const previewStatus = document.getElementById('previewStatus');
     const original = source.innerHTML;
     const label = '已選影片段：' + '外景訪談_Interview_'.repeat(16) + '.mov';
     source.textContent = label;
     await new Promise(requestAnimationFrame);
     const fit = document.documentElement.scrollWidth <= innerWidth &&
-      [source,badge].every(el => el.title === label && el.scrollWidth > el.clientWidth) &&
-      [...document.querySelectorAll('.zoom button')].every(el => {
+      previewStatus?.contains(source) &&
+      !document.getElementById('tlSel') &&
+      !document.querySelector('.statusbar #stSel') &&
+      source.title === label && source.scrollWidth > source.clientWidth &&
+      [...document.querySelectorAll('.zoom button, #previewStatus [data-preview-mode]')].every(el => {
         const r = el.getBoundingClientRect();
         return el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
       });

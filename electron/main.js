@@ -29,6 +29,7 @@ const ExportWatchdog = require('./export-watchdog');
 const { FileAuthority } = require('./file-authority');
 const { createLocalResourceServer, registerLocalResourceScheme } = require('./local-resource');
 const { createProjectWorkspace, createAtomicProjectWriter, createBoundProjectReader, authorizeDroppedMediaPath } = require('./project-file-authority-engine');
+const { createProjectDraftStore } = require('./project-draft-store');
 const { createSettingsFile } = require('./settings-file');
 const { collectStyleDirectoryFiles } = require('./style-directory-import');
 const { createDirectoryOutputRuntime } = require('./directory-output');
@@ -138,6 +139,11 @@ const projectWorkspace = createProjectWorkspace({
   readRecent: () => loadRecentProjects(),
   writeRecent: list => saveRecentProjects(list),
   stat: projectFile => fsp.stat(projectFile),
+});
+const projectDraftStore = createProjectDraftStore({
+  getDraftDir: () => path.join(app.getPath('userData'), 'project-drafts'),
+  canReadMedia: mediaPath => fileAuthority.canRead(mediaPath),
+  grantMediaFile: mediaPath => fileAuthority.grantTrustedFile(mediaPath, { read: true, write: false }),
 });
 
 /* 三個守衛與 expectedExportExtension 的實作在 ipc-guards.js（可獨立測試，
@@ -386,6 +392,7 @@ app.on('before-quit', (event) => {
         vocalWaveformRuntime.cancelAllAndWait(),
         typeof sceneCutRuntime !== 'undefined' ? sceneCutRuntime.cancelAllAndWait() : undefined,
         nativeAudioMeter.stop(),
+        typeof processMonitor !== 'undefined' ? processMonitor.stop?.() : undefined,
         mediaIngestCoordinator.cancelAllAndWait(),
         mediaWaveformCoordinator.cancelAllAndWait(),
         directoryOutput.close(),
@@ -523,7 +530,10 @@ const processMonitor = createProcessMonitor({
   getMainWindow: () => mainWin,
   getQueueWindow: () => queueWin,
   getMpvSnapshot: () => (typeof mpvHost !== 'undefined' && mpvHost ? mpvHost.snapshot() : null),
-  getFFmpegProcesses: () => (typeof ffmpegExecution !== 'undefined' && ffmpegExecution ? ffmpegExecution.activeProcesses() : []),
+  getFFmpegProcesses: () => [
+    ...(typeof ffmpegExecution !== 'undefined' && ffmpegExecution ? ffmpegExecution.activeProcesses() : []),
+    ...(typeof sceneCutRuntime !== 'undefined' && sceneCutRuntime?.activeProcesses ? sceneCutRuntime.activeProcesses() : []),
+  ],
 });
 
 ipcMain.handle('app:processes', event => {
@@ -726,6 +736,23 @@ ipcMain.handle('project:recentList', () => projectWorkspace.listRecent());
 ipcMain.handle('project:openRecent', (e, token) => projectWorkspace.openRecent(token));
 
 ipcMain.handle('project:clearRecent', () => projectWorkspace.clearRecent());
+
+ipcMain.handle('project:draftSave', (e, record) => {
+  if (!isMainWindowSender(e) || _isAppQuitting) return false;
+  return projectDraftStore.save(record);
+});
+ipcMain.handle('project:draftList', (e) => {
+  if (!isMainWindowSender(e)) return [];
+  return projectDraftStore.list();
+});
+ipcMain.handle('project:draftOpen', (e, id) => {
+  if (!isMainWindowSender(e) || _isAppQuitting) return null;
+  return projectDraftStore.open(id);
+});
+ipcMain.handle('project:draftRemove', (e, id) => {
+  if (!isMainWindowSender(e)) return false;
+  return projectDraftStore.remove(id);
+});
 
 ipcMain.handle('dialog:openProject', async () => {
   const r = await dialog.showOpenDialog({

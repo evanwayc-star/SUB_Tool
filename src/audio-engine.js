@@ -60,6 +60,7 @@ class AudioEngineCore {
     this._placementGains=null;
     this._elementSeeks=new Map();
     this._elementStartVersion=0;
+    this._lastAsyncElementSeekSec=0;
     this._sourceMetadata=sourceMetadata;
     this._normalizedAudioBuffers=new WeakSet();
   }
@@ -498,10 +499,16 @@ class AudioEngineCore {
 
   /* localT＝目前 clip 的來源時間；tlT＝時間軸時間（ext-* 參考音用）。兩者不可互換，見 §0.5。 */
   startElements(localT, tlT) {
+    const nowFn=()=>typeof performance!=='undefined'&&typeof performance.now==='function'?performance.now():Date.now();
+    const startedAt=nowFn();
     const prepared=this.prepareElements(localT,tlT);
     const started=prepared.commit();
-    return Promise.resolve(started||prepared.ready.then(result=>result.status==='ready'&&prepared.commit()))
-      .catch(error=>{console.warn('音訊起播失敗：',error);return false;});
+    if(started)this._lastAsyncElementSeekSec=0;
+    return Promise.resolve(started||prepared.ready.then(result=>{
+      if(result.status!=='ready')return false;
+      this._lastAsyncElementSeekSec=Math.max(0,(nowFn()-startedAt)/1000);
+      return prepared.commit();
+    })).catch(error=>{console.warn('音訊起播失敗：',error);return false;});
   }
 
   prepareElements(localT,tlT,options={}) {
@@ -581,8 +588,17 @@ class AudioEngineCore {
 
   syncElements(timelineTime){
     if(this._elementPreparation?.pending())return;
-    const restart=()=>this.startElements(this._env.seqOn()
-      ?this._env.sourceTimeFor(this._env.activeSource()||'video',timelineTime)??timelineTime:timelineTime,timelineTime);
+    const restart=(leadSec=0)=>{
+      const rate=this._env.playbackRate()||1;
+      const seqOn=this._env.seqOn();
+      const activeSrc=this._env.activeSource()||'video';
+      const leadTl=leadSec>0?timelineTime+leadSec*rate:timelineTime;
+      const leadLocal=seqOn?this._env.sourceTimeFor(activeSrc,leadTl):leadTl;
+      const useLead=leadSec>0&&(!seqOn||leadLocal!=null);
+      const finalTl=useLead?leadTl:timelineTime;
+      const finalLocal=seqOn?(useLead?leadLocal:(this._env.sourceTimeFor(activeSrc,timelineTime)??timelineTime)):finalTl;
+      this.startElements(finalLocal,finalTl);
+    };
     if(this._elementPlacements?.needsAlignment(timelineTime)){restart();return;}
     this._elementPlacements?.sync(timelineTime);
     const synced=new Set();
@@ -601,11 +617,16 @@ class AudioEngineCore {
       if(pending){if(Math.abs(pending.time-reference)>.12)this._seekElement(element,reference,{start:true,owns});continue;}
       if(element.paused)continue;
       const playerTime=getPlayerAdapter().playerTime(reference,element.currentSrc||element.src);
-      if(Math.abs(element.currentTime-playerTime)>.12){restart();return;}
+      const delta=element.currentTime-playerTime;
+      if(Math.abs(delta)>.12){
+        const lead=delta<0&&this._lastAsyncElementSeekSec>=.08?Math.min(.4,this._lastAsyncElementSeekSec):0;
+        restart(lead);return;
+      }
     }
   }
 
   stopElements() {
+    this._lastAsyncElementSeekSec=0;
     const previousVersion=this._elementStartVersion;
     this._elementPreparation?.cancel();
     if(previousVersion!==this._elementStartVersion)return;

@@ -825,6 +825,7 @@ const Media = {
   _presentationSession:null,
   _presenterStart:null,
   _nativeBuffering:null,
+  _coreIdleHoldTimer:null,
   _previewSources:null,
   _previewStateKey:null,
   _previewModeVersion:0,
@@ -878,7 +879,7 @@ const Media = {
       !!clip&&!this.inGap()&&this.webCodecsTakeover();
     const start=this._presenterStart;
     const phase=this._previewFailure?'error':this.presentationPending()||this.mpvSourceTransitionPending()||this._seqSwitching?'seeking':
-      this._nativeBufferingPending()?'video':start?(start.phase==='waiting'?'video':'audio'):
+      this._nativeBufferingPending()?(this._nativeBuffering.resuming?'audio':'video'):start?(start.phase==='waiting'?'video':'audio'):
       this.playing?'playing':clip?'paused':'idle';
     return {mode:State.previewMode==='original'?'original':'smooth',available:!!this.mpvMode&&!!clip?.path&&!Seq.isStill(clip)
         &&!clip.reverse&&!this._nativeReverse&&!this._reverseShuttleMuted,
@@ -2605,18 +2606,51 @@ const Media = {
     this.stopBufferSources();
     if(work.owns())this.stopElementSources();
   },
-  _observeNativeBuffering(){
+  _clearCoreIdleHoldTimer(){
+    if(this._coreIdleHoldTimer){
+      clearTimeout(this._coreIdleHoldTimer);
+      this._coreIdleHoldTimer=null;
+    }
+  },
+  _hasNativeClockFollowers(){
+    if(this.tracks.some(track=>(track.kind==='element'||track.kind==='buffer')&&!track._srcHidden)) return true;
+    const time=this.tlTime();
+    return Seq.clipsAt(time).some(clip=>clip.reverse&&!clip.audioDetached&&!Seq.isStill(clip))
+      ||this.externalAudioSources.some(asset=>asset.reverse&&this.externalAudio.sourceTime(asset.audioSrc,time)!=null);
+  },
+  _observeNativeBuffering({immediateCoreIdle=false}={}){
     if(this._nativeNeedsBuffering()){
       // The normal startup already waits for native readiness. A new buffer
       // pause during commit must also revoke elements already starting.
-      if(this._presenterStart?.owns()&&this._presenterStart.phase!=='committing')return;
+      if(this._presenterStart?.owns()&&this._presenterStart.phase!=='committing'){
+        this._clearCoreIdleHoldTimer();return;
+      }
+      const state=getPlayerAdapter().nativePlaybackState?.();
+      const coreIdleOnly=!!state&&state.coreIdle===true&&state.pausedForCache!==true&&state.seeking!==true;
+      if(!immediateCoreIdle&&coreIdleOnly&&!this._nativeBuffering?.owns()){
+        if(!this._coreIdleHoldTimer){
+          this._coreIdleHoldTimer=setTimeout(()=>{
+            this._coreIdleHoldTimer=null;
+            if(this._nativeNeedsBuffering()){
+              this._observeNativeBuffering({immediateCoreIdle:true});
+              this._publishPreviewState();
+            }
+          },120);
+        }
+        return;
+      }
+      this._clearCoreIdleHoldTimer();
       this._holdNativeFollowers();return;
     }
+    this._clearCoreIdleHoldTimer();
     const work=this._nativeBuffering;
     if(!work?.owns()){if(this._nativeBuffering===work)this._nativeBuffering=null;return;}
     if(work.resuming)return;
+    if(!this._hasNativeClockFollowers()){
+      this._nativeBuffering=null;return;
+    }
     work.resuming=true;
-    void this._startPresenterPlayback({owns:work.owns,started:(sourceTime,time,prepared)=>{
+    void this._startPresenterPlayback({pauseBeforePrepare:true,owns:work.owns,started:(sourceTime,time,prepared)=>{
       if(!work.owns())return;
       this._nativeBuffering=null;
       this._playback.startFollowers(sourceTime,time,prepared);
@@ -4114,6 +4148,7 @@ const Media = {
   },
   _failPlaybackPresentation(result){
     this._cancelReverseStartup();
+    this._clearCoreIdleHoldTimer();
     this._playback.cancelStart();
     this.stopBufferSources();
     this.stopElementSources();
@@ -4423,6 +4458,7 @@ const Media = {
     const starting=!!this._presenterStart||this._nativeBufferingPending()||!!this._reverseSourcePromise
       ||!!(this._reverseStartup?.retried&&this._reverseStartup.owns());
     this._cancelReverseStartup();
+    this._clearCoreIdleHoldTimer();
     this._playback.cancelStart();
     if(this._nativeReverse){
       this._presentationSession?.setPlaybackIntent(false);
@@ -4508,6 +4544,7 @@ const Media = {
     return result;
   },
   _seek(t, options={}){
+    this._clearCoreIdleHoldTimer();
     this._nativeBuffering=null;
     let previewChanged=false;
     const resumeRecovery=!!(this._reverseStartup?.retried&&this._reverseStartup.owns());
@@ -5268,6 +5305,7 @@ const Media = {
     this._previewRefreshPending=null;
     this._previewSources?.reset();
     this.clearNativeMeter();
+    this._clearCoreIdleHoldTimer();
     this._playback.reset();
     this._presenterStart=null;
     if(!options.keepExternalAudio){

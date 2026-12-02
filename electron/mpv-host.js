@@ -1357,9 +1357,12 @@ function createMpvHost(deps) {
         '--sub-delay=' + playerTime(0),
         // 反向播放需要把 GOP 先正向解碼再倒序交給 VO。cache 與 decode queue
         // 若未明確開啟，長 GOP／廣播容器會在每一批之間反覆停住。
-        '--cache=yes', '--vd-queue-enable=yes',
-        '--demuxer-max-bytes=256MiB', '--demuxer-max-back-bytes=192MiB',
-        '--demuxer-readahead-secs=10', '--demuxer-backward-playback-step=10', '--sid=no',
+        // NAS／SMB 原片另以 4MiB 連續讀取緩衝、30 秒預讀與音訊解碼佇列吸收網路抖動。
+        '--cache=yes', '--vd-queue-enable=yes', '--ad-queue-enable=yes', '--ad-queue-max-secs=3',
+        '--stream-buffer-size=4MiB', '--cache-pause-wait=0.35',
+        `--demuxer-max-bytes=${typeof src === 'string' && /^(\\\\|\/\/)/.test(src) ? '512MiB' : '256MiB'}`,
+        '--demuxer-max-back-bytes=192MiB',
+        '--demuxer-readahead-secs=30', '--demuxer-backward-playback-step=10', '--sid=no',
       ];
       const fontDir = fontsDir?.();
       if (fontDir) args.push('--sub-fonts-dir=' + fontDir, '--embeddedfonts=no');
@@ -1657,6 +1660,10 @@ function createMpvHost(deps) {
     if (!current()) return superseded();
     await send(['set_property', 'sub-delay', playerTime(0)]);
     if (!current()) return superseded();
+    if (typeof filePath === 'string' && /^(\\\\|\/\/)/.test(filePath)) {
+      await send(['set_property', 'demuxer-max-bytes', '512MiB']);
+      if (!current()) return superseded();
+    }
     for(const old of [...sourceObserverSessions]) if(old!==session) releaseSourceObservers(old);
     // 建立 waiter 後才送命令，避免快速載入的 file-loaded 先於 command ack 到達。
     const ready = waitForFileLoad(session, { firstFrame: !!projectCanvas || !!canvasFilter });

@@ -52,6 +52,25 @@ contextBridge.exposeInMainWorld('subtool', {
   recentProjects:   () => ipcRenderer.invoke('project:recentList'),
   openRecentProject: (token) => ipcRenderer.invoke('project:openRecent', token),
   clearRecentProjects: () => ipcRenderer.invoke('project:clearRecent'),
+  saveProjectDraft: (record) => {
+    if (!record || typeof record !== 'object' || Array.isArray(record)) throw new TypeError('草稿資料格式無效');
+    return ipcRenderer.invoke('project:draftSave', {
+      id: record.id,
+      name: record.name,
+      projectName: record.projectName,
+      savedAt: record.savedAt,
+      payload: record.payload,
+    });
+  },
+  listProjectDrafts: () => ipcRenderer.invoke('project:draftList'),
+  openProjectDraft: (id) => {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) throw new TypeError('無效的草稿識別碼');
+    return ipcRenderer.invoke('project:draftOpen', id);
+  },
+  removeProjectDraft: (id) => {
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) throw new TypeError('無效的草稿識別碼');
+    return ipcRenderer.invoke('project:draftRemove', id);
+  },
   saveProject:  (name, b64) => ipcRenderer.invoke('dialog:saveProject', { name, b64 }),
   importSub:    (kind) => ipcRenderer.invoke('dialog:importSub', kind),
   exportSub:    (name, b64, ext) => ipcRenderer.invoke('dialog:exportSub', { name, b64, ext }),

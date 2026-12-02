@@ -130,6 +130,7 @@ const BOOLEAN_KEYS = Object.freeze([
   'timecodeWatermark',
   'sceneCutGuides',
   'sceneCutSnap',
+  'speechIoSnap',
 ]);
 
 const VALID_ASPECT_RATIOS = new Set(['none', '2.39:1', '2.00:1', '1.85:1', '16:9', '4:3', '1:1', '9:16']);
@@ -191,6 +192,15 @@ function mergeRendererConfig(current, incoming) {
   }
   if (Number.isInteger(incoming.sceneCutQcInGapFrames) && incoming.sceneCutQcInGapFrames >= 0 && incoming.sceneCutQcInGapFrames <= 6) {
     next.sceneCutQcInGapFrames = incoming.sceneCutQcInGapFrames;
+  }
+  if (Number.isInteger(incoming.speechSnapRangeFrames) && incoming.speechSnapRangeFrames >= 4 && incoming.speechSnapRangeFrames <= 36) {
+    next.speechSnapRangeFrames = incoming.speechSnapRangeFrames;
+  }
+  if (Number.isInteger(incoming.speechLeadInFrames) && incoming.speechLeadInFrames >= 0 && incoming.speechLeadInFrames <= 8) {
+    next.speechLeadInFrames = incoming.speechLeadInFrames;
+  }
+  if (Number.isInteger(incoming.speechTailOutFrames) && incoming.speechTailOutFrames >= 0 && incoming.speechTailOutFrames <= 12) {
+    next.speechTailOutFrames = incoming.speechTailOutFrames;
   }
   if (Array.isArray(incoming.subPresets)) {
     next.subPresets = incoming.subPresets;

@@ -351,7 +351,11 @@ function renderCheckPanel(){
   const previousContains=_checkContains;
   _checkContains=containsRaw.split('||').map(s=>s.trim()===''?s:s.replace(/^[ ]+|[ ]+$/g,'')).filter(s=>s.length>0);
 
-  const report = analyzeSubtitles(list, { checkLenLimit: _checkLenLimit, checkContains: _checkContains, dictionaryMatcher: getSubtitleDictionaryMatcher(), fps: State.fps });
+  const report = analyzeSubtitles(list, {
+    checkLenLimit: _checkLenLimit,
+    checkContains: _checkContains,
+    dictionaryMatcher: getSubtitleDictionaryMatcher(),
+  });
   const { overlapNums, multiNums, twoNums, blankNums, bNums, iNums, uNums, fontNums, posNums, trimNums, overLenNums, containsNums, dictionaryIssues, noTimeNums, consecutiveIdenticalRanges=[] } = report;
   
   const mkNums=nums=>nums.length?nums.map(n=>`<button type="button" class="cp-num" data-idx="${n}" aria-label="前往第 ${n} 句字幕">${n}</button>`).join(' '):'無';

@@ -17,6 +17,19 @@ import { createSubtitleDictionaryMatcher } from './subtitle-text-check.js';
 const matchDefaultDictionary = createSubtitleDictionaryMatcher();
 
 /**
+ * 計算字幕可見閱讀字數（剝除 HTML/ASS 標籤、換行與半全形空格，並以 Unicode 字元碼點計數）。
+ */
+export function countSubtitleVisibleChars(text = '') {
+  if (!text) return 0;
+  const cleaned = String(text)
+    .replace(/<[^>]+>/g, '')
+    .replace(/\{\\[^}]*\}/g, '')
+    .replace(/\\[Nn]/g, '')
+    .replace(/[\r\n \t\u3000]+/g, '');
+  return [...cleaned].length;
+}
+
+/**
  * 檢測字幕時間重疊集合
  */
 function overlapPredecessors(cues,eps){

@@ -347,6 +347,8 @@ class FFmpegOutputParser {
   constructor(duration = 0) {
     this.duration = Math.max(0, Number(duration) || 0);
     this.speeds = [];
+    this.lastSpeedX = null;
+    this.lastFps = null;
     this.maps = [];
     this.carry = '';
     this.discardingRecord = false;
@@ -384,12 +386,21 @@ class FFmpegOutputParser {
   }
 
   parseRecord(record) {
+    const fMatch = /\bfps=\s*([\d.]+)/.exec(record);
+    if (fMatch) {
+      const fpsVal = parseFloat(fMatch[1]);
+      if (Number.isFinite(fpsVal) && fpsVal >= 0) {
+        this.lastFps = fpsVal;
+      }
+    }
+
     const sMatch = /speed=\s*([\d.]+)x/.exec(record);
     if (sMatch) {
       const speedVal = parseFloat(sMatch[1]);
       if (Number.isFinite(speedVal) && speedVal > 0) {
         this.speeds.push(speedVal);
         if (this.speeds.length > 5) this.speeds.shift();
+        this.lastSpeedX = this.speeds.reduce((a, b) => a + b, 0) / this.speeds.length;
       }
     }
 
@@ -605,6 +616,52 @@ function buildIngestArgs({
   return args;
 }
 
+function summarizeFFmpegHardware(args = []) {
+  if (!Array.isArray(args) || !args.length) return null;
+  let hwaccel = null;
+  let venc = null;
+  let hasVn = false;
+  let hasVideoFilterCuda = false;
+  let singleThread = false;
+
+  for (let i = 0; i < args.length; i++) {
+    const a = String(args[i] || '');
+    const next = i + 1 < args.length ? String(args[i + 1] || '') : '';
+    if (a === '-vn') hasVn = true;
+    else if (a === '-hwaccel' && next) hwaccel = next.toLowerCase();
+    else if (/^-c:v(?::\d+)?$/.test(a) && next) venc = next.toLowerCase();
+    else if ((a === '-vf' || a === '-filter_complex') && /scale_cuda|hwupload_cuda/i.test(next)) hasVideoFilterCuda = true;
+    else if (a === '-threads' && next === '1') singleThread = true;
+  }
+
+  if (hasVn || (!venc && args.includes('pcm_s16le') && !args.includes('rawvideo'))) {
+    return singleThread ? '純音訊精確解碼 (I/O 導向)' : '純音訊多聲道解碼';
+  }
+  if (!venc && args.includes('rawvideo')) {
+    return hwaccel ? `GPU 硬解(${hwaccel}) 影像掃描` : 'CPU 多核解碼掃描';
+  }
+  if (!venc) return null;
+
+  const decLabel = hwaccel === 'cuda'
+    ? 'NVDEC 硬解'
+    : hwaccel
+      ? `GPU 硬解(${hwaccel})`
+      : 'CPU 多核解碼';
+
+  let encLabel = venc;
+  if (venc.includes('nvenc')) encLabel = 'GPU NVENC 硬編';
+  else if (venc.includes('qsv')) encLabel = 'GPU QSV 硬編';
+  else if (venc.includes('amf')) encLabel = 'GPU AMF 硬編';
+  else if (venc.includes('videotoolbox')) encLabel = 'GPU VideoToolbox 硬編';
+  else if (venc === 'libx264' || venc === 'libx265') encLabel = `CPU 多核編碼(${venc})`;
+  else if (venc.startsWith('prores')) encLabel = 'CPU 多核 ProRes 編碼';
+  else if (venc === 'mpeg2video') encLabel = 'CPU 多核 MPEG-2 編碼';
+  else if (venc === 'copy') encLabel = '直接封裝(免重編)';
+
+  const scalePart = hasVideoFilterCuda ? ' + CUDA 縮放' : '';
+  return `${decLabel}${scalePart} → ${encLabel}`;
+}
+
 function createFFmpegExecution(options = {}) {
   const fs = options.fs || nodeFs;
   const spawnDirect = options.spawnDirect || nodeSpawn;
@@ -646,12 +703,23 @@ function createFFmpegExecution(options = {}) {
       pid: null,
       watchdogPid: null,
       pct: null,
+      speedX: null,
+      fps: null,
+      hwSummary: summarizeFFmpegHardware(args),
       startedAt,
     };
     activeRuns.add(runInfo);
     const work = isDirect && shuttingDown ? Promise.reject(shutdownError()) : executeProcess(args, {
       ...executionOptions,
       isCancelled: () => Boolean(entry?.cancelled || (isDirect && executionOptions.isCancelled?.())),
+      onTelemetry: telemetry => {
+        if (Number.isFinite(telemetry?.speedX) && telemetry.speedX > 0) {
+          runInfo.speedX = Math.round(telemetry.speedX * 100) / 100;
+        }
+        if (Number.isFinite(telemetry?.fps) && telemetry.fps > 0) {
+          runInfo.fps = Math.round(telemetry.fps * 10) / 10;
+        }
+      },
       onProgress: progress => {
         lastPct = progress.pct;
         if (Number.isFinite(progress?.pct)) runInfo.pct = progress.pct;
@@ -749,6 +817,7 @@ function createFFmpegExecution(options = {}) {
     executionKind,
     onStderr,
     onProgress,
+    onTelemetry,
     duration,
     sender,
     jobId,
@@ -898,7 +967,11 @@ function createFFmpegExecution(options = {}) {
         if (typeof onStderr === 'function') observe(() => onStderr(text));
         tail += text;
         if (tail.length > 8000) tail = tail.slice(-8000);
-        reportParsedProgress(parser.parseChunk(text));
+        const parsed = parser.parseChunk(text);
+        if (onTelemetry && (parser.lastSpeedX !== null || parser.lastFps !== null)) {
+          observe(() => onTelemetry({ speedX: parser.lastSpeedX, fps: parser.lastFps }));
+        }
+        reportParsedProgress(parsed);
       };
       const consumeStderr = data => {
         if (settled) return;
@@ -1084,5 +1157,6 @@ module.exports = {
   previewVideoEncoderArgs,
   previewPipelineCandidates,
   previewFallbackAllowed,
+  summarizeFFmpegHardware,
   videoEncoderCandidates,
 };

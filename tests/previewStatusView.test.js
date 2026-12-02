@@ -177,3 +177,15 @@ it('切換等待期間卸除view，晚到失敗不改已離開的UI',async()=>{
   done.reject(new Error('late'));await flush();
   expect(root.innerHTML).toBe(before);
 });
+
+it('預覽狀態列右側承載唯一選取狀態 #stSel，來源更新不覆寫選取內容且底部狀態列無重複節點',()=>{
+  const sel=root.querySelector('#stSel');
+  expect(sel).not.toBeNull();
+  expect(document.querySelectorAll('#stSel')).toHaveLength(1);
+  expect(document.getElementById('tlSel')).toBeNull();
+  expect(document.querySelector('.statusbar #stSel')).toBeNull();
+  sel.innerHTML='已選取 1 句 · <span class="sel-track-name">[CH]</span> - <span class="sel-cue-idx">#475</span>';
+  state={...state,mode:'original',sourceKind:'original',phase:'playing'};
+  view.update();
+  expect(sel.textContent).toBe('已選取 1 句 · [CH] - #475');
+});
