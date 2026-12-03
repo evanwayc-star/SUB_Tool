@@ -5,6 +5,8 @@ const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
 const { validateScreenTextOptions } = require('./screen-text-settings');
 const { SCREEN_TEXT_DEFAULTS } = require('../shared/screen-text-options.cjs');
+const { runLocalScreenTextJob } = require('./local-screen-text-engine');
+const { createLocalVisionGpuEngine } = require('./local-vision-gpu');
 
 const MAX_LINE_LENGTH = 32 * 1024 * 1024;
 
@@ -116,22 +118,124 @@ function recognitionError(message) {
 }
 
 function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, ffprobePath,
-  onProgress, spawnChild = spawn, terminateChild = terminateWorker,
+  visionGpu, onProgress, spawnChild = spawn, terminateChild = terminateWorker,
   readSourceEvidence = source => fs.stat(source, { bigint: true }) }) {
   const jobs = new Map();
   const abort = () => new Error('已取消畫面文字辨識');
   const resolve = value => typeof value === 'function' ? value() : value;
+  let fallbackVisionGpu = null;
+  const getVisionGpu = () => visionGpu || (fallbackVisionGpu ||= createLocalVisionGpuEngine());
 
   async function recognize(sender, input, planOnly = false) {
     const request = validateScreenTextRequest(input);
     if (sender.isDestroyed()) throw abort();
     if (jobs.has(sender)) throw new Error('畫面文字辨識進行中');
-    const needsCredential = !planOnly && request.maxNewRequests !== 0;
+    const isLocal = request.provider === 'local';
+    const needsCredential = !isLocal && !planOnly && request.maxNewRequests !== 0;
     const apiKey = needsCredential ? settings.apiKey(request.provider) : '';
     if (needsCredential && !apiKey) throw new Error('請先在畫面文字辨識設定中儲存 API 金鑰');
     const redact = value => (apiKey ? String(value).split(apiKey).join('[已隱藏金鑰]') : String(value)).slice(-8192);
-    const worker = resolve(executable), ffmpeg = resolve(ffmpegPath), ffprobe = resolve(ffprobePath);
+    const worker = isLocal ? null : resolve(executable);
+    const ffmpeg = resolve(ffmpegPath), ffprobe = resolve(ffprobePath);
     if (!ffmpeg || !ffprobe) throw new Error('找不到 FFmpeg／FFprobe，無法辨識畫面文字');
+
+    if (isLocal) {
+      const localChildren = new Set();
+      let failure = null, saving = false, checkpoint = { cues: [], processedEnd: request.start }, metrics;
+      const killAllLocal = () => {
+        const pendingKills = [];
+        for (const c of [...localChildren]) {
+          localChildren.delete(c);
+          pendingKills.push(Promise.resolve(terminateChild(c)).catch(() => null));
+        }
+        return Promise.all(pendingKills);
+      };
+      const stop = (error = abort()) => {
+        if (failure) return false;
+        failure = error;
+        void killAllLocal();
+        return true;
+      };
+      const cancel = keepPartial => {
+        if (keepPartial !== true) return stop();
+        if (saving || failure) return false;
+        saving = true;
+        void killAllLocal();
+        return true;
+      };
+      const cancelled = () => stop();
+      const navigation = (event, _url, inPlace, mainFrame) => {
+        if ((event.isMainFrame ?? mainFrame) && !(event.isSameDocument ?? inPlace)) stop();
+      };
+      let finishJob;
+      const closed = new Promise(done => { finishJob = done; });
+      jobs.set(sender, { requestId: request.requestId, stop, cancel, closed });
+      sender.once('destroyed', cancelled);
+      sender.once('render-process-gone', cancelled);
+      sender.on('did-start-navigation', navigation);
+      try {
+        const sourceEvidence = await readSourceEvidence(request.path);
+        if (failure) throw failure;
+        if (saving) return { ...checkpoint, cancelled: true };
+
+        const localOut = await runLocalScreenTextJob({
+          request,
+          planOnly,
+          cacheDir: resolve(cacheDir),
+          ffmpegPath: ffmpeg,
+          ffprobePath: ffprobe,
+          sourceEvidence,
+          visionGpu: getVisionGpu(),
+          registerChild: c => {
+            localChildren.add(c);
+            c.once?.('close', () => localChildren.delete(c));
+          },
+          isCancelled: () => Boolean(failure),
+          isSavingPartial: () => saving,
+          onCheckpoint: snap => {
+            metrics = snap.metrics || metrics;
+            const through = normalizeTimeBoundary(normalizeTimeBoundary(snap.processedEnd, checkpoint.processedEnd), request.end);
+            checkpoint = { cues: readCues(snap, request.start, through), processedEnd: through };
+          },
+          onProgress: prog => {
+            if (failure || saving) return;
+            if (prog.metrics) metrics = prog.metrics;
+            onProgress(sender, {
+              requestId: request.requestId,
+              ...(metrics && { metrics }),
+              progress: Math.min(1, Math.max(0, prog.progress)),
+              message: prog.message || '正在於本機辨識畫面文字',
+            });
+          },
+        });
+
+        await killAllLocal();
+        if (failure) throw failure;
+
+        const currentEvidence = await readSourceEvidence(request.path);
+        if (!['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => sourceEvidence[key] === currentEvidence[key])) {
+          throw new Error('辨識期間來源影片已變更，未加入字幕，請重新辨識');
+        }
+        if (planOnly) return localOut;
+        if (saving) {
+          return { ...checkpoint, cancelled: true, ...(metrics && { metrics }) };
+        }
+        const through = normalizeTimeBoundary(localOut.processedEnd, request.end);
+        const validatedCues = readCues(localOut, request.start, through);
+        return {
+          cues: validatedCues,
+          processedEnd: through,
+          ...(localOut.metrics && { metrics: localOut.metrics }),
+        };
+      } finally {
+        await killAllLocal();
+        jobs.delete(sender);
+        sender.removeListener('destroyed', cancelled);
+        sender.removeListener('render-process-gone', cancelled);
+        sender.removeListener('did-start-navigation', navigation);
+        finishJob(null);
+      }
+    }
     let child, failure, saving = false, result, termination = null, terminationFailure = null, errorCloseTimer;
     let checkpoint = { cues: [], processedEnd: request.start }, metrics, providerFailure = false, checkpointTimer;
     const kill = () => {
@@ -275,15 +379,17 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
   }
   async function cancelAllAndWait() {
     const pending = [...jobs.values()];
-    if (!pending.length) return;
-    for (const job of pending) job.stop();
-    let timer;
-    try {
-      await Promise.race([
-        Promise.all(pending.map(job => job.closed.then(error => { if (error) throw error; }))),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('畫面文字辨識程序尚未關閉')), 10000); }),
-      ]);
-    } finally { clearTimeout(timer); }
+    if (pending.length) {
+      for (const job of pending) job.stop();
+      let timer;
+      try {
+        await Promise.race([
+          Promise.all(pending.map(job => job.closed.then(error => { if (error) throw error; }))),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('畫面文字辨識程序尚未關閉')), 10000); }),
+        ]);
+      } finally { clearTimeout(timer); }
+    }
+    await (visionGpu || fallbackVisionGpu)?.stop?.();
   }
   return { recognize, cancel, cancelAllAndWait };
 }

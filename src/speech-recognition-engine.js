@@ -431,6 +431,7 @@ export async function transcribeWithBuiltinModel({
   audioFloat32,
   taskMode,
   modelId = 'onnx-community/whisper-base',
+  preferredBuiltinModel = '',
   language = taskMode === 'transcribe' || taskMode === 'align' ? 'auto' : 'zh',
   prompt = '',
   temperature = 0,
@@ -442,7 +443,11 @@ export async function transcribeWithBuiltinModel({
   }
   throwIfRecognitionAborted(signal);
   const automatic = isEditorSpeechTask(taskMode);
-  if (taskMode === 'transcribe') modelId = 'onnx-community/whisper-large-v3';
+  if (taskMode === 'transcribe') {
+    modelId = (preferredBuiltinModel && BUILTIN_MODELS[preferredBuiltinModel])
+      ? preferredBuiltinModel
+      : 'onnx-community/whisper-large-v3';
+  }
   if (taskMode === 'align') modelId = 'onnx-community/whisper-large-v3-turbo';
   const modelMeta = BUILTIN_MODELS[modelId] || BUILTIN_MODELS['onnx-community/whisper-base'];
   return transcribeBuiltinAudioInWorker({
@@ -1953,6 +1958,7 @@ async function transcribeAudioSegments({
   provider = 'google',
   taskMode,
   builtinModel = 'onnx-community/whisper-large-v3-turbo',
+  preferredBuiltinModel = '',
   apiKey = '',
   azureRegion = DEFAULT_AZURE_SPEECH_REGION,
   azurePhrases = [],
@@ -1994,7 +2000,7 @@ async function transcribeAudioSegments({
         return monoPcmBuffer(pcm);
       }
     };
-    return transcribeRecognitionReader(source, { inT, outT: endT, provider, taskMode, builtinModel,
+    return transcribeRecognitionReader(source, { inT, outT: endT, provider, taskMode, builtinModel, preferredBuiltinModel,
       apiKey, azureRegion, azurePhrases, azureProfanity, keyterms, projectTerms, openaiTiming, elevenlabsNumSpeakers,
       elevenlabsTagAudioEvents, language, prompt, temperature, vocalFilter, onProgress, signal, checkpoints, channelSelection });
   }
@@ -2008,6 +2014,7 @@ async function transcribeAudioSegments({
       audioFloat32,
       taskMode,
       modelId: builtinModel,
+      preferredBuiltinModel,
       language,
       prompt: prompt || '',
       temperature,

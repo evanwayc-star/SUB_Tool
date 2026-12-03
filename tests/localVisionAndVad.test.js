@@ -1,0 +1,198 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { afterEach, describe, expect, it } from 'vitest';
+import { detectActiveSpeechIslands, remapAndFilterIslandSegments } from '../src/speech-vad.js';
+import { resolveBuiltinExecutionPlan } from '../src/speech-recognition-worker-runtime.js';
+
+const require = createRequire(import.meta.url);
+const {
+  computeSubtitleFrameSignature,
+  isSubtitleSignatureUnchanged,
+  temporalMedianRgb24,
+  enhanceSubtitleRgbaRect,
+  classifyBoxSlotAndKind,
+  stitchLocalCaptionTimeline,
+} = require('../electron/vision-opencv-ops.js');
+const { createScreenTextSettings, validateScreenTextOptions } = require('../electron/screen-text-settings.js');
+
+const tempDirs = [];
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+describe('OpenCV 字幕視覺算子與時序縫合引擎', () => {
+  it('能區分純背景畫格、靜態重複字幕格與新字幕切換格', () => {
+    const w = 320, h = 180;
+    const blank = new Uint8Array(w * h * 3).fill(24);
+    const sigBlank = computeSubtitleFrameSignature(blank, w, h);
+    expect(sigBlank.hasTextCandidate).toBe(false);
+
+    // 在底部繪製高對比黑白交替字幕筆畫條紋
+    const frameA = Uint8Array.from(blank);
+    for (let y = 140; y < 162; y++) {
+      for (let x = 70; x < 250; x++) {
+        const white = (x % 6) < 3;
+        const p = (y * w + x) * 3;
+        frameA[p] = frameA[p + 1] = frameA[p + 2] = white ? 245 : 10;
+      }
+    }
+    const sigA1 = computeSubtitleFrameSignature(frameA, w, h);
+    const sigA2 = computeSubtitleFrameSignature(Uint8Array.from(frameA), w, h);
+    expect(sigA1.hasTextCandidate).toBe(true);
+    expect(isSubtitleSignatureUnchanged(sigA1, sigA2)).toBe(true);
+    expect(isSubtitleSignatureUnchanged(sigBlank, sigA1)).toBe(false);
+
+    // 改變字幕長度與位置（切換下一句台詞）應立即觸發重新辨識
+    const frameB = Uint8Array.from(blank);
+    for (let y = 140; y < 162; y++) {
+      for (let x = 130; x < 190; x++) {
+        const white = (x % 4) < 2;
+        const p = (y * w + x) * 3;
+        frameB[p] = frameB[p + 1] = frameB[p + 2] = white ? 250 : 5;
+      }
+    }
+    const sigB = computeSubtitleFrameSignature(frameB, w, h);
+    expect(isSubtitleSignatureUnchanged(sigA1, sigB)).toBe(false);
+  });
+
+  it('多格時序中位數可消除單格背景閃爍雜訊並完整保留靜態白字', () => {
+    const a = new Uint8Array([250, 250, 250, 200, 10, 10]); // 第2像素受閃光干擾
+    const b = new Uint8Array([250, 250, 250, 20, 10, 10]);
+    const c = new Uint8Array([248, 250, 250, 22, 12, 10]);
+    const clean = temporalMedianRgb24(a, b, c);
+    expect([...clean]).toEqual([250, 250, 250, 22, 10, 10]);
+  });
+
+  it('CLAHE 與描邊筆畫分離算子可輸出有效 RGBA 增強區塊', () => {
+    const w = 64, h = 24;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = (y * w + x) * 4;
+        const isCore = x >= 20 && x <= 44 && y >= 8 && y <= 15;
+        const isOutline = !isCore && x >= 18 && x <= 46 && y >= 6 && y <= 17;
+        const v = isCore ? 245 : isOutline ? 15 : 130;
+        rgba[p] = rgba[p + 1] = rgba[p + 2] = v;
+        rgba[p + 3] = 255;
+      }
+    }
+    const clahe = enhanceSubtitleRgbaRect({ data: rgba, width: w, height: h }, { x: 0, y: 0, w, h }, 'clahe');
+    const stroke = enhanceSubtitleRgbaRect({ data: rgba, width: w, height: h }, { x: 0, y: 0, w, h }, 'stroke');
+    expect(clahe.width).toBe(w);
+    expect(stroke.data.length).toBe(w * h * 4);
+    // 亮芯區在 stroke 模式下應轉為深色墨跡 (< 95)，而中灰背景轉為白底 (250)
+    const coreInk = stroke.data[(12 * w + 32) * 4];
+    const bgInk = stroke.data[(2 * w + 2) * 4];
+    expect(coreInk).toBeLessThan(95);
+    expect(bgInk).toBe(250);
+  });
+
+  it('正確分類 5 槽位與對白／字卡，並支援打字機合併與長時間台標過濾', () => {
+    expect(classifyBoxSlotAndKind({ x: 400, y: 920, w: 1120, h: 64 }, 1920, 1080, 'faithful'))
+      .toEqual({ slot: 'bottom', kind: 'dialogue' });
+    expect(classifyBoxSlotAndKind({ x: 80, y: 60, w: 320, h: 70 }, 1920, 1080, 'variety'))
+      .toEqual({ slot: 'top_left', kind: 'card' });
+    expect(classifyBoxSlotAndKind({ x: 520, y: 460, w: 880, h: 120 }, 1920, 1080, 'variety'))
+      .toEqual({ slot: 'center', kind: 'card' });
+
+    const frames = [];
+    for (let i = 0; i < 12; i++) {
+      const events = [{ slot: 'top_right', kind: 'card', text: 'TVBS', confidence: 0.96 }];
+      if (i >= 2 && i <= 5) {
+        events.push({ slot: 'bottom', kind: 'dialogue', text: '今天天氣真好', confidence: 0.94 });
+      }
+      if (i === 4) {
+        events.push({ slot: 'center', kind: 'card', text: '任務開始', confidence: 0.91 });
+      }
+      if (i === 5) {
+        events.push({ slot: 'center', kind: 'card', text: '任務開始！出發', confidence: 0.95 });
+      }
+      frames.push({ time: i, step: 1, events });
+    }
+
+    const cues = stitchLocalCaptionTimeline(frames, { start: 0, end: 12, contentMode: 'variety' });
+    // 長達 12 秒固定的右上角短台標 TVBS 應自動被過濾，保留底部對白與中央漸進合併字卡
+    expect(cues).toEqual([
+      { start: 2, end: 6, text: '今天天氣真好', kind: 'dialogue', slot: 'bottom' },
+      { start: 4, end: 6, text: '任務開始！出發', kind: 'card', slot: 'center' },
+    ]);
+  });
+});
+
+describe('本機離線設定、金鑰記憶與語音 WebGPU fp16 + VAD', () => {
+  it('支援儲存與切換 provider=local 免金鑰模式，且雲端金鑰一次加密儲存後可跨重開沿用', () => {
+    const configDir = mkdtempSync(path.join(tmpdir(), 'subtool-local-ocr-cfg-'));
+    tempDirs.push(configDir);
+    const safeStorage = {
+      isEncryptionAvailable: () => true,
+      encryptString: s => Buffer.from(s, 'utf8'),
+      decryptString: b => b.toString('utf8'),
+    };
+    const store1 = createScreenTextSettings({ configDir, safeStorage, env: {} });
+    // 首次開啟：雲端金鑰預設均為 false（需使用者自行輸入）
+    expect(store1.get().hasApiKey).toEqual({ openai: false, gemini: false });
+
+    // 切換並儲存純本機模式（無須 API 金鑰）
+    const localSaved = store1.save({ provider: 'local', model: 'ppocr-v5-gpu', sourceLang: 'zh' });
+    expect(localSaved.provider).toBe('local');
+    expect(localSaved.model).toBe('ppocr-v5-gpu');
+    expect(store1.apiKey('local')).toBe('');
+    expect(validateScreenTextOptions({ provider: 'local' }).model).toBe('ppocr-v5-gpu');
+
+    // 輸入一次 OpenAI 金鑰儲存後，模擬關閉軟體重新啟動，金鑰自動就緒不必重輸
+    store1.save({ provider: 'openai', model: 'gpt-5.4', apiKey: 'sk-user-entered-once' });
+    const storeAfterRestart = createScreenTextSettings({ configDir, safeStorage, env: {} });
+    expect(storeAfterRestart.get().hasApiKey).toEqual({ openai: true, gemini: false });
+    expect(storeAfterRestart.apiKey('openai')).toBe('sk-user-entered-once');
+  });
+
+  it('WebGPU 支援 shader-f16 時自動啟用 fp16 Tensor 加速，不支援時維持相容精度', () => {
+    expect(resolveBuiltinExecutionPlan({
+      hasWebGpu: true,
+      hasShaderF16: true,
+      webgpuDtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' },
+      wasmDtype: 'q8',
+    })).toEqual({
+      device: 'webgpu',
+      dtype: { encoder_model: 'fp16', decoder_model_merged: 'q4' },
+    });
+    expect(resolveBuiltinExecutionPlan({
+      hasWebGpu: true,
+      hasShaderF16: true,
+      webgpuDtype: 'fp32',
+      wasmDtype: 'q8',
+    })).toEqual({ device: 'webgpu', dtype: 'fp16' });
+  });
+
+  it('VAD 能切出長音訊中的活躍語音島、跳過長段靜音並過濾靜音水印幻覺', () => {
+    const sr = 16000;
+    // 20 秒音訊：2~5 秒與 13~16 秒有人聲（800Hz 語音頻帶正弦波），中間 8 秒純靜音
+    const pcm = new Float32Array(20 * sr);
+    for (const [s, e] of [[2, 5], [13, 16]]) {
+      for (let i = s * sr; i < e * sr; i++) {
+        pcm[i] = 0.25 * Math.sin((2 * Math.PI * 800 * i) / sr);
+      }
+    }
+    const islands = detectActiveSpeechIslands(pcm, sr);
+    expect(islands.length).toBe(2);
+    expect(islands[0].startSample / sr).toBeLessThanOrEqual(2.05);
+    expect(islands[0].endSample / sr).toBeGreaterThanOrEqual(4.95);
+    expect(islands[1].startSample / sr).toBeLessThanOrEqual(13.05);
+    expect(islands[1].endSample / sr).toBeGreaterThanOrEqual(15.95);
+
+    // 低能量靜音幻覺應被攔截，真實有聲台詞與逐詞時間則精準加上島偏移
+    const silentSlice = new Float32Array(2 * sr);
+    expect(remapAndFilterIslandSegments([
+      { start: 0.2, end: 1.5, text: '字幕由 Amara.org 社群提供' },
+    ], 10, silentSlice, sr)).toEqual([]);
+
+    const loudSlice = pcm.subarray(13 * sr, 16 * sr);
+    expect(remapAndFilterIslandSegments([
+      { start: 0.5, end: 1.5, text: '謝謝大家收看', words: [{ start: 0.5, end: 1.5, text: '謝謝大家收看' }] },
+    ], 13, loudSlice, sr)).toEqual([
+      { start: 13.5, end: 14.5, text: '謝謝大家收看', words: [{ start: 13.5, end: 14.5, text: '謝謝大家收看' }] },
+    ]);
+  });
+});

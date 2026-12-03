@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createSettingsFile } = require('./settings-file');
-const { SCREEN_TEXT_MODELS, SCREEN_TEXT_DEFAULT_MODELS: DEFAULT_MODELS,
+const { SCREEN_TEXT_MODELS, SCREEN_TEXT_CLOUD_PROVIDERS = ['openai', 'gemini'],
+  SCREEN_TEXT_DEFAULT_MODELS: DEFAULT_MODELS,
   SCREEN_TEXT_DEFAULTS: DEFAULTS } = require('../shared/screen-text-options.cjs');
 
 const QUALITY_DEFAULTS_VERSION = 2;
@@ -12,7 +13,7 @@ const retiredGemini = new Map([['gemini-2.5-flash', 'gemini-3.5-flash-lite'], ['
 function validateScreenTextOptions(input = {}) {
   const { provider = DEFAULTS.provider, sourceLang = DEFAULTS.sourceLang, sampleFps = DEFAULTS.sampleFps,
     frameWidth = DEFAULTS.frameWidth, smartAccuracy = DEFAULTS.smartAccuracy } = input;
-  if (!Object.hasOwn(DEFAULT_MODELS, provider)) throw new Error('請選擇 OpenAI 或 Google Gemini');
+  if (!Object.hasOwn(DEFAULT_MODELS, provider)) throw new Error('請選擇本機離線、OpenAI 或 Google Gemini');
   const model = input.model ?? DEFAULT_MODELS[provider];
   if (typeof model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) throw new Error('請輸入有效的視覺模型名稱');
   if (!['auto', 'ko', 'ja', 'zh', 'en'].includes(sourceLang)) throw new Error('請選擇有效的來源語言');
@@ -41,7 +42,8 @@ function createScreenTextSettings({ configDir, safeStorage, env = process.env })
     && safeStorage.getSelectedStorageBackend?.() !== 'basic_text';
 
   function apiKey(provider, data = file.read()) {
-    if (!Object.hasOwn(DEFAULT_MODELS, provider)) throw new Error('辨識供應商無效');
+    if (provider === 'local') return '';
+    if (!SCREEN_TEXT_CLOUD_PROVIDERS.includes(provider)) throw new Error('辨識供應商無效');
     const encrypted = data.encryptedKeys?.[provider];
     if (encrypted) {
       if (!encryptionAvailable()) throw new Error('系統金鑰保護尚未就緒，無法讀取畫面辨識金鑰');
@@ -71,7 +73,7 @@ function createScreenTextSettings({ configDir, safeStorage, env = process.env })
 
   function publicSettings(data = readSettings()) {
     const hasApiKey = {};
-    for (const provider of Object.keys(DEFAULT_MODELS)) {
+    for (const provider of SCREEN_TEXT_CLOUD_PROVIDERS) {
       try { hasApiKey[provider] = !!apiKey(provider, data); }
       catch { hasApiKey[provider] = false; }
     }
@@ -80,15 +82,16 @@ function createScreenTextSettings({ configDir, safeStorage, env = process.env })
 
   function save(input) {
     const options = validateScreenTextOptions(input);
+    const keyProvider = SCREEN_TEXT_CLOUD_PROVIDERS.includes(input?.keyProvider) ? input.keyProvider : options.provider;
     let encrypted;
-    if (input.apiKey !== undefined && input.apiKey !== '') {
+    if (input.apiKey !== undefined && input.apiKey !== '' && SCREEN_TEXT_CLOUD_PROVIDERS.includes(keyProvider)) {
       if (typeof input.apiKey !== 'string' || !/^[!-~]{1,4096}$/.test(input.apiKey.trim())) throw new Error('API 金鑰格式無效');
       if (!encryptionAvailable()) throw new Error('系統金鑰保護尚未就緒，無法安全儲存 API 金鑰');
       encrypted = safeStorage.encryptString(input.apiKey.trim()).toString('base64');
     }
     fs.mkdirSync(directory(), { recursive: true });
     const saved = file.update(current => ({ ...options, qualityDefaultsVersion: QUALITY_DEFAULTS_VERSION, encryptedKeys: {
-      ...current.encryptedKeys, ...(encrypted ? { [options.provider]: encrypted } : {}),
+      ...current.encryptedKeys, ...(encrypted ? { [keyProvider]: encrypted } : {}),
     } }));
     return publicSettings(saved);
   }

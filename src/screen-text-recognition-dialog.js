@@ -13,6 +13,10 @@ import {
 import { SCREEN_TEXT_MODELS as modelOptions, SCREEN_TEXT_DEFAULT_MODELS as defaultModels,
   SCREEN_TEXT_DEFAULTS } from '../shared/screen-text-options.cjs';
 const languageNames = { auto:'自動判斷', zh:'中文', en:'英文', ja:'日文', ko:'韓文' };
+const localModelLabels = {
+  'ppocr-v5-gpu': 'PP-OCRv5 + OpenCV 視覺增強（預設・GPU 加速）',
+  'ppocr-v5-fast': 'PP-OCRv5 極速單通（GPU 加速）',
+};
 const customModelOption = '__custom__';
 const defaults = { ...SCREEN_TEXT_DEFAULTS, scope:'clip' };
 
@@ -82,8 +86,12 @@ function openSettings(source, settings, failure = '') {
         <select id="ocrSourceLang">${Object.entries(languageNames).map(([code, name]) => `<option value="${code}">${name}</option>`).join('')}</select>
       </div>
       <div class="asr-field ocr-setting-half">
-        <label for="ocrProvider">雲端供應商</label>
-        <select id="ocrProvider"><option value="openai">OpenAI</option><option value="gemini">Google Gemini</option></select>
+        <label for="ocrProvider">辨識引擎</label>
+        <select id="ocrProvider">
+          <option value="local">本機離線 OCR（GPU + OpenCV・免金鑰）</option>
+          <option value="openai">OpenAI（雲端 API）</option>
+          <option value="gemini">Google Gemini（雲端 API）</option>
+        </select>
       </div>
       <div class="asr-field">
         <label for="ocrModel">視覺模型（初掃）</label>
@@ -93,9 +101,12 @@ function openSettings(source, settings, failure = '') {
         <label for="ocrCustomModel">自訂模型名稱</label>
         <input id="ocrCustomModel" type="text" maxlength="128" autocomplete="off" spellcheck="false" placeholder="輸入供應商提供的模型 ID">
       </div>
-      <div class="asr-field">
-        <label for="ocrApiKey">API 金鑰</label>
-        <input id="ocrApiKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="ocrKeyStatus">
+      <div id="ocrApiKeyField" class="asr-field">
+        <div class="asr-field-heading">
+          <label for="ocrApiKey">API 金鑰</label>
+          <button type="button" id="ocrSaveKeyBtn" class="asr-compact-button">儲存金鑰</button>
+        </div>
+        <input id="ocrApiKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="ocrKeyStatus" placeholder="首次使用請輸入 API 金鑰…">
         <p id="ocrKeyStatus" class="asr-helper" role="status">正在讀取設定…</p>
       </div>
       <div class="asr-field ocr-setting-half">
@@ -112,14 +123,14 @@ function openSettings(source, settings, failure = '') {
       <details class="asr-inline-details"><summary>畫面範圍、預覽與用量</summary>
         <label><input type="checkbox" id="ocrUseRegion">只辨識指定區域</label>
         <div id="ocrRegionFields" class="ocr-region-fields" hidden>${['左','上','寬','高'].map((name,i)=>`<label>${name} %<input type="number" id="ocrRegion${i}" min="0" max="100" step="0.1" value="${i>1?100:0}"></label>`).join('')}</div>
-        <label for="ocrBudget">本次最多新增的雲端請求</label><input id="ocrBudget" type="number" min="0" step="1" placeholder="不限制；輸入 0 只用快取">
+        <div id="ocrBudgetWrap"><label for="ocrBudget">本次最多新增的雲端請求</label><input id="ocrBudget" type="number" min="0" step="1" placeholder="不限制；輸入 0 只用快取"></div>
         <button type="button" id="ocrPlan" class="asr-compact-button">本機預覽與取樣估計</button>
         <button type="button" id="ocrCropFrame" class="asr-compact-button">在原畫面框選</button>
         <p id="ocrPlanInfo" class="asr-helper" role="status"></p><div class="ocr-region-frame" id="ocrPreviewFrame" hidden>
         <img id="ocrPreviewImage" draggable="false" alt="來源實際取樣畫格"><div id="ocrRegionRect" hidden></div></div>
       </details>
       <p id="ocrAccuracyHelp" class="asr-helper"></p>
-      <p class="asr-helper">取樣畫面會傳送至選定的雲端供應商，API 按量計費。金鑰以系統加密儲存在本機。</p>
+      <p id="ocrPrivacyHelp" class="asr-helper">取樣畫面會傳送至選定的雲端供應商，API 按量計費。金鑰以系統加密儲存在本機。</p>
       <p class="asr-helper">字卡與畫面中的對白字幕分別加入「畫面字卡」及「畫面對白」軌，可再匯出 SRT。</p>
       <p id="ocrError" class="asr-field-error" role="alert"${failure ? '' : ' hidden'}>${escapeHTML(failure)}</p>
     </div>`, [
@@ -191,7 +202,9 @@ function openSettings(source, settings, failure = '') {
       drawOnImage=drawRegion;
       $('ocrPreviewFrame').hidden=!previewImage;
       if(previewImage)$('ocrPreviewImage').src='data:image/jpeg;base64,'+previewImage;
-      info.textContent=(drawRegion?'在畫面上拖曳，或輸入左、上、寬、高百分比。':screenTextPlanLabel(totals)+'。尚未送雲端，實際費用依供應商計費。')
+      info.textContent=(drawRegion
+        ? '在畫面上拖曳，或輸入左、上、寬、高百分比。'
+        : screenTextPlanLabel(totals) + (provider.value === 'local' ? '。全程本機離線運算，免雲端費用。' : '。尚未送雲端，實際費用依供應商計費。'))
         +(Number.isFinite(previewTime)?' 來源 '+previewTime.toFixed(2)+' 秒':'');
       updateRegion();draw();
     }catch(e){if(planning===work&&session.isCurrent())info.textContent=e.message;}
@@ -212,25 +225,37 @@ function openSettings(source, settings, failure = '') {
   let activeProvider;
   function clearKey() { apiKey.value = ''; }
   function updateCustomModel() {
-    const custom = model.value === customModelOption;
+    const isLocal = provider.value === 'local';
+    const custom = !isLocal && model.value === customModelOption;
     customModelField.hidden = !custom;
     customModel.required = custom;
     customModel.disabled = loading || starting || !custom;
     customModel.setCustomValidity('');
   }
   function renderModels(draft) {
-    model.innerHTML = modelOptions[provider.value].map(name =>
-      `<option value="${name}">${name}${name === defaultModels[provider.value] ? '（預設）' : ''}</option>`).join('')
-      + `<option value="${customModelOption}">自訂模型…</option>`;
-    model.value = draft?.model ?? defaultModels[provider.value];
-    customModel.value = draft?.custom ?? '';
+    const isLocal = provider.value === 'local';
+    const presets = modelOptions[provider.value] || modelOptions.openai;
+    model.innerHTML = presets.map(name => {
+      const label = isLocal
+        ? (localModelLabels[name] || name)
+        : `${name}${name === defaultModels[provider.value] ? '（預設）' : ''}`;
+      return `<option value="${name}">${label}</option>`;
+    }).join('') + (isLocal ? '' : `<option value="${customModelOption}">自訂模型…</option>`);
+    const fallback = defaultModels[provider.value];
+    const requested = draft?.model ?? fallback;
+    model.value = (isLocal && !presets.includes(requested)) ? fallback : requested;
+    customModel.value = isLocal ? '' : (draft?.custom ?? '');
     updateCustomModel();
   }
   function applySettings(value) {
-    provider.value = value.provider;
-    activeProvider = value.provider;
-    const preset = modelOptions[value.provider].includes(value.model);
-    renderModels({ model:preset ? value.model : customModelOption, custom:preset ? '' : value.model });
+    provider.value = Object.hasOwn(defaultModels, value.provider) ? value.provider : defaults.provider;
+    activeProvider = provider.value;
+    const isLocal = provider.value === 'local';
+    const preset = (modelOptions[provider.value] || []).includes(value.model);
+    renderModels({
+      model: preset ? value.model : (isLocal ? defaultModels.local : customModelOption),
+      custom: preset || isLocal ? '' : value.model,
+    });
     language.value = value.sourceLang;
     rate.value = value.sampleFps;
     width.value = String(value.frameWidth);
@@ -247,12 +272,73 @@ function openSettings(source, settings, failure = '') {
   }
   scope.addEventListener('change', updateScope);
   function updateKeyStatus() {
-    $('ocrKeyStatus').textContent = hasApiKey[provider.value]
-      ? '此供應商的金鑰已就緒。留空沿用，輸入新金鑰即可更新。'
-      : '尚未儲存此供應商的金鑰，開始前請填入。';
+    const isLocal = provider.value === 'local';
+    const keyField = $('ocrApiKeyField');
+    const budgetWrap = $('ocrBudgetWrap');
+    const privacyHelp = $('ocrPrivacyHelp');
+    const saveKeyBtn = $('ocrSaveKeyBtn');
+    if (keyField) keyField.hidden = isLocal;
+    if (budgetWrap) budgetWrap.hidden = isLocal;
+    if (saveKeyBtn) saveKeyBtn.disabled = loading || starting || isLocal;
+    if (isLocal) {
+      apiKey.placeholder = '';
+      $('ocrKeyStatus').textContent = '純本機離線辨識，無須輸入 API 金鑰。';
+      $('ocrAccuracyHelp').textContent = '智慧精準辨識會啟用 OpenCV 局部對比銳化（CLAHE）、描邊筆畫分離救援與多格時序去噪，全程由本機 GPU／CPU 離線運算。';
+      if (privacyHelp) privacyHelp.textContent = '畫面全程留在本機，由 FFmpeg 硬體解碼、OpenCV 視覺增強與 WebGPU PP-OCRv5 離線處理，零雲端費用。';
+      return;
+    }
+    const ready = !!hasApiKey[provider.value];
+    apiKey.placeholder = ready
+      ? '已安全儲存，留空即可沿用（輸入新金鑰可更新）'
+      : '首次使用請輸入 API 金鑰…';
+    $('ocrKeyStatus').textContent = ready
+      ? '此供應商的金鑰已就緒（重開軟體免再輸入）。留空即可沿用，輸入新金鑰可覆蓋更新。'
+      : '尚未儲存此供應商的金鑰，首次使用請自行輸入；儲存後關閉重開免再輸入。';
     $('ocrAccuracyHelp').textContent = provider.value === 'openai'
       ? '智慧精準辨識會補抽短字卡，以 gpt-5.4 複檢疑難畫面並校對原文；複檢不降低所選解析度，增加 API 用量。'
       : `智慧精準辨識會補抽短字卡，以 ${defaultModels.gemini} 複檢疑難畫面並校對原文。複檢使用所選解析度，會增加 API 用量。`;
+    if (privacyHelp) privacyHelp.textContent = '取樣畫面會傳送至選定的雲端供應商，API 按量計費。金鑰以系統加密永久儲存在本機。';
+  }
+  const saveKeyBtn = $('ocrSaveKeyBtn');
+  if (saveKeyBtn) {
+    saveKeyBtn.onclick = async () => {
+      if (loading || starting || provider.value === 'local') return;
+      const rawKey = apiKey.value.trim();
+      if (!rawKey) {
+        error.textContent = '請先輸入要儲存的 API 金鑰。';
+        error.hidden = false;
+        apiKey.focus();
+        return;
+      }
+      error.hidden = true;
+      saveKeyBtn.disabled = true;
+      try {
+        const selectedModel = model.value === customModelOption
+          ? (customModel.value.trim() || defaultModels[provider.value])
+          : model.value;
+        const saved = await window.subtool.saveScreenTextSettings({
+          provider: provider.value,
+          model: selectedModel,
+          sourceLang: language.value,
+          sampleFps: Number.isFinite(rate.valueAsNumber) ? rate.valueAsNumber : defaults.sampleFps,
+          frameWidth: Number(width.value) || defaults.frameWidth,
+          smartAccuracy: smart.checked,
+          contentMode: $('ocrContentMode').value,
+          apiKey: rawKey,
+        });
+        if (!session.isCurrent()) return;
+        clearKey();
+        hasApiKey = saved.hasApiKey || hasApiKey;
+        updateKeyStatus();
+        showToast('已安全儲存 API 金鑰，關閉軟體重開後可直接沿用。');
+      } catch (err) {
+        if (!session.isCurrent()) return;
+        error.textContent = err?.message || '無法儲存 API 金鑰。';
+        error.hidden = false;
+      } finally {
+        if (session.isCurrent()) saveKeyBtn.disabled = loading || starting || provider.value === 'local';
+      }
+    };
   }
   provider.addEventListener('change', () => {
     modelDrafts[activeProvider] = { model:model.value, custom:customModel.value };
@@ -328,12 +414,13 @@ function openSettings(source, settings, failure = '') {
     if (needsMonitor(getScreenTextSession())) { openScreenTextMonitorDialog(); return; }
     const changed = sourceChanged(scope.value);
     if (changed) { session.close(); showToast(changed); return; }
-    const selectedModel = model.value === customModelOption ? customModel.value.trim() : model.value;
-    customModel.setCustomValidity(model.value === customModelOption
+    const isLocal = provider.value === 'local';
+    const selectedModel = !isLocal && model.value === customModelOption ? customModel.value.trim() : model.value;
+    customModel.setCustomValidity(!isLocal && model.value === customModelOption
       && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(selectedModel) ? '請輸入有效的視覺模型名稱。' : '');
     if (!rate.reportValidity() || !model.reportValidity() || !customModel.reportValidity()) return;
-    const budget=$('ocrBudget');if(!budget.reportValidity())return;
-    if (budget.valueAsNumber!==0 && !hasApiKey[provider.value] && !apiKey.value.trim()) {
+    const budget=$('ocrBudget');if(!isLocal && !budget.reportValidity())return;
+    if (!isLocal && budget.valueAsNumber!==0 && !hasApiKey[provider.value] && !apiKey.value.trim()) {
       error.textContent = '請填入此供應商的 API 金鑰。';
       error.hidden = false;
       apiKey.focus();
@@ -344,7 +431,7 @@ function openSettings(source, settings, failure = '') {
     try { options.region=getRegion(); } catch(e){error.hidden=false;error.textContent=e.message;return;}
     options.contentMode=$('ocrContentMode').value;
     options.resultMode=$('ocrResultMode').value;
-    if(budget.value!=='')options.maxNewRequests=budget.valueAsNumber;
+    if(!isLocal && budget.value!=='')options.maxNewRequests=budget.valueAsNumber;
     const previousPreview=cancelPlan();
     let job;
     starting = true;

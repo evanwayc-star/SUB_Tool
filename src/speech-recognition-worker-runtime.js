@@ -8,12 +8,26 @@ const WORD_GROUP_MAX_WORDS = 40;
 
 export function resolveBuiltinExecutionPlan({
   hasWebGpu,
+  hasShaderF16 = false,
   webgpuDtype = 'fp32',
   wasmDtype = 'q8'
 } = {}) {
-  return hasWebGpu
-    ? { device: 'webgpu', dtype: webgpuDtype }
-    : { device: 'wasm', dtype: wasmDtype };
+  if (!hasWebGpu) {
+    return { device: 'wasm', dtype: wasmDtype };
+  }
+  if (!hasShaderF16) {
+    return { device: 'webgpu', dtype: webgpuDtype };
+  }
+  if (webgpuDtype === 'fp32') {
+    return { device: 'webgpu', dtype: 'fp16' };
+  }
+  if (webgpuDtype && typeof webgpuDtype === 'object' && webgpuDtype.encoder_model === 'fp32') {
+    return {
+      device: 'webgpu',
+      dtype: { ...webgpuDtype, encoder_model: 'fp16' }
+    };
+  }
+  return { device: 'webgpu', dtype: webgpuDtype };
 }
 
 // Transformers.js 3.3.3 substitutes English when language is omitted. Follow

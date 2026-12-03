@@ -94,6 +94,7 @@ function freezeWorkSpec(initData = {}) {
     range: initData.range ? Object.freeze({ start:initData.range.start, end:initData.range.end }) : null,
     provider: initData.provider || 'builtin',
     builtinModel: initData.builtinModel || '',
+    preferredBuiltinModel: initData.preferredBuiltinModel || '',
     language: initData.language || 'auto',
     openaiTiming: initData.openaiTiming === 'local' ? 'local' : 'provider',
     projectTerms: Object.freeze([...(initData.projectTerms || [])]),

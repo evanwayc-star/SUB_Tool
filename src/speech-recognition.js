@@ -62,9 +62,9 @@ const ASR_CONFIG_KEY = 'subtool_asr_config';
 const providerTimingAvailable = () => Date.now() < Date.UTC(2027, 1, 26);
 const ASR_PROVIDER_UI_META = Object.freeze({
   builtin: {
-    badge: '本機離線',
-    speechHint: '使用 Whisper Large v3 在這台電腦上處理音訊；首次使用會下載模型。',
-    hint: '使用 Whisper Large v3 Turbo 在這台電腦上取得逐字時間。首次使用會下載模型。'
+    badge: '本機離線 GPU',
+    speechHint: '使用本機 Whisper 模型搭配 WebGPU 硬體加速與 VAD 智慧語音偵測，免 API 金鑰、零雲端費用；首次使用該模型會下載快取。',
+    hint: '使用 Whisper Large v3 Turbo（WebGPU 加速＋VAD）在本機取得逐字時間。首次使用會下載模型。'
   },
   groq: {
     badge: '高速雲端',
@@ -162,6 +162,7 @@ export function getAsrConfig() {
     taskMode,
     openaiTiming:saved.openaiTiming === 'local' || !providerTimingAvailable() ? 'local' : 'provider',
     provider: Object.hasOwn(ASR_PROVIDER_UI_META, saved.provider) ? saved.provider : 'google',
+    preferredBuiltinModel: typeof saved.preferredBuiltinModel === 'string' ? saved.preferredBuiltinModel : '',
     alignmentLanguage: asrLanguage(saved.alignmentLanguage ?? legacyAlignment),
     speechLanguage: asrLanguage(saved.speechLanguage ?? (taskMode === 'transcribe' ? legacyLanguage : 'auto')),
     ...Object.fromEntries(Object.values(CLOUD_PROVIDER_META).map(({keyField}) => [keyField, desktop ? '' : tabSpeechKeys[keyField] || ''])),
@@ -1156,8 +1157,17 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
   const keyReady = secureBridge && loadDesktopCredentials(secureBridge).then(status => {
     secureKeys = status;
     if (ownsDialog()) {
+      const p = document.getElementById('asrProvider')?.value;
       const field = document.getElementById('asrApiKey');
-      if (field) field.placeholder = secureKeys[document.getElementById('asrProvider')?.value] ? '已安全儲存，留空即可沿用' : '輸入 API Key…';
+      const keyStatusEl = document.getElementById('asrKeySavedStatus');
+      if (field) {
+        field.placeholder = secureKeys[p] ? '已安全儲存，留空即可沿用（輸入新金鑰可更新）' : '首次使用請輸入 API Key…';
+      }
+      if (keyStatusEl && CLOUD_PROVIDER_META[p]) {
+        keyStatusEl.textContent = secureKeys[p]
+          ? '此供應商的金鑰已加密儲存於本機（關閉軟體重開後免再輸入，留空即可沿用）。'
+          : '尚未儲存此供應商的金鑰，首次使用請自行輸入；儲存後重開免再重填。';
+      }
     }
   }).catch(error => { keyError = error.message; });
   const keyDrafts = new Map(Object.entries(CLOUD_PROVIDER_META).map(([provider, meta]) => [provider, conf[meta.keyField]]));
@@ -1309,7 +1319,6 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
             <div id="asrProviderHint" class="asr-helper">${escapeHTML(providerHintText(conf.provider, initialTaskMode))}</div>
           </div>
 
-
       <!-- 雲端 API Key -->
           <div id="asrKeyRow" class="asr-field" style="display:${cloudProvider ? 'flex' : 'none'};">
             <div class="asr-field-heading">
@@ -1317,9 +1326,11 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
               <button type="button" id="asrKeyHelp" class="asr-inline-link"></button>
             </div>
             <div class="asr-secret-input">
-              <input type="password" id="asrApiKey" placeholder="輸入 API Key…" value="${escapeHTML(selectedApiKey || '')}" autocomplete="off" aria-describedby="asrApiKeyError">
+              <input type="password" id="asrApiKey" placeholder="首次使用請輸入 API Key…" value="${escapeHTML(selectedApiKey || '')}" autocomplete="off" aria-describedby="asrApiKeyError asrKeySavedStatus">
               <button type="button" id="asrToggleApiKey" aria-pressed="false" aria-label="顯示 API Key">顯示</button>
+              <button type="button" id="asrSaveApiKey" class="asr-compact-button" style="display:${secureBridge ? '' : 'none'};">儲存</button>
             </div>
+            <div id="asrKeySavedStatus" class="asr-helper" role="status"></div>
             <div id="asrApiKeyError" class="asr-field-error" role="alert" hidden></div>
           </div>
 
@@ -1336,6 +1347,15 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
           </div>
 
         </section>
+      </div>
+      <div id="asrBuiltinModelRow" class="asr-field" style="display:${conf.provider === 'builtin' && initialTaskMode === 'transcribe' ? 'flex' : 'none'};">
+        <label for="asrBuiltinModel">本機 GPU 語音模型</label>
+        <select id="asrBuiltinModel">
+          <option value="onnx-community/whisper-large-v3" ${!conf.preferredBuiltinModel || conf.preferredBuiltinModel === 'onnx-community/whisper-large-v3' ? 'selected' : ''}>Whisper Large v3 旗艦版（預設・最高精準度・GPU 加速）</option>
+          <option value="onnx-community/whisper-large-v3-turbo" ${conf.preferredBuiltinModel === 'onnx-community/whisper-large-v3-turbo' ? 'selected' : ''}>Whisper Large v3 Turbo（高速精準・逐字時間碼・GPU 加速）</option>
+          <option value="onnx-community/whisper-small" ${conf.preferredBuiltinModel === 'onnx-community/whisper-small' ? 'selected' : ''}>Whisper Small（輕量快速・低顯存適用）</option>
+          <option value="onnx-community/whisper-base" ${conf.preferredBuiltinModel === 'onnx-community/whisper-base' ? 'selected' : ''}>Whisper Base（極速草稿）</option>
+        </select>
       </div>
       <div class="asr-field"><label for="asrResultMode">結果處理</label><select id="asrResultMode"><option value="apply">直接加入新字幕軌</option><option value="review">先複核，再加入新軌</option><option value="trial">辨識播放點附近 20 秒，先看候選</option></select></div>
       <details class="asr-inline-details"><summary>試聽與專案詞表</summary><div class="asr-field">
@@ -1552,8 +1572,14 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
           currentConf.azureRegion = azureRegion;
         }
 
+        const preferredBuiltinModel = provider === 'builtin' && taskMode === 'transcribe'
+          ? (document.getElementById('asrBuiltinModel')?.value || '')
+          : '';
         currentConf.taskMode = taskMode;
         currentConf.provider = provider;
+        if (provider === 'builtin' && taskMode === 'transcribe') {
+          currentConf.preferredBuiltinModel = preferredBuiltinModel === 'onnx-community/whisper-large-v3' ? '' : preferredBuiltinModel;
+        }
         if(provider==='openai')currentConf.openaiTiming=document.getElementById('asrOpenAiTiming').value;
         if (providerMeta && secureBridge && apiKey !== storedSpeechKey(provider)) {
           try { secureKeys = await secureBridge.saveSpeechKeys({[provider]:apiKey}); }
@@ -1628,6 +1654,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
         try{ work = startAsrWork({
           taskMode,
           provider,
+          preferredBuiltinModel: preferredBuiltinModel === 'onnx-community/whisper-large-v3' ? '' : preferredBuiltinModel,
           language,
           projectTerms,
           openaiTiming:document.getElementById('asrOpenAiTiming')?.value,
@@ -1655,6 +1682,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
             outT,
             provider: spec.provider,
             taskMode: spec.taskMode,
+            ...(spec.preferredBuiltinModel ? { preferredBuiltinModel: spec.preferredBuiltinModel } : {}),
             language: spec.language,
             ...(spec.projectTerms.length ? {projectTerms:spec.projectTerms} : {}),
             ...(spec.provider==='openai' ? {openaiTiming:spec.openaiTiming} : {}),
@@ -2031,10 +2059,22 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
         const meta = CLOUD_PROVIDER_META[p] || null;
         const uiMeta = ASR_PROVIDER_UI_META[p] || { badge: '', hint: '' };
 
+        const builtinModelRow = document.getElementById('asrBuiltinModelRow');
+        const keyStatusEl = document.getElementById('asrKeySavedStatus');
+        if (builtinModelRow) {
+          builtinModelRow.style.display = (p === 'builtin' && taskMode === 'transcribe') ? 'flex' : 'none';
+        }
         if (keyRow) keyRow.style.display = meta ? 'flex' : 'none';
         if (apiKeyEl) {
           apiKeyEl.value = keyDrafts.get(p) || '';
-          apiKeyEl.placeholder = secureKeys[p] ? '已安全儲存，留空即可沿用' : '輸入 API Key…';
+          apiKeyEl.placeholder = secureKeys[p] ? '已安全儲存，留空即可沿用（輸入新金鑰可更新）' : '首次使用請輸入 API Key…';
+        }
+        if (keyStatusEl) {
+          keyStatusEl.textContent = meta
+            ? (secureKeys[p]
+              ? '此供應商的金鑰已加密儲存於本機（關閉軟體重開後免再輸入，留空即可沿用）。'
+              : '尚未儲存此供應商的金鑰，首次使用請自行輸入；儲存後重開免再重填。')
+            : '';
         }
         if (providerBadge) providerBadge.textContent = uiMeta.badge;
         if (providerHint) providerHint.textContent = providerHintText(p, taskMode, document.getElementById('asrOpenAiTiming').value);
@@ -2065,6 +2105,39 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
       providerEl.onchange = updateProviderUI;
       taskModeEl?.addEventListener('change', updateProviderUI);
       document.getElementById('asrOpenAiTiming')?.addEventListener('change', updateProviderUI);
+      const saveKeyBtn = document.getElementById('asrSaveApiKey');
+      if (saveKeyBtn && secureBridge && apiKeyEl) {
+        saveKeyBtn.onclick = async () => {
+          const p = providerEl.value;
+          const meta = CLOUD_PROVIDER_META[p];
+          if (!meta) return;
+          let rawKey = apiKeyEl.value.trim();
+          if (!rawKey) {
+            showToast(`請先輸入要儲存的 ${meta.name} API Key`);
+            apiKeyEl.focus();
+            return;
+          }
+          saveKeyBtn.disabled = true;
+          try {
+            if (p === 'azure') {
+              const currentConf = getAsrConfig();
+              const parsed = parseAzureSpeechCredential(rawKey, currentConf.azureRegion || DEFAULT_AZURE_SPEECH_REGION);
+              rawKey = parsed.apiKey;
+              currentConf.azureRegion = parsed.region;
+              saveAsrConfig(currentConf);
+            }
+            secureKeys = await secureBridge.saveSpeechKeys({ [p]: rawKey });
+            keyDrafts.set(p, '');
+            apiKeyEl.value = '';
+            updateProviderUI();
+            showToast(`已安全儲存 ${meta.name} API Key，關閉重開後可直接沿用。`);
+          } catch (err) {
+            showToast(`無法儲存金鑰：${err?.message || String(err)}`, 'error');
+          } finally {
+            saveKeyBtn.disabled = false;
+          }
+        };
+      }
       updateProviderUI();
     }
 

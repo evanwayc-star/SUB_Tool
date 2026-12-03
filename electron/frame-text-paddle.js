@@ -194,21 +194,20 @@ function createPaddleReader(paddleDir) {
     const line = await infer(config.model, data, w, REC_HEIGHT, out => decodeCtc(out, labels));
     return {...line,rect};
   }
-  return {async read(buffer, mode = 'cjk') {
+  async function readImage(image, mode = 'cjk') {
     const config = REC_MODELS.get(mode);
     if (!config) throw new Error('不支援的本機 OCR 辨識模式');
-    if (!Buffer.isBuffer(buffer) || buffer.length < 24) throw new Error('無效的本機 OCR 圖片');
-    const width = buffer.readUInt32BE(16), height = buffer.readUInt32BE(20);
+    const { width, height } = image;
     if (!width || !height || width * height > MAX_PIXELS) throw new Error('本機 OCR 圖片尺寸超出限制');
-    const image = PNG.sync.read(buffer), full = {x:0, y:0, w:width, h:height};
+    const full = { x: 0, y: 0, w: width, h: height };
     if (singleLineStrip(image)) {
       const direct = await recognize(image, full, config);
       if (direct.text && direct.confidence >= 0.96) return [direct];
     }
-    const scale = Math.min(2, DET_SIDE / Math.max(width,height));
+    const scale = Math.min(2, DET_SIDE / Math.max(width, height));
     const w = Math.max(32, Math.round(width * scale / 32) * 32), h = Math.max(32, Math.round(height * scale / 32) * 32);
     const data = tensorInput(image, full, w, h, w, true);
-    const boxes = await infer('detector', data, w, h, out => readingOrder(detectorBoxes(out,image)));
+    const boxes = await infer('detector', data, w, h, out => readingOrder(detectorBoxes(out, image)));
     if (boxes.length > MAX_LINES) return [];
     const rows = [], deadline = Date.now() + 10000;
     for (const rect of boxes) {
@@ -218,7 +217,36 @@ function createPaddleReader(paddleDir) {
       rows.push(line);
     }
     return rows;
-  }};
+  }
+
+  return {
+    readRgba(data, width, height, mode = 'cjk') {
+      if (!(data instanceof Uint8Array) || data.length < width * height * 4) {
+        return Promise.reject(new Error('無效的本機 OCR RGBA 像素緩衝區'));
+      }
+      return readImage({ data, width, height }, mode);
+    },
+    async read(buffer, mode = 'cjk') {
+      if (!REC_MODELS.has(mode)) throw new Error('不支援的本機 OCR 辨識模式');
+      if (!Buffer.isBuffer(buffer) || buffer.length < 24) throw new Error('無效的本機 OCR 圖片');
+      const width = buffer.readUInt32BE(16), height = buffer.readUInt32BE(20);
+      if (!width || !height || width * height > MAX_PIXELS) throw new Error('本機 OCR 圖片尺寸超出限制');
+      const image = PNG.sync.read(buffer);
+      return readImage(image, mode);
+    },
+  };
 }
 
-module.exports = { createPaddleReader };
+module.exports = {
+  DET_SIDE,
+  REC_HEIGHT,
+  MAX_REC_WIDTH,
+  MAX_LINES,
+  REC_MODELS,
+  tensorInput,
+  singleLineStrip,
+  decodeCtc,
+  detectorBoxes,
+  readingOrder,
+  createPaddleReader,
+};

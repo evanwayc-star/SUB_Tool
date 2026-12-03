@@ -93,7 +93,9 @@ export function startScreenTextSession(clip, {
       fps: plan.fps, dropFrame: plan.dropFrame,
       provider, model, sourceLang, sampleFps, frameWidth, smartAccuracy, status: 'running',
       contentMode,region,maxNewRequests,resultMode,
-      progress: null, message: '正在擷取畫面並準備雲端辨識…', count: 0, dialogOpen: true,
+      progress: null,
+      message: provider === 'local' ? '正在啟動本機 GPU 與 OpenCV 擷取並辨識畫面文字…' : '正在擷取畫面並準備雲端辨識…',
+      count: 0, dialogOpen: true,
     }),
   };
   current?.releaseWorkspace();

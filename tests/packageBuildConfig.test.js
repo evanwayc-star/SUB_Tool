@@ -23,10 +23,11 @@ it('ORT 僅剔除 Vite 已內嵌的瀏覽器發行檔、外部後端副本與 so
   const excluded = file => ortBrowserExclusions.some(rule => path.posix.matchesGlob(file, rule.slice(1)));
   const ortDist = 'node_modules/onnxruntime-web/dist/';
   for (const artifact of ['ort.node.min.js.map', 'ort.webgl.min.js', 'ort.webgpu.bundle.min.mjs',
-    'ort-wasm-simd-threaded.jsep.wasm', 'ort-wasm-simd-threaded.asyncify.mjs', 'ort-wasm-simd-threaded.jspi.wasm']) {
+    'ort-wasm-simd-threaded.asyncify.mjs', 'ort-wasm-simd-threaded.jspi.wasm']) {
     expect(excluded(ortDist + artifact), artifact).toBe(true);
   }
-  for (const artifact of ['ort.node.min.js', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm']) {
+  for (const artifact of ['ort.node.min.js', 'ort.webgpu.min.js', 'ort-wasm-simd-threaded.mjs',
+    'ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.jsep.mjs', 'ort-wasm-simd-threaded.jsep.wasm']) {
     expect(excluded(ortDist + artifact), artifact).toBe(false);
     expect(packageJson.build.asarUnpack).toContain(ortDist + artifact);
   }

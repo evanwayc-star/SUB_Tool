@@ -531,7 +531,9 @@ function createProcessMonitor({
       const pid = safeRendererPid(win);
       if (!pid || roles.has(pid)) continue;
       const { title, url } = safeWindowInfo(win);
-      if (/compare\.html/i.test(url) || title.includes('比對')) {
+      if (/gpu-vision-host\.html/i.test(url) || title === 'GPU文字辨識引擎') {
+        roles.set(pid, { suffix: 'GPU文字辨識引擎', detail: 'WebGPU 硬體加速 PP-OCRv5 與 OpenCV 字幕辨識', order: 7 });
+      } else if (/compare\.html/i.test(url) || title.includes('比對')) {
         roles.set(pid, { suffix: '字幕比對視窗', detail: '雙欄字幕差異比對視窗', order: 7 });
       } else if (title) {
         roles.set(pid, { suffix: cleanTag(title, '輔助視窗'), detail: `對話視窗（${title}）`, order: 8 });

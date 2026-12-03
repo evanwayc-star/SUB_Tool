@@ -54,6 +54,7 @@ const {
 } = require('./speech-audio-compressor');
 const { createSpeechAudioReader, validateSpeechAudioRequest } = require('./speech-audio-reader');
 const { createScreenTextRuntime } = require('./screen-text-runtime');
+const { createLocalVisionGpuEngine } = require('./local-vision-gpu');
 const { createFrameTextRuntime } = require('./frame-text-runtime');
 const { createScreenTextSettings } = require('./screen-text-settings');
 const { createSpeechCloud } = require('./speech-cloud');
@@ -1087,9 +1088,16 @@ const speechAudioCompressor = createSpeechAudioCompressor({
   execute: (args, options) => runFF(args, options)
 });
 const speechCompressionRuntime = createSpeechCompressionRuntime({ compressor: speechAudioCompressor });
-const screenTextSettings = createScreenTextSettings({ configDir: getConfigDir, safeStorage });
+// 桌面版預設不從外部環境變數預填金鑰，確保首次開啟時欄位空白並由使用者自行輸入儲存。
+const screenTextSettings = createScreenTextSettings({ configDir: getConfigDir, safeStorage, env: {} });
+const frameOcrResourcesDir = app.isPackaged ? path.join(process.resourcesPath, 'frame-ocr') : undefined;
+const localVisionGpu = createLocalVisionGpuEngine({
+  BrowserWindow,
+  ipcMain,
+  resourcesDir: frameOcrResourcesDir,
+});
 const frameTextRuntime = createFrameTextRuntime({
-  resourcesDir: app.isPackaged ? path.join(process.resourcesPath, 'frame-ocr') : undefined,
+  resourcesDir: frameOcrResourcesDir,
 });
 const speechCloud = createSpeechCloud({configDir:getConfigDir, safeStorage,
   request:(url, init) => session.defaultSession.fetch(url, { ...init, credentials:'omit' })});
@@ -1101,6 +1109,7 @@ const screenTextRuntime = createScreenTextRuntime({
   cacheDir: () => path.join(getConfigDir(), 'card-vision-cache'),
   ffmpegPath: () => FFMPEG,
   ffprobePath: () => FFPROBE,
+  visionGpu: localVisionGpu,
   onProgress: (sender, update) => safeSend(sender, 'ocr:progress', update),
 });
 const speechAudioReader = createSpeechAudioReader({

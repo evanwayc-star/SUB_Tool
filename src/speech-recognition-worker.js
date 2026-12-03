@@ -12,6 +12,10 @@ import {
   resolveBuiltinExecutionPlan,
   transcribeBuiltinSegments
 } from './speech-recognition-worker-runtime.js';
+import {
+  detectActiveSpeechIslands,
+  remapAndFilterIslandSegments
+} from './speech-vad.js';
 
 const TRANSFORMERS_MODULE_URL = 'https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.3.3';
 
@@ -46,8 +50,23 @@ async function getTransformersModule() {
 
 async function loadTranscriber({ jobId, modelId, modelName, webgpuDtype, wasmDtype }) {
   const { pipeline } = await getTransformersModule();
+  // Chromium can expose navigator.gpu even when this worker has no usable adapter.
+  let adapter = null;
+  let hasShaderF16 = false;
+  try {
+    adapter = await self.navigator?.gpu?.requestAdapter({ powerPreference: 'high-performance' });
+    hasShaderF16 = Boolean(adapter?.features?.has?.('shader-f16'));
+  } catch { /* Use WASM. */ }
+
   const gpuPlan = resolveBuiltinExecutionPlan({
     hasWebGpu: true,
+    hasShaderF16,
+    webgpuDtype,
+    wasmDtype
+  });
+  const gpuFp32Plan = resolveBuiltinExecutionPlan({
+    hasWebGpu: true,
+    hasShaderF16: false,
     webgpuDtype,
     wasmDtype
   });
@@ -58,7 +77,9 @@ async function loadTranscriber({ jobId, modelId, modelName, webgpuDtype, wasmDty
   });
   const keyFor = plan => JSON.stringify({ modelId, ...plan });
   if (cachedTranscriber && (
-    cachedPipelineKey === keyFor(gpuPlan) || cachedPipelineKey === keyFor(fallbackPlan)
+    cachedPipelineKey === keyFor(gpuPlan)
+    || cachedPipelineKey === keyFor(gpuFp32Plan)
+    || cachedPipelineKey === keyFor(fallbackPlan)
   )) {
     return { transcriber: cachedTranscriber, executionPlan: cachedExecutionPlan };
   }
@@ -72,9 +93,6 @@ async function loadTranscriber({ jobId, modelId, modelName, webgpuDtype, wasmDty
   cachedTranscriber = null;
   cachedPipelineKey = null;
   cachedExecutionPlan = null;
-  // Chromium can expose navigator.gpu even when this worker has no usable adapter.
-  let adapter;
-  try { adapter = await self.navigator?.gpu?.requestAdapter(); } catch { /* Use WASM. */ }
   const preferredPlan = adapter ? gpuPlan : fallbackPlan;
   let executionPlan = preferredPlan;
   try {
@@ -85,16 +103,31 @@ async function loadTranscriber({ jobId, modelId, modelName, webgpuDtype, wasmDty
     });
   } catch (error) {
     if (preferredPlan.device === 'wasm') throw error;
-    postProgress(jobId, {
-      status: 'fallback',
-      message: 'WebGPU 無法啟動，切換至 CPU (WASM q8) 模式…'
-    });
-    executionPlan = fallbackPlan;
-    cachedTranscriber = await pipeline('automatic-speech-recognition', modelId, {
-      device: fallbackPlan.device,
-      dtype: fallbackPlan.dtype,
-      progress_callback: progress => postProgress(jobId, serializableDownloadProgress(progress))
-    });
+    // 若模型庫未提供 fp16 權重，先退回 WebGPU fp32/q4，最後才退回 CPU WASM
+    if (hasShaderF16 && JSON.stringify(preferredPlan.dtype) !== JSON.stringify(gpuFp32Plan.dtype)) {
+      try {
+        executionPlan = gpuFp32Plan;
+        cachedTranscriber = await pipeline('automatic-speech-recognition', modelId, {
+          device: gpuFp32Plan.device,
+          dtype: gpuFp32Plan.dtype,
+          progress_callback: progress => postProgress(jobId, serializableDownloadProgress(progress))
+        });
+      } catch {
+        cachedTranscriber = null;
+      }
+    }
+    if (!cachedTranscriber) {
+      postProgress(jobId, {
+        status: 'fallback',
+        message: 'WebGPU 無法啟動，切換至 CPU (WASM q8) 模式…'
+      });
+      executionPlan = fallbackPlan;
+      cachedTranscriber = await pipeline('automatic-speech-recognition', modelId, {
+        device: fallbackPlan.device,
+        dtype: fallbackPlan.dtype,
+        progress_callback: progress => postProgress(jobId, serializableDownloadProgress(progress))
+      });
+    }
   }
 
   cachedPipelineKey = keyFor(executionPlan);
@@ -103,7 +136,7 @@ async function loadTranscriber({ jobId, modelId, modelName, webgpuDtype, wasmDty
     status: 'ready',
     device: executionPlan.device,
     message: executionPlan.device === 'webgpu'
-      ? 'WebGPU GPU 加速已啟用。'
+      ? `WebGPU GPU 硬體加速已啟用${hasShaderF16 ? '（FP16 Tensor 加速）' : ''}。`
       : '目前使用 CPU (WASM q8)；辨識速度會較慢。'
   });
   return { transcriber: cachedTranscriber, executionPlan };
@@ -176,24 +209,63 @@ async function transcribe({
       return { segments: [] };
     }
   }
-  const generateKwargs = buildBuiltinGenerationOptions({
-    language,
-    prompt,
-    temperature,
-    streamer: newStreamer(),
-    returnTimestamps
-  });
+  const islands = detectActiveSpeechIslands(audioFloat32, 16000);
+  if (islands.length === 0) {
+    postProgress(jobId, { status: 'done', percent: 100, message: 'VAD 未偵測到有效人聲（靜音或環境音）。' });
+    return { segments: [], language: language === 'auto' ? undefined : language };
+  }
 
-  const segments = await transcribeBuiltinSegments(transcriber, audioFloat32, generateKwargs, () => {
-    postProgress(jobId, {
-      status: 'transcribing',
-      device: executionPlan.device,
-      message: '模型未提供完整的逐詞時間，正在取得原生句級時間碼…'
+  const allSegments = [];
+  if (islands.length === 1 && islands[0].startSample === 0 && islands[0].endSample === audioFloat32.length) {
+    const generateKwargs = buildBuiltinGenerationOptions({
+      language,
+      prompt,
+      temperature,
+      streamer: newStreamer(),
+      returnTimestamps
     });
-    return newStreamer();
-  });
+    const rawSegments = await transcribeBuiltinSegments(transcriber, audioFloat32, generateKwargs, () => {
+      postProgress(jobId, {
+        status: 'transcribing',
+        device: executionPlan.device,
+        message: '模型未提供完整的逐詞時間，正在取得原生句級時間碼…'
+      });
+      return newStreamer();
+    });
+    allSegments.push(...remapAndFilterIslandSegments(rawSegments, 0, audioFloat32, 16000));
+  } else {
+    for (let idx = 0; idx < islands.length; idx++) {
+      const island = islands[idx];
+      const slice = audioFloat32.subarray(island.startSample, island.endSample);
+      const offsetSec = island.startSample / 16000;
+      const islandChunks = countBuiltinInferenceChunks(slice.length);
+      const islandStreamer = () => createBuiltinChunkProgressStreamer({
+        totalChunks: islandChunks,
+        onProgress: p => {
+          const overallPct = Math.round(((idx + (p.completedChunks / Math.max(1, islandChunks))) / islands.length) * 100);
+          postProgress(jobId, {
+            status: 'transcribing',
+            ...p,
+            percent: overallPct,
+            device: executionPlan.device,
+            indeterminate: false,
+            message: `本機 AI（${backendLabel} + VAD）正在辨識第 ${idx + 1}/${islands.length} 段有聲區間…`
+          });
+        }
+      });
+      const generateKwargs = buildBuiltinGenerationOptions({
+        language,
+        prompt,
+        temperature,
+        streamer: islandStreamer(),
+        returnTimestamps
+      });
+      const rawSegments = await transcribeBuiltinSegments(transcriber, slice, generateKwargs, () => islandStreamer());
+      allSegments.push(...remapAndFilterIslandSegments(rawSegments, offsetSec, slice, 16000));
+    }
+  }
   postProgress(jobId, { status: 'done', percent: 100, message: '本機辨識完成！' });
-  return { segments, language };
+  return { segments: allSegments, language };
 }
 
 self.addEventListener('message', async event => {

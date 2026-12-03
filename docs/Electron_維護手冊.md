@@ -21,7 +21,7 @@ Renderer 透過 contextBridge 呼叫 main。`main.js` 組裝視窗與下列模�
 | 來源與預覽 | `mother-source-evidence.js`、`media-probe.js`、`media-source-clock.js`、`media-intake-runtime.js` |
 | 波形與片段快取 | `source-waveform-task.js`／`source-waveform-worker.js`、`continuous-source-waveform.js`／`continuous-waveform-cache.js`、`clip-frame-cache.js`／`clip-audio-cache.js` |
 | 音訊 | `native-audio-meter.js`、`audio-normalization-runtime.js`、`audio-effect-cache.js`、`vocal-waveform-runtime.js`、`speech-audio-reader.js`／`speech-audio-compressor.js` |
-| 切鏡與畫面辨識 | `scene-cut-runtime.js`、`frame-text-runtime.js`、`screen-text-runtime.js`、`card-vision/` |
+| 切鏡與畫面辨識 | `scene-cut-runtime.js`、`frame-text-runtime.js`、`screen-text-runtime.js`、`local-screen-text-engine.js`、`local-vision-gpu.js`、`vision-opencv-ops.js`、`card-vision/` |
 | mpv／視窗 | `mpv-host.js`、`mpv-window-region.js`、`compare-window.js` |
 | 交付准入／計畫／執行 | `delivery-consent.js`、`delivery-runner.js`、`export-plan.js`、`ffmpeg-execution-engine.js` |
 | 排程／監看／復原 | `export-queue.js`、`queue-store.js`、`export-watchdog.js`、`export-lease.js`、`export-artifact.js`、`owned-output-handle.js`、`process-monitor.js`、`diagnostic-log.js` |
