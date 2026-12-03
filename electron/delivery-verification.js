@@ -3,7 +3,7 @@
 const fs = require('node:fs/promises');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
-const { exactDeliveryFrameRate, deliveryFrameRateRatio } = require('../shared/delivery-frame-rate.cjs');
+const { exactDeliveryFrameRate, deliveryFrameRateRatio, deliveryFrameCount } = require('../shared/delivery-frame-rate.cjs');
 const probe = promisify(execFile);
 const invalid = detail => Object.assign(new Error(`交付成品驗證失敗：${detail}`), { code: 'INVALID_DELIVERY_CONTENT' });
 
@@ -86,7 +86,7 @@ async function verifyDeliveryMedia(filePath, { format, duration, fps, channels }
   // Integer-frame output may extend past a non-grid audio tail by one frame;
   // MP3 headers include encoder priming and a final padded packet.
   const rate = exactDeliveryFrameRate(deliveryFrameRateRatio(fps));
-  if (movie && Number(videos[0].nb_frames) !== Math.max(1, Math.ceil(duration * rate - 1e-6)))
+  if (movie && Number(videos[0].nb_frames) !== deliveryFrameCount(duration, fps))
     throw invalid('影片畫格數與交付格網不同');
   const tolerance = movie ? 1 / rate + .002 : format === 'mp3' ? .05 : .001;
   const actualDuration = Number(descriptor.format.duration);

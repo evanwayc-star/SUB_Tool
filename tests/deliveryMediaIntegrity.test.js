@@ -154,6 +154,37 @@ describe.skipIf(!fs.existsSync(ffmpeg) || !fs.existsSync(ffprobe))('交付像素
     expect(hashes[1]).toBe(hashes[0]);
   });
 
+  it('ffprobe 六位小數進位片長與非格點音訊尾端的實際畫格數均符合交付驗證', async () => {
+    const source24 = path.join(root, 'src24.mov');
+    run(['-f', 'lavfi', '-i', 'color=c=blue:s=32x32:r=24,trim=end_frame=30',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=1.25',
+      '-c:v', 'libx264', '-bf', '0', '-c:a', 'pcm_s24le', source24]);
+    const out24 = path.join(root, 'out24.mp4');
+    // 25/24 = 1.0416666...，ffprobe 六位小數進位成 1.041667；畫布與驗證都須落在 25 格。
+    const plan24 = buildDeliveryArgv({
+      format: 'h264', width: 32, height: 32, fps: 24, duration: 1.041667, outPath: out24,
+      clips: [{ path: source24, type: 'video', in: 5 / 24, out: 5 / 24 + 1.041667, offset: 0, natW: 32, natH: 32 }],
+    }, { hasAudioStream: () => true, vencArgsBitrate: () => ['-c:v', 'libx264', '-preset', 'veryfast'] });
+    run(plan24.args);
+    await verifyDeliveryMedia(out24, { format: 'h264', duration: 1.041667, fps: 24, channels: [2] }, ffprobe);
+    const frames24 = run(['-i', out24, '-map', '0:v:0', '-f', 'framemd5', 'pipe:1']).toString().split('\n')
+      .filter(line => line && !line.startsWith('#'));
+    expect(frames24).toHaveLength(25);
+
+    // 真實多出 1 個 48kHz 音訊取樣（~20.83 µs）的非格點片長仍應進位成 26 格並通過驗證。
+    const outTail = path.join(root, 'out24-tail.mp4');
+    const tailDuration = 25 / 24 + 1 / 48000;
+    const planTail = buildDeliveryArgv({
+      format: 'h264', width: 32, height: 32, fps: 24, duration: tailDuration, outPath: outTail,
+      clips: [{ path: source24, type: 'video', in: 0, out: tailDuration, offset: 0, natW: 32, natH: 32 }],
+    }, { hasAudioStream: () => true, vencArgsBitrate: () => ['-c:v', 'libx264', '-preset', 'veryfast'] });
+    run(planTail.args);
+    await verifyDeliveryMedia(outTail, { format: 'h264', duration: tailDuration, fps: 24, channels: [2] }, ffprobe);
+    const framesTail = run(['-i', outTail, '-map', '0:v:0', '-f', 'framemd5', 'pipe:1']).toString().split('\n')
+      .filter(line => line && !line.startsWith('#'));
+    expect(framesTail).toHaveLength(26);
+  });
+
   it('小型 WAV 維持 RIFF，實際 PCM 和 RIFF 長度都在發布前核對', async () => {
     const output = path.join(root,'ordinary.wav');
     const { args } = buildDeliveryArgv({format:'wav',duration:.2,outPath:output,audioPlan:{buses:[{id:'A'}]}});

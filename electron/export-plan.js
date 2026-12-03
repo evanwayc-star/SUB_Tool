@@ -27,7 +27,7 @@
 const { imageBox: sharedImageBox } = require('../shared/image-geometry.cjs');
 const { clipLength, fadeWindow } = require('../shared/clip-fade.cjs');
 const { fixedFrameTime } = require('../shared/clip-visual.cjs');
-const { deliveryFrameRateRatio, exactDeliveryFrameRate } = require('../shared/delivery-frame-rate.cjs');
+const { deliveryFrameRateRatio, exactDeliveryFrameRate, deliveryFrameCount } = require('../shared/delivery-frame-rate.cjs');
 const { normalizeDeliveryChapters } = require('../shared/delivery-chapters.cjs');
 const { deliveryResolution } = require('../shared/delivery-resolution.cjs');
 const { aacKbps, normalizeMp3Kbps, getDeliveryFormatPreset, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem, bdVideoMode, isAudioDeliveryFormat } = require('../shared/delivery-formats.cjs');
@@ -621,7 +621,8 @@ function buildDeliveryArgv(spec = {}, env = {}) {
     && onlySource.pixelFormat === canvasFormat && !onlySource.displayTransform
     && onlySource.fieldOrder === 'progressive' && ['1:1','1/1'].includes(onlySource.sampleAspectRatio)
     && onlySource.width === W && onlySource.height === H && Math.abs(onlySource.fps - exactDeliveryFrameRate(R)) < .001;
-  if (!directCanvas) fc.push(`color=c=black:s=${W}x${H}:r=${R}:d=${_videoBoundary(D)},format=${canvasFormat},setsar=1[base]`);
+  const canvasFrames = deliveryFrameCount(D, R);
+  if (!directCanvas) fc.push(`color=c=black:s=${W}x${H}:r=${R},format=${canvasFormat},setsar=1,trim=end_frame=${canvasFrames}[base]`);
   let baseLabel = '[base]';
   vtracks.forEach((T, ti) => {
     // 隱藏只影響畫面；母素材與音訊 routing 仍保留，不能把 visible 當 mute。
@@ -647,7 +648,7 @@ function buildDeliveryArgv(spec = {}, env = {}) {
       && (only.posX ?? .5) === .5 && (only.posY ?? .5) === .5 && !only.fadeIn && !only.fadeOut;
     if (singleCanvas) trkLabel = baseLabel;
     const grid = exactDeliveryFrameRate(R);
-    const deliveryFrame = time => Math.ceil(time * grid - 1e-6);
+    const deliveryFrame = time => Math.max(0, Math.ceil(time * grid - Math.max(1e-6, grid * 1.5e-6)));
     // A long strip of sequential shots otherwise evaluates every overlay for
     // every output frame. Split its transparent clock only at disjoint output
     // frame boundaries. Individual clips keep their original PTS and cadence.
@@ -656,11 +657,11 @@ function buildDeliveryArgv(spec = {}, env = {}) {
       !c.fadeIn && !c.fadeOut && c.offset >= 0 && c.offset + clipLength(c) <= D + 1e-9 && clipLength(c) * grid >= 1 - 1e-6
       && (!index || c.offset >= trk[index - 1].c.offset + clipLength(trk[index - 1].c) - 1e-9));
     const groupOutputs = [];
-    if (!singleCanvas && !grouped) fc.push(`color=c=black@0.0:s=${SW}x${SH}:r=${R}:d=${_videoBoundary(D)},format=${layerFormat},setsar=1${trkLabel}`);
+    if (!singleCanvas && !grouped) fc.push(`color=c=black@0.0:s=${SW}x${SH}:r=${R},format=${layerFormat},setsar=1,trim=end_frame=${canvasFrames}${trkLabel}`);
     for (const { c, vIdx } of trk) {
       if (grouped && si % groupSize === 0) {
         const first = si ? deliveryFrame(c.offset) : 0;
-        const end = deliveryFrame(trk[si + groupSize]?.c.offset ?? D);
+        const end = trk[si + groupSize] ? deliveryFrame(trk[si + groupSize].c.offset) : canvasFrames;
         trkLabel = `[groupBase${ti}_${si}]`;
         fc.push(`color=c=black@0.0:s=${SW}x${SH}:r=${R},format=${layerFormat},setsar=1,trim=end_frame=${end-first},setpts=PTS+${first}${trkLabel}`);
       }
@@ -762,7 +763,7 @@ function buildDeliveryArgv(spec = {}, env = {}) {
         const enabled = `enable='gte(t,${_videoBoundary(c.offset)})*lt(t,${_videoBoundary(c.offset + clen)})'`;
         const separateFadeCanvas = fades.length && si > 1;
         const clipBase = separateFadeCanvas ? `[t${ti}ib${si}]` : trkLabel;
-        if (separateFadeCanvas) fc.push(`color=c=black@0.0:s=${SW}x${SH}:r=${R}:d=${_videoBoundary(D)},format=${layerFormat},setsar=1${clipBase}`);
+        if (separateFadeCanvas) fc.push(`color=c=black@0.0:s=${SW}x${SH}:r=${R},format=${layerFormat},setsar=1,trim=end_frame=${canvasFrames}${clipBase}`);
         if (freezeTime != null || !c.reverse) videoTime += ',' + scaleFilter;
         fc.push(`[${visualInput}:v]${videoTime},format=${layerFormat},setsar=1${placement}[${IM}]`);
         if (box) {
@@ -909,9 +910,9 @@ function buildDeliveryArgv(spec = {}, env = {}) {
     fc.push(`${vfinal}scale=${encodedW}:${H}:flags=lanczos,setsar=${outputSar},format=yuv420p,setfield=${isInterlaced ? 'tff' : 'prog'}[vdisc]`);
     vfinal = '[vdisc]';
   }
-  // [0, D) 的交付格數由輸出格網決定。color/filter 的微秒捨入可能在
-  // NTSC 或 8/30 秒的 EOF 多生成一格，不能讓那格進入正式成品。
-  const outputFrames = Math.max(1, Math.ceil(D * exactDeliveryFrameRate(outputRate) - 1e-6));
+  // [0, D) 的交付格數由輸出格網決定。畫布與末端 trim 共用同一份格數公式，
+  // 避免 color/filter 的微秒捨入在 EOF 多生成或少生成一格。
+  const outputFrames = deliveryFrameCount(D, outputRate);
   fc.push(`${vfinal}trim=end_frame=${outputFrames}[vdelivery]`);
   vfinal = '[vdelivery]';
 

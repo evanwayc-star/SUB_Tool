@@ -39,4 +39,13 @@ function sameDeliveryFrameRate(a, b) {
   return first !== null && second !== null && first === second;
 }
 
-module.exports = { DELIVERY_FRAME_RATES, exactDeliveryFrameRate, normalizeDeliveryFrameRate, deliveryFrameRateRatio, sameDeliveryFrameRate };
+// [0, duration) 在指定交付格網上的畫格數；吸收 ffprobe 6 位小數片長與雙端相減的微秒捨入，
+// 同時保留任何真正超出格網的音訊尾端（48kHz 單取樣約 20.83 µs，遠大於 1.5 µs）。
+function deliveryFrameCount(duration, fps, fallback = 25) {
+  const rate = exactDeliveryFrameRate(deliveryFrameRateRatio(fps, fallback), fallback);
+  const seconds = Number(duration);
+  if (!Number.isFinite(seconds) || seconds <= 0) return 1;
+  return Math.max(1, Math.ceil(seconds * rate - Math.max(1e-6, rate * 1.5e-6)));
+}
+
+module.exports = { DELIVERY_FRAME_RATES, exactDeliveryFrameRate, normalizeDeliveryFrameRate, deliveryFrameRateRatio, sameDeliveryFrameRate, deliveryFrameCount };

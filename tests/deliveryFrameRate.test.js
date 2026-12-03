@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { DELIVERY_FRAME_RATES, deliveryFrameRateRatio, normalizeDeliveryFrameRate, sameDeliveryFrameRate } from '../shared/delivery-frame-rate.cjs';
+import { DELIVERY_FRAME_RATES, deliveryFrameCount, deliveryFrameRateRatio, normalizeDeliveryFrameRate, sameDeliveryFrameRate } from '../shared/delivery-frame-rate.cjs';
 import { createDeliveryList } from '../src/delivery-list.js';
 import { buildDeliveryArgv } from '../electron/export-plan.js';
 import { buildExportSnapshot } from '../src/delivery-job.js';
@@ -47,6 +47,19 @@ describe('交付 FPS', () => {
     expect(sameDeliveryFrameRate(undefined, 25)).toBe(false);
   });
 
+  it('交付畫格數吸收 ffprobe 六位小數捨入並保留真實非格點音訊尾端', () => {
+    expect(deliveryFrameCount(7158.041667, 24)).toBe(171793);
+    expect(deliveryFrameCount(1.041667, 24)).toBe(25);
+    expect(deliveryFrameCount(0.041667, 24)).toBe(1);
+    expect(deliveryFrameCount(7158 + 1 / 24 + 1 / 48000, 24)).toBe(171794);
+    expect(deliveryFrameCount(0.233567, 29.97)).toBe(7);
+    expect(deliveryFrameCount(0.266933, 29.97)).toBe(8);
+    expect(deliveryFrameCount(41.750042, 23.976)).toBe(1001);
+    expect(deliveryFrameCount(1.016667, 60)).toBe(61);
+    expect(deliveryFrameCount(1.0005, 24)).toBe(25);
+    expect(deliveryFrameCount(0, 24)).toBe(1);
+  });
+
   it('每列 FPS 可獨立指定、折返保留，WAV 不套用影格轉換', () => {
     const config = { projectTag: 'test', fps: 25, canvasW: 1920, canvasH: 1080 };
     const list = createDeliveryList(config);
@@ -72,7 +85,8 @@ describe('交付 FPS', () => {
     const converted = buildDeliveryArgv(spec, env);
     expect(converted.plannedEncoder).toBe('libx264');
     expect(converted.args[converted.args.indexOf('-r') + 1]).toBe('30000/1001');
-    expect(converted.args[converted.args.indexOf('-filter_complex') + 1]).toContain('color=c=black:s=320x180:r=30000/1001:');
+    expect(converted.args[converted.args.indexOf('-filter_complex') + 1]).toContain('color=c=black:s=320x180:r=30000/1001,');
+    expect(converted.args[converted.args.indexOf('-filter_complex') + 1]).toContain('trim=end_frame=60[base]');
     const matched = buildDeliveryArgv({ ...spec, fps: 25 }, env);
     expect(matched.plannedEncoder).toBe('libx264');
     expect(matched.args).not.toContain('copy');
