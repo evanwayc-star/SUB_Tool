@@ -73,4 +73,36 @@ describe('electron/scene-cut-runtime 暗場低對比真 FFmpeg 整合驗證', ()
       try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
     }
   });
+
+  it('35-slice H.264 單一長 GOP 中的非關鍵影格切鏡也能準確偵測，不被 Windows DXVA2 凍結漏檢', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'subtool-scenecut-slices-'));
+    const videoPath = path.join(tmpDir, 'multislice-cuts.mp4');
+    const probe = createMediaProbe({ executable: FFPROBE });
+    try {
+      execFileSync(FFMPEG, [
+        '-hide_banner', '-loglevel', 'error', '-y',
+        '-f', 'lavfi', '-i', 'color=c=#203060:s=1920x1028:r=30:d=1',
+        '-f', 'lavfi', '-i', 'color=c=#a03030:s=1920x1028:r=30:d=1',
+        '-f', 'lavfi', '-i', 'color=c=#208040:s=1920x1028:r=30:d=1',
+        '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0,format=yuv420p[v]',
+        '-map', '[v]', '-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'baseline',
+        '-refs', '1', '-g', '150', '-keyint_min', '150', '-sc_threshold', '0',
+        '-x264-params', 'slices=35', '-pix_fmt', 'yuv420p', '-an',
+        videoPath,
+      ]);
+      const runtime = createSceneCutRuntime({
+        getFFmpegPath: () => FFMPEG,
+        probe: (src, opts) => probe.describe(src, opts),
+      });
+      const fakeSender = { isDestroyed: () => false, once: () => {}, removeListener: () => {} };
+      const res = await runtime.detect(fakeSender, { path: videoPath, requestId: 'req-multislice-1' });
+      const mediumCuts = res.cuts.filter(c => c.s >= 0.32).map(c => c.t);
+      expect(mediumCuts).toHaveLength(2);
+      expect(mediumCuts[0]).toBeCloseTo(1.0, 2);
+      expect(mediumCuts[1]).toBeCloseTo(2.0, 2);
+    } finally {
+      await probe.cancelAllAndWait();
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+    }
+  }, 30000);
 });

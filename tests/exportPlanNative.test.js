@@ -20,6 +20,8 @@ const { buildClipFrameArgs } = require('../electron/clip-frame-cache.js');
 const { privateSarasaFont } = require('./fixtures/private-font.cjs');
 const { createDeliveryRunner } = require('../electron/delivery-runner.js');
 const { captureOutputDirectory, captureOutputAuthority, captureDestinationEvidenceAsync } = require('../electron/export-lease.js');
+const { deliveryVideoDecodeArgs } = require('../electron/ffmpeg-execution-engine.js');
+const { extractWindowRgbFramesWithFallback } = require('../electron/local-screen-text-engine.js');
 const FFMPEG = process.env.FFMPEG_PATH || path.join(ROOT, 'electron/ffmpeg/ffmpeg.exe');
 
 describe.skipIf(!fs.existsSync(FFMPEG))('一般片段的來源影格交付', () => {
@@ -298,6 +300,71 @@ describe.skipIf(!fs.existsSync(FFMPEG))('合法字型路徑的真 FFmpeg 內容�
     } finally {
       const resolved = fs.realpathSync(root);
       if (path.dirname(resolved) !== fs.realpathSync(tmpdir()) || !path.basename(resolved).startsWith('subtool-font-filter-path-')) throw new Error('拒絕清除未核對的字型測試目錄');
+      fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  }, 30000);
+});
+
+describe.skipIf(!fs.existsSync(FFMPEG))('多 slice H.264（>32 slices）的真實交付與擷取回歸', () => {
+  it('35-slice 1920x1028 H.264 以 4 倍速交付與本機 OCR 擷取皆逐格更新，不可被 Windows DXVA2 凍結在關鍵影格', async () => {
+    const root = fs.mkdtempSync(path.join(fs.realpathSync(tmpdir()), 'subtool-multislice-'));
+    const run = args => {
+      const result = spawnSync(FFMPEG, ['-hide_banner', '-nostdin', '-loglevel', 'error', ...args], {
+        cwd: root, windowsHide: true, timeout: 30000, maxBuffer: 16 * 1024 * 1024,
+      });
+      expect(result.error || result.status, result.stderr?.toString()).toBe(0);
+      return result.stdout;
+    };
+    try {
+      const source = path.join(root, 'capture-35slices.mp4');
+      const output = path.join(root, 'fast-4x.mp4');
+      // 合成與 Windows 螢幕錄影相同特徵的 35-slice、單一 60-frame GOP、1920x1028 H.264 母素材。
+      run(['-y', '-f', 'lavfi', '-i', 'testsrc2=s=1920x1028:r=30:d=2', '-frames:v', '60',
+        '-c:v', 'libx264', '-preset', 'ultrafast', '-profile:v', 'baseline', '-level', '4.0',
+        '-refs', '1', '-g', '60', '-x264-params', 'slices=35', '-pix_fmt', 'yuv420p', '-an', source]);
+      const snapshot = buildExportSnapshot({
+        state: {
+          fps: 30,
+          videoTracks: [{ visible: true }],
+          clips: [{ path: source, type: 'video', in: 0, out: 2, offset: 0, speed: 4, vtrack: 0, natW: 1920, natH: 1028 }],
+        },
+        sequenceEnd: 0.5,
+      });
+      const plan = P.buildDeliveryArgv({
+        ...snapshot, format: 'h264', outPath: output, width: 1920, height: 1028, fps: 30, videoKbps: 5000,
+      }, {
+        hwdecArgs: () => deliveryVideoDecodeArgs('h264_nvenc'),
+        vencArgsBitrate: () => ['-c:v', 'libx264', '-preset', 'ultrafast'],
+        encoderName: 'h264_nvenc',
+        hasAudioStream: () => false,
+      });
+      run(plan.args);
+      const w = 160, h = 90, fsz = w * h;
+      const bytes = run(['-i', output, '-map', '0:v:0', '-vf', `scale=${w}:${h}`, '-fps_mode', 'passthrough', '-pix_fmt', 'gray', '-f', 'rawvideo', 'pipe:1']);
+      const count = Math.floor(bytes.length / fsz);
+      expect(count).toBe(15);
+      let changed = 0;
+      for (let f = 1; f < count; f++) {
+        let diff = 0;
+        for (let i = 0; i < fsz; i++) diff += Math.abs(bytes[f * fsz + i] - bytes[(f - 1) * fsz + i]);
+        if (diff / fsz >= 0.5) changed++;
+      }
+      // 每格都應從不同來源影格推進（0,4,8...），若落入 DXVA2 凍結則 changed 會是 0。
+      expect(changed).toBe(count - 1);
+
+      // 同時驗證本機畫面文字 OCR 的視窗取樣不會凍結在首格。
+      const ocrFrames = await extractWindowRgbFramesWithFallback(FFMPEG, source, 0, 1.5, 4, 160, 90);
+      expect(ocrFrames.length).toBeGreaterThanOrEqual(5);
+      let ocrChanged = 0;
+      for (let f = 1; f < ocrFrames.length; f++) {
+        let diff = 0;
+        for (let i = 0; i < ocrFrames[f].length; i += 3) diff += Math.abs(ocrFrames[f][i] - ocrFrames[f - 1][i]);
+        if (diff / (ocrFrames[f].length / 3) >= 0.5) ocrChanged++;
+      }
+      expect(ocrChanged).toBe(ocrFrames.length - 1);
+    } finally {
+      const resolved = fs.realpathSync(root);
+      if (path.dirname(resolved) !== fs.realpathSync(tmpdir()) || !path.basename(resolved).startsWith('subtool-multislice-')) throw new Error('拒絕清除未核對的多 slice 測試目錄');
       fs.rmSync(resolved, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
   }, 30000);

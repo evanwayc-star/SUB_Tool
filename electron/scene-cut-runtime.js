@@ -400,7 +400,9 @@ function createSceneCutRuntime({
   withEffectCache,
   spawn = nativeSpawn,
   timeoutMs = 20 * 60 * 1000,
-  preferHwaccel = true,
+  // 切鏡掃描輸出至 CPU rawvideo；Windows `-hwaccel auto`（DXVA2）在 >32-slice
+  // H.264 會靜默凍結 P 幀導致漏檢切鏡，且 PCIe 回傳遠慢於多核 CPU 軟解。
+  preferHwaccel = false,
   minParallelDurationSec = DEFAULT_MIN_PARALLEL_DURATION_SEC,
   maxParallelWorkers = DEFAULT_MAX_PARALLEL_WORKERS,
   segmentOverlapSec = DEFAULT_SEGMENT_OVERLAP_SEC,

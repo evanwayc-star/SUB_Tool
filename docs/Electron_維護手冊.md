@@ -182,7 +182,7 @@ Renderer 透過 contextBridge 呼叫 main。`main.js` 組裝視窗與下列模�
 
 ### Encoder
 
-一般 H.264 回報實際 encoder，固定交付按各自規格。分開記錄冷啟動、warm cache 與硬體轉檔時間。
+一般 H.264 回報實際 encoder，固定交付按各自規格。分開記錄冷啟動、warm cache 與硬體轉檔時間。正式交付、相容 Proxy、切鏡掃描與本機 OCR 皆在 CPU 執行濾鏡或像素取樣，不採 `-hwaccel auto`（Windows DXVA2／D3D11VA／D3D12VA 於單幀超過 32 slice 的 H.264 會靜默凍結 P 幀且回傳 0 錯誤），統一採多核 CPU 參考解碼再交由偵測到的 GPU 編碼器輸出；NVIDIA SDR Proxy 仍維持顯式 CUDA 全 GPU 管線。
 
 #### Proxy 的 GPU 路徑
 

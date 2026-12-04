@@ -4,7 +4,7 @@
  * SUB Tool — Pure Local GPU + OpenCV + PP-OCRv5 Video Screen Text Engine
  * ----------------------------------------------------------------------
  * 100% 本機離線、零雲端請求、免 API 金鑰的整段影片硬字幕／綜藝字卡辨識管線：
- * 1. FFmpeg `-hwaccel auto` GPU 硬體解碼擷取連續取樣畫格
+ * 1. FFmpeg 多核 CPU 參考解碼擷取連續取樣畫格（避開 Windows DXVA2 多 slice 靜默凍結）
  * 2. OpenCV 時序畫面差異閘門（Sobel-X + Luma Grid）跳過重複靜態格並精準鎖定進出格邊界
  * 3. 多格時序背景抑制（Temporal Median Background Suppression）消除移動背景雜訊
  * 4. WebGPU PP-OCRv5（DBNet + SVTR）＋ OpenCV CLAHE／描邊筆畫分離救援
@@ -140,9 +140,11 @@ async function writeCachedWindow(filePath, payload) {
 }
 
 /**
- * 以 FFmpeg GPU 硬體解碼串流讀取一個視窗內的所有 RGB24 取樣畫格。
+ * 以 FFmpeg 串流讀取一個視窗內的所有 RGB24 取樣畫格。
+ * 預設採多核 CPU 軟解：避免 Windows `-hwaccel auto`（DXVA2）在多 slice（>32）
+ * 螢幕錄影 H.264 上靜默凍結 P 幀，且省略 GPU→CPU 回傳開銷。
  */
-function extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, width, height, { useHwaccel = true, onSpawn } = {}) {
+function extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, width, height, { useHwaccel = false, onSpawn } = {}) {
   return new Promise((resolve, reject) => {
     const frameBytes = width * height * 3;
     const args = [
@@ -182,6 +184,9 @@ function extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, wi
 }
 
 async function extractWindowRgbFramesWithFallback(ffmpegPath, videoPath, winStart, winDur, fps, width, height, opts) {
+  if (!opts?.useHwaccel) {
+    return extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, width, height, { ...opts, useHwaccel: false });
+  }
   try {
     return await extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, width, height, { ...opts, useHwaccel: true });
   } catch (err) {
@@ -191,9 +196,8 @@ async function extractWindowRgbFramesWithFallback(ffmpegPath, videoPath, winStar
 }
 
 async function extractPreviewJpegBase64(ffmpegPath, videoPath, previewTime, width, height, onSpawn) {
-  const run = async useHw => runProcessBuffer(ffmpegPath, [
+  const buf = await runProcessBuffer(ffmpegPath, [
     '-hide_banner', '-loglevel', 'error',
-    ...(useHw ? ['-hwaccel', 'auto'] : []),
     '-ss', previewTime.toFixed(6),
     '-i', videoPath,
     '-frames:v', '1',
@@ -203,10 +207,6 @@ async function extractPreviewJpegBase64(ffmpegPath, videoPath, previewTime, widt
     '-vcodec', 'mjpeg',
     'pipe:1',
   ], { onSpawn, maxBytes: 4 * 1024 * 1024 });
-
-  let buf;
-  try { buf = await run(true); }
-  catch { buf = await run(false); }
   const b64 = buf.toString('base64');
   if (!b64.startsWith('/9j/')) throw new Error('無法擷取有效的本機預覽 JPEG 畫格');
   return b64;
@@ -425,5 +425,6 @@ async function runLocalScreenTextJob({
 
 module.exports = {
   LOCAL_ENGINE_CACHE_VERSION,
+  extractWindowRgbFramesWithFallback,
   runLocalScreenTextJob,
 };

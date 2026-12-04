@@ -157,6 +157,14 @@ function previewVideoEncoderArgs(encoderName) {
   }
 }
 
+// 正式交付的 filtergraph（trim/setpts/overlay/ass/drawtext）全程在 CPU 運算；
+// Windows 上 `-hwaccel auto` 會選用 DXVA2，在 H.264 單幀超過 32 slice（常見於
+// 螢幕錄影與 WebRTC）時會以 exit 0 / 0 decode errors 靜默凍結所有 P 幀。
+// 維持多核 CPU 參考解碼並交給 GPU 硬體編碼器輸出，兼具正確性與更快吞吐。
+function deliveryVideoDecodeArgs() {
+  return [];
+}
+
 function deliveryVideoEncoderArgs(encoderName, kbps) {
   const bitrate = `${kbps}k`;
   const bufferSize = `${kbps * 2}k`;
@@ -529,8 +537,6 @@ function buildIngestArgs({
   let hwdec = [];
   if (pipeline?.mode === 'cuda') {
     hwdec = ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'];
-  } else if (!['software', 'cuda-upload'].includes(pipeline?.mode) && encoder && encoder !== 'libx264') {
-    hwdec = ['-hwaccel', 'auto'];
   }
 
   const args = ['-y', ...hwdec, '-i', src];
@@ -1148,6 +1154,7 @@ module.exports = {
   bundledNativeRequirements,
   createFFmpegExecution,
   createDeliveryCapabilities,
+  deliveryVideoDecodeArgs,
   deliveryVideoEncoderArgs,
   detectNativeTool,
   FFmpegErrorAnalyzer,

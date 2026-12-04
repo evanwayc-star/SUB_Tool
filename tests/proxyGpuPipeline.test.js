@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { buildIngestArgs, previewPipelineCandidates, previewFallbackAllowed, deliveryVideoEncoderArgs } = require('../electron/ffmpeg-execution-engine.js');
+const { buildIngestArgs, previewPipelineCandidates, previewFallbackAllowed, deliveryVideoDecodeArgs, deliveryVideoEncoderArgs } = require('../electron/ffmpeg-execution-engine.js');
 const video = { codec: 'h264', width: 1920, height: 1080, pixelFormat: 'yuv420p', fieldOrder: 'progressive',
   colorSpace: 'bt709', colorPrimaries: 'bt709', colorTransfer: 'bt709', colorRange: 'tv' };
 const input = { src: 'source.mp4', needsProxy: true, proxyPath: 'proxy.mp4', encoder: 'h264_nvenc', video };
@@ -90,9 +90,15 @@ describe('Proxy GPU 管線與相容退路', () => {
     expect(previewFallbackAllowed({ mode: 'cuda', encoder: 'h264_nvenc' }, failure)).toBe(false);
   });
 
-  it('軟體與正式交付設定不受 GPU Proxy 策略污染', () => {
+  it('軟體與正式交付設定不受 GPU Proxy 策略污染，且相容轉檔／正式交付不使用 Windows DXVA2 auto 硬解', () => {
     expect(previewFallbackAllowed({ mode: 'software', encoder: 'libx264' }, { code: 'FFMPEG_EXIT', message: 'CUDA_ERROR_NO_DEVICE' })).toBe(false);
     expect(value(deliveryVideoEncoderArgs('h264_nvenc', 8000), '-preset')).toBe('p4');
     expect(deliveryVideoEncoderArgs('h264_nvenc', 8000)).not.toContain('scale_cuda');
+    for (const enc of ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_videotoolbox', 'libx264']) {
+      expect(deliveryVideoDecodeArgs(enc)).toEqual([]);
+    }
+    expect(buildIngestArgs({ ...input, pipeline: { mode: 'compatible', encoder: 'h264_nvenc' } })).not.toContain('-hwaccel');
+    expect(buildIngestArgs({ ...input, pipeline: { mode: 'compatible', encoder: 'h264_qsv' } })).not.toContain('-hwaccel');
+    expect(buildIngestArgs({ ...input, pipeline: null })).not.toContain('-hwaccel');
   });
 });

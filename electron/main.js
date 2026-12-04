@@ -74,6 +74,7 @@ const {
   buildIngestArgs,
   createFFmpegExecution,
   createDeliveryCapabilities,
+  deliveryVideoDecodeArgs,
   deliveryVideoEncoderArgs,
   detectNativeTool,
   mpvEmbeddingSupported,
@@ -185,8 +186,8 @@ function assertMasterExportMedia(file, kind) {
   return _admission.assertMasterMedia(file, kind);
 }
 
-/* S2: 有 GPU 編碼器時啟用來源端硬體解碼（加速讀取 4K/MXF），對 -i 前插入 */
-function hwdecArgs() { return VENC && VENC !== 'libx264' ? ['-hwaccel', 'auto'] : []; }
+/* 正式交付來源解碼策略（見 ffmpeg-execution-engine.js 的 deliveryVideoDecodeArgs） */
+function hwdecArgs() { return deliveryVideoDecodeArgs(VENC); }
 
 /* ---- 視窗 ---- */
 function createWindow() {
