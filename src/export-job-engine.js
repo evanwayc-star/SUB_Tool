@@ -229,3 +229,286 @@ export function applyDeliveryAudioSpec(deliveryRecord = {}, spec = {}) {
 export function isSingleDeliveryJobWavAudioOnly(job) {
   return job?.format === 'wav';
 }
+
+export const DELIVERY_SPLIT_MODES = Object.freeze(['full', 'clips', 'gaps']);
+
+export function normalizeDeliverySplitMode(mode) {
+  return DELIVERY_SPLIT_MODES.includes(mode) ? mode : 'full';
+}
+
+/**
+ * 為分段匯出的輸出檔名加上補零序號（如 `ST_片名_24fps.mp4` -> `ST_片名_24fps_01.mp4`）。
+ */
+export function formatSplitDeliveryName(baseName, segmentNumber, totalSegments = 1) {
+  const raw = String(baseName || '').trim();
+  if (!raw) return '';
+  const digits = Math.max(2, String(Math.max(1, Math.trunc(Number(totalSegments) || 1))).length);
+  const tag = `_${String(Math.max(1, Math.trunc(Number(segmentNumber) || 1))).padStart(digits, '0')}`;
+  const dot = raw.lastIndexOf('.');
+  if (dot > 0) {
+    return `${raw.slice(0, dot)}${tag}${raw.slice(dot)}`;
+  }
+  return `${raw}${tag}`;
+}
+
+const SLICE_EPS = 1e-6;
+
+function _clipTimelineSpan(clip) {
+  const inPt = Number(clip?.in) || 0;
+  const outPt = Number(clip?.out) || 0;
+  const speed = clip?.type === 'image' ? 1 : (Number(clip?.speed) > 0 ? Number(clip.speed) : 1);
+  const len = Math.max(0, (outPt - inPt) / speed);
+  const start = Math.max(0, Number(clip?.offset) || 0);
+  return { start, end: start + len, len, speed };
+}
+
+function _audioInputTimelineSpan(inp) {
+  const inPt = Number(inp?.trimStart) || 0;
+  const outPt = Number(inp?.trimEnd) || 0;
+  const speed = Number(inp?.speed) > 0 ? Number(inp.speed) : 1;
+  const len = Math.max(0, (outPt - inPt) / speed);
+  const start = Math.max(0, Number(inp?.offset) || 0);
+  return { start, end: start + len, len, speed };
+}
+
+function _collectAudioPlacementIntervals(audioPlan, maxDur) {
+  const buses = Array.isArray(audioPlan?.buses) ? audioPlan.buses : [];
+  const seen = new Set();
+  const out = [];
+  for (const bus of buses) {
+    for (const inp of (Array.isArray(bus?.inputs) ? bus.inputs : [])) {
+      const { start, end } = _audioInputTimelineSpan(inp);
+      const s = Math.max(0, start);
+      const e = maxDur > 0 ? Math.min(maxDur, end) : end;
+      if (e - s <= SLICE_EPS) continue;
+      const key = `${inp.file || ''}|${s.toFixed(6)}|${e.toFixed(6)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ start: s, end: e, name: inp.file ? String(inp.file).replaceAll('\\', '/').split('/').pop() : '' });
+    }
+  }
+  return out.sort((a, b) => (a.start - b.start) || (a.end - b.end));
+}
+
+/**
+ * 依據匯出模式（`full` 整支合併 / `clips` 各片段獨立 / `gaps` 空白區塊當切割點）
+ * 計算凍結專案快照的分段區間清單。
+ */
+export function planExportSegments(project, splitMode = 'full') {
+  if (!project) return [];
+  const mode = normalizeDeliverySplitMode(splitMode);
+  const baseStart = Number(project.timelineStart) || 0;
+  const totalDur = Math.max(0, Number(project.duration) || 0);
+
+  if (mode === 'full') {
+    if (totalDur <= 0) return [];
+    return [Object.freeze({
+      index: 0,
+      localStart: 0,
+      localEnd: totalDur,
+      timelineStart: baseStart,
+      timelineEnd: baseStart + totalDur,
+      duration: totalDur,
+    })];
+  }
+
+  const clips = Array.isArray(project.clips) ? project.clips : [];
+  const visByVt = new Map((Array.isArray(project.videoTracks) ? project.videoTracks : []).map(t => [t.vt, t.visible !== false]));
+  let activeClips = clips
+    .map((clip, clipIndex) => ({ clip, clipIndex, ..._clipTimelineSpan(clip) }))
+    .filter(item => item.len > SLICE_EPS && visByVt.get(item.clip.vtrack || 0) !== false);
+  if (!activeClips.length && clips.length) {
+    activeClips = clips
+      .map((clip, clipIndex) => ({ clip, clipIndex, ..._clipTimelineSpan(clip) }))
+      .filter(item => item.len > SLICE_EPS);
+  }
+
+  if (mode === 'clips') {
+    if (activeClips.length) {
+      const videoItems = activeClips.filter(item => item.clip.type !== 'image');
+      const primaryItems = videoItems.length ? videoItems : activeClips;
+      const sorted = primaryItems
+        .map(item => ({
+          ...item,
+          s: Math.max(0, item.start),
+          e: totalDur > 0 ? Math.min(totalDur, item.end) : item.end,
+        }))
+        .filter(item => item.e - item.s > SLICE_EPS)
+        .sort((a, b) => (a.s - b.s) || ((a.clip.vtrack || 0) - (b.clip.vtrack || 0)) || (a.clipIndex - b.clipIndex));
+      return sorted.map((item, idx) => Object.freeze({
+        index: idx,
+        localStart: item.s,
+        localEnd: item.e,
+        timelineStart: baseStart + item.s,
+        timelineEnd: baseStart + item.e,
+        duration: item.e - item.s,
+        clipIndex: item.clipIndex,
+        clipType: item.clip.type === 'image' ? 'image' : 'video',
+        name: item.clip.name || '',
+      }));
+    }
+    const audioSpans = _collectAudioPlacementIntervals(project.audioPlan, totalDur);
+    return audioSpans.map((span, idx) => Object.freeze({
+      index: idx,
+      localStart: span.start,
+      localEnd: span.end,
+      timelineStart: baseStart + span.start,
+      timelineEnd: baseStart + span.end,
+      duration: span.end - span.start,
+      name: span.name || '',
+    }));
+  }
+
+  // mode === 'gaps'：將時間中有空白的區塊當作切割點（合併相接或重疊片段區間）
+  const rawIntervals = activeClips.length
+    ? activeClips.map(item => ({
+        start: Math.max(0, item.start),
+        end: totalDur > 0 ? Math.min(totalDur, item.end) : item.end,
+      })).filter(it => it.end - it.start > SLICE_EPS)
+    : _collectAudioPlacementIntervals(project.audioPlan, totalDur);
+
+  if (!rawIntervals.length) return [];
+  rawIntervals.sort((a, b) => (a.start - b.start) || (a.end - b.end));
+
+  const fps = Number(project.fps) > 0 ? Number(project.fps) : 25;
+  const gapTolerance = Math.min(1e-3, 0.25 / fps);
+  const merged = [{ start: rawIntervals[0].start, end: rawIntervals[0].end }];
+  for (let i = 1; i < rawIntervals.length; i++) {
+    const cur = merged[merged.length - 1];
+    const next = rawIntervals[i];
+    if (next.start <= cur.end + gapTolerance) {
+      if (next.end > cur.end) cur.end = next.end;
+    } else {
+      merged.push({ start: next.start, end: next.end });
+    }
+  }
+
+  return merged.map((seg, idx) => Object.freeze({
+    index: idx,
+    localStart: seg.start,
+    localEnd: seg.end,
+    timelineStart: baseStart + seg.start,
+    timelineEnd: baseStart + seg.end,
+    duration: seg.end - seg.start,
+  }));
+}
+
+function _sliceMediaWindow(item, localStart, localEnd, { startKey, endKey, isImage = false, roundFade = false }) {
+  const startProp = Number(item[startKey]) || 0;
+  const endProp = Number(item[endKey]) || 0;
+  const speed = isImage ? 1 : (Number(item.speed) > 0 ? Number(item.speed) : 1);
+  const reverse = !!item.reverse && !isImage;
+  const itemDur = (endProp - startProp) / speed;
+  const itemOffset = Number(item.offset) || 0;
+  const itemEnd = itemOffset + itemDur;
+  if (itemEnd <= localStart + SLICE_EPS || itemOffset >= localEnd - SLICE_EPS) return null;
+
+  let newIn = startProp;
+  let newOut = endProp;
+  let newOffset = itemOffset - localStart;
+  const frontCut = Math.max(0, -newOffset);
+  if (frontCut > 0) {
+    if (reverse) newOut -= frontCut * speed;
+    else newIn += frontCut * speed;
+    newOffset = 0;
+  }
+  const available = (localEnd - localStart) - newOffset;
+  if ((newOut - newIn) / speed > available) {
+    if (reverse) newIn = newOut - available * speed;
+    else newOut = newIn + available * speed;
+  }
+  const finalDur = (newOut - newIn) / speed;
+  if (finalDur <= SLICE_EPS) return null;
+
+  const origFadeOffset = Math.max(0, Number(item.fadeSourceOffset) || 0);
+  const origFadeLength = Number.isFinite(Number(item.fadeSourceLength)) && Number(item.fadeSourceLength) > 0
+    ? Number(item.fadeSourceLength)
+    : itemDur;
+  const sourceOffset = origFadeOffset + frontCut;
+  const backCut = origFadeLength - (sourceOffset + finalDur);
+  const fadeInVal = Number(item.fadeIn) || 0;
+  const fadeOutVal = Number(item.fadeOut) || 0;
+
+  return {
+    ...clone(item),
+    [startKey]: roundFade ? +newIn.toFixed(6) : newIn,
+    [endKey]: roundFade ? +newOut.toFixed(6) : newOut,
+    offset: roundFade ? +newOffset.toFixed(6) : newOffset,
+    fadeIn: sourceOffset < fadeInVal ? fadeInVal : 0,
+    fadeOut: backCut < fadeOutVal ? fadeOutVal : 0,
+    fadeSourceOffset: +sourceOffset.toFixed(6),
+    fadeSourceLength: +origFadeLength.toFixed(6),
+  };
+}
+
+function _videoPlacementSignature(clip) {
+  return `${clip.path || ''}|${(Number(clip.offset) || 0).toFixed(4)}|${(Number(clip.in) || 0).toFixed(4)}|${(Number(clip.out) || 0).toFixed(4)}`;
+}
+
+function _audioPlacementSignature(inp) {
+  return `${inp.file || ''}|${(Number(inp.offset) || 0).toFixed(4)}|${(Number(inp.trimStart) || 0).toFixed(4)}|${(Number(inp.trimEnd) || 0).toFixed(4)}`;
+}
+
+/**
+ * 將已凍結的整份匯出快照裁切為單一分段快照（offset 相對該段歸零，保留精確 timelineStart 與音訊路由）。
+ */
+export function sliceFrozenSubmission(project, segment) {
+  if (!project) return null;
+  if (!segment) return clone(project);
+  const localStart = Math.max(0, Number(segment.localStart) || 0);
+  const localEnd = Math.max(localStart, Number(segment.localEnd) || 0);
+  const hasClipFilter = Number.isInteger(segment.clipIndex);
+
+  const rawClips = Array.isArray(project.clips) ? project.clips : [];
+  const excludedVideoSigs = new Set();
+  const candidateClips = rawClips.filter((clip, idx) => {
+    if (!hasClipFilter) return true;
+    if (idx === segment.clipIndex) return true;
+    if (segment.clipType !== 'image' && clip.type === 'image') return true;
+    if (clip.type !== 'image') excludedVideoSigs.add(_videoPlacementSignature(clip));
+    return false;
+  });
+
+  const slicedClips = candidateClips
+    .map(clip => _sliceMediaWindow(clip, localStart, localEnd, {
+      startKey: 'in',
+      endKey: 'out',
+      isImage: clip.type === 'image',
+      roundFade: false,
+    }))
+    .filter(Boolean);
+
+  const vtSet = new Set(slicedClips.map(c => c.vtrack || 0));
+  const videoTracks = (Array.isArray(project.videoTracks) ? project.videoTracks : [])
+    .filter(t => vtSet.has(t.vt))
+    .map(clone);
+
+  let audioPlan = null;
+  if (project.audioPlan) {
+    audioPlan = clone(project.audioPlan);
+    if (Array.isArray(audioPlan.buses)) {
+      audioPlan.buses = audioPlan.buses.map(bus => ({
+        ...bus,
+        inputs: (Array.isArray(bus.inputs) ? bus.inputs : [])
+          .filter(inp => !excludedVideoSigs.has(_audioPlacementSignature(inp)))
+          .map(inp => _sliceMediaWindow(inp, localStart, localEnd, {
+            startKey: 'trimStart',
+            endKey: 'trimEnd',
+            isImage: false,
+            roundFade: true,
+          }))
+          .filter(Boolean),
+      }));
+    }
+  }
+
+  return {
+    ...clone(project),
+    clips: slicedClips,
+    videoTracks,
+    timelineStart: (Number(project.timelineStart) || 0) + localStart,
+    duration: Math.max(0, localEnd - localStart),
+    audioPlan,
+    audioOnly: slicedClips.length === 0,
+  };
+}

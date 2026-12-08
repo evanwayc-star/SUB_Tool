@@ -96,7 +96,7 @@ export function initPresetLibrary({ styleChanged }){
         </div>
       </div>
       ${itemsHtml}
-      ${getPresets().length?'':'<p class="preset-library-empty">在字幕樣式面板調整外觀後，按「存為常用」即可新增自訂樣式。</p>'}
+      ${getPresets().length?'':'<p class="preset-library-empty">尚無自訂樣式（可於樣式面板按「存為常用」新增）</p>'}
     </div>`;
   }
   // 保存/回滾屬於樣式庫；即使舊 dialog 已關閉，目前清單也不能保留失效索引。
@@ -214,7 +214,7 @@ export function initPresetLibrary({ styleChanged }){
         session.close({committed:true}); openPresetMgr();
       };
       const session = openModal('資料夾改名',
-        `<label>新名稱<input id="__presetFolderRen" value="${escapeHTML(oldG)}"></label>`,
+        `<div class="dlg-field"><label for="__presetFolderRen">資料夾名稱</label><input id="__presetFolderRen" value="${escapeHTML(oldG)}"></div>`,
         [{label:'確定',primary:true,enterDefault:true,act:()=>finish(true)},{label:'取消',act:()=>finish(false)}],
         {onDismiss:openPresetMgr});
       return;
@@ -347,11 +347,11 @@ export function initPresetLibrary({ styleChanged }){
       const groupOpts = groups.map(g => `<option value="${escapeHTML(g)}">`).join('');
 
       const session = openModal('編輯名稱與資料夾',
-        `<div style="font-size:13px;color:var(--text-dim);margin-bottom:4px">資料夾 (選填，可直接修改)</div>`+
-        `<input type="text" id="__presetGroupRen" list="__presetGroupListRen" value="${escapeHTML(p.group||'')}" style="width:100%;margin-bottom:12px;padding:7px;background:var(--panel2);color:var(--text);border:1px solid var(--border2);border-radius:4px;">`+
+        `<div class="dlg-stack">`+
+        `<div class="dlg-field"><label for="__presetGroupRen">資料夾（選填）</label><input type="text" id="__presetGroupRen" list="__presetGroupListRen" value="${escapeHTML(p.group||'')}"></div>`+
         `<datalist id="__presetGroupListRen">${groupOpts}</datalist>`+
-        `<div style="font-size:13px;color:var(--text-dim);margin-bottom:4px">樣式名稱</div>`+
-        `<input type="text" id="__presetNameRen" value="${escapeHTML(p.name)}" style="width:100%;margin-bottom:12px;padding:7px;background:var(--panel2);color:var(--text);border:1px solid var(--border2);border-radius:4px;">`,
+        `<div class="dlg-field"><label for="__presetNameRen">樣式名稱</label><input type="text" id="__presetNameRen" value="${escapeHTML(p.name)}"></div>`+
+        `</div>`,
         [
           { label: '儲存', primary: true, enterDefault: true, act: async () => {
             if (!session.isCurrent() || saving) return;

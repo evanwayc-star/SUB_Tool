@@ -9,7 +9,7 @@
    推導。播放用的逐聲道檔只提供控制狀態，交付永遠重新讀母素材 path。
 ============================================================================== */
 
-import { audioLimiterSnapshot } from '../shared/audio-loudness.cjs';
+import { audioLimiterSnapshot, audioMotherPath } from '../shared/audio-loudness.cjs';
 import { fixedFrameTime } from '../shared/clip-visual.cjs';
 
 const nonNeg = value => Math.max(0, Number(value) || 0);
@@ -249,7 +249,8 @@ class ProjectAudioInterpretation {
       const sourceId = source?.audioSourceId;
       if (typeof sourceId !== 'string' || !sourceId
         || !(placement.trimEnd > placement.trimStart) || placement.gain <= 0) continue;
-      const masterPath = typeof source.path === 'string' && source.path ? source.path : '';
+      const rawMotherPath = audioMotherPath(source);
+      const masterPath = typeof rawMotherPath === 'string' && rawMotherPath ? rawMotherPath : '';
       const routes = project.sourceMaps[sourceId]?.channels;
       if (!Array.isArray(routes) || !routes.length) continue;
       const sourceTracks = tracksBySource.get(sourceId) || new Map();

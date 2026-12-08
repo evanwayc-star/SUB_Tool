@@ -92,7 +92,9 @@ describe('Proxy GPU 管線與相容退路', () => {
 
   it('軟體與正式交付設定不受 GPU Proxy 策略污染，且相容轉檔／正式交付不使用 Windows DXVA2 auto 硬解', () => {
     expect(previewFallbackAllowed({ mode: 'software', encoder: 'libx264' }, { code: 'FFMPEG_EXIT', message: 'CUDA_ERROR_NO_DEVICE' })).toBe(false);
-    expect(value(deliveryVideoEncoderArgs('h264_nvenc', 8000), '-preset')).toBe('p4');
+    expect(value(deliveryVideoEncoderArgs('h264_nvenc', 8000), '-preset')).toBe('p6');
+    expect(value(deliveryVideoEncoderArgs('h264_nvenc', 8000), '-tune')).toBe('hq');
+    expect(value(deliveryVideoEncoderArgs('h264_nvenc', 8000), '-profile:v')).toBe('high');
     expect(deliveryVideoEncoderArgs('h264_nvenc', 8000)).not.toContain('scale_cuda');
     for (const enc of ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_videotoolbox', 'libx264']) {
       expect(deliveryVideoDecodeArgs(enc)).toEqual([]);

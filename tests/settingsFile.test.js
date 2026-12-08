@@ -28,7 +28,11 @@ function shortcutHandlers(root, fsModule = fs) {
 
 function settingsConsumers(settingsFile, fsModule = fs) {
   const source = fs.readFileSync(new URL('../electron/main.js', import.meta.url), 'utf8');
-  const directories = source.slice(source.indexOf('let _lastDirs = null;'), source.indexOf("ipcMain.handle('dialog:openMedia'"));
+  const dirEnd = source.indexOf('const nativeFileDialogRunner =');
+  const directories = source.slice(
+    source.indexOf('let _lastDirs = null;'),
+    dirEnd >= 0 ? dirEnd : source.indexOf("ipcMain.handle('dialog:openMedia'"),
+  );
   const recent = source.slice(source.indexOf('function loadRecentProjects()'), source.indexOf("ipcMain.handle('project:recentList'"));
   return vm.runInNewContext(`${directories}\n${recent}\n({ lastDir, rememberDir, loadRecentProjects, saveRecentProjects })`, {
     settingsFile, fs: fsModule, path,

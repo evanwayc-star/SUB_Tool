@@ -31,6 +31,7 @@ const paths = {
   scissors:'<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8 8 13 13 M8 16l13-13"/>',
   'scene-cut':'<rect x="2.5" y="5" width="6.5" height="14" rx="1"/><rect x="15" y="5" width="6.5" height="14" rx="1"/><path d="M12 2.5v19 M10 5l2-2.5 2 2.5 M10 19l2 2.5 2-2.5"/>',
   unlink:'<path d="m10 6 2-2a5 5 0 0 1 7 7l-2 2 M14 18l-2 2a5 5 0 0 1-7-7l2-2 M9 15l6-6 M3 3l3 3 M18 18l3 3"/>',
+  ripple:'<rect x="2.5" y="6" width="5.5" height="12" rx="1"/><rect x="10" y="6" width="4.5" height="12" rx="1"/><path d="M16.5 12h5 M19 9l2.5 3-2.5 3"/>',
   target:'<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v3 M12 20v3 M1 12h3 M20 12h3"/>',
   eye:'<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3 M12 14v3"/>',

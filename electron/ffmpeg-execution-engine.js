@@ -167,20 +167,21 @@ function deliveryVideoDecodeArgs() {
 
 function deliveryVideoEncoderArgs(encoderName, kbps) {
   const bitrate = `${kbps}k`;
-  const bufferSize = `${kbps * 2}k`;
-  const rateArgs = ['-b:v', bitrate, '-maxrate', bitrate, '-bufsize', bufferSize];
+  const maxBitrate = `${Math.round(kbps * 1.5)}k`;
+  const bufferSize = `${Math.round(kbps * 2)}k`;
+  const rateArgs = ['-b:v', bitrate, '-maxrate', maxBitrate, '-bufsize', bufferSize];
 
   switch (encoderName) {
     case 'h264_videotoolbox':
-      return ['-c:v', 'h264_videotoolbox', ...rateArgs, '-realtime', '1', '-allow_sw', '1'];
+      return ['-c:v', 'h264_videotoolbox', '-profile:v', 'high', ...rateArgs, '-allow_sw', '1'];
     case 'h264_nvenc':
-      return ['-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', ...rateArgs];
+      return ['-c:v', 'h264_nvenc', '-preset', 'p6', '-tune', 'hq', '-profile:v', 'high', '-rc', 'vbr', ...rateArgs];
     case 'h264_qsv':
-      return ['-c:v', 'h264_qsv', ...rateArgs];
+      return ['-c:v', 'h264_qsv', '-preset', 'medium', '-profile:v', 'high', ...rateArgs];
     case 'h264_amf':
-      return ['-c:v', 'h264_amf', '-rc', 'vbr_peak', ...rateArgs];
+      return ['-c:v', 'h264_amf', '-quality', 'quality', '-profile:v', 'high', '-rc', 'vbr_peak', ...rateArgs];
     default:
-      return ['-c:v', 'libx264', '-preset', 'veryfast', ...rateArgs];
+      return ['-c:v', 'libx264', '-preset', 'medium', '-profile:v', 'high', ...rateArgs];
   }
 }
 

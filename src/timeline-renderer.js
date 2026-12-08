@@ -27,7 +27,7 @@
 ============================================================================== */
 import { $, video, tlScroll, tlLayer, tlTracks, rulerCv } from './dom.js';
 import { fitScale } from './image-compositor-engine.js'; // 「符合視窗」與匯出共用同一條 contain 公式
-import { State, trackVisible, newTrack, syncTrackCount, isSel, cueSuffix, newVideoTrack, ensureVideoTrackCount, videoTrackVisible, resetVideoTracks, newId,
+import { State, trackVisible, newTrack, syncTrackCount, isSel, isClipSel, cueSuffix, newVideoTrack, ensureVideoTrackCount, videoTrackVisible, resetVideoTracks, newId,
   setSelection, deselect, pruneSelection, focusTrackKind, clearSelection } from './state.js';
 import { clamp, pad, escapeHTML, escapeHTMLWithSpaces } from './util.js';
 import { Media, Wave } from './media.js';
@@ -48,6 +48,7 @@ import {
   beginTimelineGestureLifecycle,
   planCueGesturePreview,
   planClipGesturePreview,
+  planClipGroupGesturePreview,
   planAudioGesturePreview,
 } from './timeline-gesture-transaction.js';
 import { hideCtx, showCueMenu, refreshOpenWaveMenu } from './menus.js';
@@ -60,10 +61,21 @@ import { effStyle } from './substyle.js';
 import { assetRange, externalSourceTime } from './external-audio.js';
 import { getProvisionalSourceWaveform } from './provisional-source-waveform.js';
 import { getActiveTimelineSceneCutTimes, clipTimelineSceneCuts } from './scene-cuts.js';
+import {
+  findHoveredTimelineSceneCut,
+  updateSceneCutHoverPreview,
+  hideSceneCutHoverPreview,
+} from './scene-cut-preview.js';
 
 import { on as _onEvent } from './events.js';
-import { selectClip, clearClipSelection } from './clip-model.js';
-_onEvent('clip:blocksChanged', ()=>renderClipBlocks());
+import { selectClip, selectClips, clearClipSelection } from './clip-model.js';
+function syncAudioClipSelectionClasses(){
+  if(!tlAtracks) return;
+  for(const el of tlAtracks.querySelectorAll('.audio-clip-block:not(.external-audio-block)')){
+    el.classList.toggle('selected', isClipSel(el.dataset.clipId));
+  }
+}
+_onEvent('clip:blocksChanged', ()=>{ renderClipBlocks(); syncAudioClipSelectionClasses(); });
 
 /* ===== 5. 時間軸 ====================================================== */
 import * as L from './timeline-interaction-engine.js';
@@ -588,7 +600,7 @@ function renderClipBlocks(){
       id: c.id,
       vtrack: v,
       active: c.id === Media.activeClipId,
-      selected: c.id === State.selectedClipId,
+      selected: isClipSel(c.id),
       locked: !!State.videoTracks[v]?.locked,
       x: timeToX(s),
       w: timeToX(e) - timeToX(s),
@@ -615,6 +627,7 @@ function renderClipBlocks(){
     });
   }
   paintClipBlocks(tlVtracks, displayList);
+  emit('scenecuts:panelRefresh');
 }
 /* 在片段區塊內畫該段音波：畫布覆蓋片段的【可視範圍】，x0abs＝畫布左緣的絕對時間軸 px；
    逐畫布像素以 xToTime 反推來源時間 → 取 peaks（縮放時畫布寬≤視窗，不會超過 canvas 上限）。 */
@@ -961,7 +974,7 @@ function renderAudioTrackRows(){
       const externalSelected=external&&State.selectedAudioClipId===c.id;
       const block=document.createElement('div');
       const isLocked=!!c.locked;
-      block.className='audio-clip-block'+(external?' external-audio-block':'')+(!external&&c.id===State.selectedClipId?' selected':'')+(external&&(externalSelected||Media.activeSource===c.audioSrc)?' selected':'')+(muted?' muted':'')+(isLocked?' locked':'');
+      block.className='audio-clip-block'+(external?' external-audio-block':'')+(!external&&isClipSel(c.id)?' selected':'')+(external&&(externalSelected||Media.activeSource===c.audioSrc)?' selected':'')+(muted?' muted':'')+(isLocked?' locked':'');
       block.style.left=x1+'px'; block.style.width=Math.max(6,x2-x1)+'px';
       block.dataset.clipId=c.id||'';
       block.dataset.audioAssetId=external?(c.id||c.audioSourceId||c.audioSrc||''):'';
@@ -1009,6 +1022,13 @@ function renderAudioTrackRows(){
           return;
         }
         if(external){ beginExternalAudioDrag(ev,c,entry,block); return; }
+        if(ev.button!==0) return;
+        const clip = Seq.byId(c.id);
+        if(clip){
+          startVideoClipPointerDown(ev, clip, null);
+          ev.stopPropagation();
+          return;
+        }
         ev.stopPropagation();
       });
       block.addEventListener('click',ev=>{
@@ -1016,8 +1036,6 @@ function renderAudioTrackRows(){
         ev.preventDefault();
         if(c.locked){ ev.stopPropagation(); return; }
         if(external) selectExternalAudioClip(c.id);
-        else selectClip(c.id);
-        if(!external) renderAudioTrackRows();
       });
       rowEl.appendChild(block);
     }
@@ -1442,6 +1460,7 @@ function drawTimeline(){
 }
 /* 時間軸捲動 */
 tlScroll?.addEventListener?.('scroll',()=>{
+  hideSceneCutHoverPreview();
   State.viewStart=tlScroll.scrollLeft/State.pxPerSec;
   drawRuler();drawWave();
   // 重新定位 layer 內容（sticky 已固定，重畫即可）
@@ -1484,7 +1503,7 @@ function beginRendererGesture(mode,{targets=[],context={}}={}){
           && tracks[target[trackField]||0]===trackOwners[target[trackField]||0]
           && !tracks[target[trackField]||0]?.locked)
         && (!context.isCopyDrag || !drag?.grp?.some(({c})=>tracks[c.track||0]?.locked)),
-      canCommit:()=>mode!=='clip-move' || !drag?.gesture.hasMoved() || Seq.canResolveOverlaps(drag.clip),
+      canCommit:()=>mode!=='clip-move' || !drag?.gesture.hasMoved() || (drag.rippleActive ? true : Seq.canResolveOverlaps(drag.grpClips || drag.clip)),
       clearSnapGuide:()=>updateSnapGuide(null),
       stopAutoScroll:stopTimelineAutoScroll,
       hideRubberBand:()=>{ $('tlRubber').style.display='none'; },
@@ -1504,35 +1523,165 @@ function beginRendererGesture(mode,{targets=[],context={}}={}){
   });
 }
 
-tlScroll?.addEventListener?.('mousedown',e=>{
-  if(e.button!==0)return;
+function collectClipRippleFollowers(grpClips){
+  const selSet = new Set(grpClips);
+  const byTrack = new Map();
+  for(const clip of grpClips){
+    const v = clip.vtrack || 0;
+    if(!byTrack.has(v)) byTrack.set(v, []);
+    byTrack.get(v).push(clip);
+  }
+  const followers = [];
+  let rippleMinDelta = -Infinity;
+  let rippleMaxDelta = Infinity;
+  for(const [v, selOnTrack] of byTrack){
+    const trackClips = Seq.trackClips(v).sort((a,b) => a.offset - b.offset);
+    const firstSelOffset = Math.min(...selOnTrack.map(c => c.offset));
+    let leftBound = 0;
+    for(const other of trackClips){
+      if(selSet.has(other)) continue;
+      if(other.offset < firstSelOffset - 1e-6){
+        leftBound = Math.max(leftBound, Seq.clipEnd(other));
+      }
+    }
+    rippleMinDelta = Math.max(rippleMinDelta, leftBound - firstSelOffset);
+
+    let lastMovingEnd = Math.max(...selOnTrack.map(c => Seq.clipEnd(c)));
+    for(const other of trackClips){
+      if(selSet.has(other) || other.offset < firstSelOffset - 1e-6) continue;
+      if(other.locked){
+        rippleMaxDelta = Math.min(rippleMaxDelta, other.offset - lastMovingEnd);
+        break;
+      }
+      followers.push(other);
+      lastMovingEnd = Math.max(lastMovingEnd, Seq.clipEnd(other));
+    }
+  }
+  return { followers, rippleMinDelta, rippleMaxDelta };
+}
+
+function startVideoClipPointerDown(e, c, clipEl){
   if(drag) cancelTimelineDrag();
   hideCtx();
-  /* 影片序列區塊：拖曳=移動 offset、拖左右邊緣=修剪 in/out（不可與相鄰影片重疊） */
-  const clipEl=e.target.closest('.clip-block');
-  if(clipEl){
-    const c=Seq.byId(clipEl.dataset.clipId); if(!c)return;
-    if(c.locked || State.videoTracks[c.vtrack||0]?.locked){
-      beginLockedMediaScrub(e);
-      return;
-    } // 鎖定軌：保留選取、不允許編輯，但仍可點擊定位播放點
-    const mode=e.target.classList.contains('edge')?(e.target.classList.contains('l')?'clip-l':'clip-r'):'clip-move'; // 需在 selectClip 重繪前判斷（用 e.target 的 class）
-    selectClip(c.id); // 點擊即選取（非破壞性，先做——不受存檔守衛擋住）
-    if(!isProjectGuardDone()){ ensureProjectSaved(); e.preventDefault(); return; } // 拖曳/修剪前先存檔
-    if(e.detail<2) jklReset(); // 播放中拖動影片區塊 → 先暫停（映射不可邊播邊變）
+  if(!c) return;
+  if(c.locked || State.videoTracks[c.vtrack||0]?.locked){
+    beginLockedMediaScrub(e);
+    return;
+  } // 鎖定軌：保留選取、不允許編輯，但仍可點擊定位播放點
+  const mode = (clipEl && e.target.classList.contains('edge'))
+    ? (e.target.classList.contains('l') ? 'clip-l' : 'clip-r')
+    : 'clip-move';
+  const isCtrl = e.ctrlKey || e.metaKey;
+  const isShift = e.shiftKey;
+  const isPlainClick = !isCtrl && !isShift && !e.altKey;
+
+  if(mode !== 'clip-move'){
+    selectClip(c.id);
+    if(!isProjectGuardDone()){ ensureProjectSaved(); e.preventDefault(); return; }
+    if(e.detail<2) jklReset();
     const nb=Seq.neighborBounds(c);
-    // selectClip 內 renderClipBlocks() 已把原 clipEl 重建成新節點；必須重抓，否則拖曳更新的是脫離 DOM 的孤兒（框不動、只有波形動）
     const liveEl=(tlVtracks&&tlVtracks.querySelector(`.clip-block[data-clip-id="${c.id}"]`))||clipEl;
     drag={mode, clip:c, clipEl:liveEl, startX:e.clientX, startY:e.clientY, startScroll:tlScroll.scrollLeft,
       os:c.offset, oin:c.in, oout:c.out, ov:c.vtrack||0,
       ofadeSourceOffset:c.fadeSourceOffset, ofadeSourceLength:c.fadeSourceLength,
-      leftLim:nb.lo, rightLim:(nb.hi===Infinity?Infinity:nb.hi+Seq.len(c)), // 右鄰左緣（時間軸）
+      leftLim:nb.lo, rightLim:(nb.hi===Infinity?Infinity:nb.hi+Seq.len(c)),
       nb, snaps:[...snapTargets(new Set()), ...Seq.snapEdges(c.id)],
       gesture:beginRendererGesture(mode,{targets:[{target:c,fields:['offset','in','out','vtrack','fadeSourceOffset','fadeSourceLength']}],context:{
         startPoint:{x:e.clientX,y:e.clientY},
-        modifiers:{alt:e.altKey,ctrl:e.ctrlKey||e.metaKey,shift:e.shiftKey},
-      }}),};
+        modifiers:{alt:e.altKey,ctrl:isCtrl,shift:isShift},
+      }})};
     e.preventDefault(); return;
+  }
+
+  const alreadySelected = isClipSel(c.id);
+  const shiftRangeOnClick = isShift && !isCtrl && !!State.selectedClipId && State.selectedClipId !== c.id;
+  const toggleOnClickRelease = isCtrl;
+  const selectOnPlainClickRelease = isPlainClick && alreadySelected;
+
+  if(!isProjectGuardDone()){
+    if(isPlainClick && !alreadySelected) selectClip(c.id);
+    ensureProjectSaved(); e.preventDefault(); return;
+  }
+  if(isPlainClick && !alreadySelected) selectClip(c.id);
+  if(e.detail<2) jklReset();
+
+  const selectedIds = (isClipSel(c.id) && State.selectedClipIds.length > 1)
+    ? [...State.selectedClipIds]
+    : [c.id];
+  const grpClips = selectedIds
+    .map(id => Seq.byId(id))
+    .filter(item => item && !item.locked && !State.videoTracks[item.vtrack||0]?.locked);
+  if(!grpClips.length) grpClips.push(c);
+
+  const { followers, rippleMinDelta, rippleMaxDelta } = collectClipRippleFollowers(grpClips);
+  const allClips = [...grpClips, ...followers];
+  const grpById = new Map();
+  const clipElById = new Map();
+  const audioElById = new Map();
+  for(const clip of allClips){
+    grpById.set(clip.id, clip);
+    const vEl = tlVtracks?.querySelector(`.clip-block[data-clip-id="${clip.id}"]`) || null;
+    if(vEl) clipElById.set(clip.id, vEl);
+    const aEls = tlAtracks ? [...tlAtracks.querySelectorAll(`.audio-clip-block:not(.external-audio-block)[data-clip-id="${clip.id}"]`)] : [];
+    if(aEls.length) audioElById.set(clip.id, aEls);
+  }
+  const origSelected = grpClips.map(clip => ({
+    id: clip.id, offset: clip.offset, in: clip.in, out: clip.out, speed: clip.speed, vtrack: clip.vtrack || 0, length: Seq.len(clip),
+  }));
+  const origFollowers = followers.map(clip => ({
+    id: clip.id, offset: clip.offset, in: clip.in, out: clip.out, speed: clip.speed, vtrack: clip.vtrack || 0, length: Seq.len(clip),
+  }));
+  const baseSnaps = snapTargets(new Set());
+  const snapsNormal = [...baseSnaps, ...Seq.snapEdges(grpClips.map(item => item.id))];
+  const snapsRipple = [...baseSnaps, ...Seq.snapEdges(allClips.map(item => item.id))];
+
+  drag = {
+    mode: 'clip-move',
+    clip: c,
+    clipEl: clipElById.get(c.id) || clipEl,
+    grpClips,
+    followers,
+    grpById,
+    clipElById,
+    audioElById,
+    origSelected,
+    origFollowers,
+    rippleMinDelta,
+    rippleMaxDelta,
+    rippleActive: Boolean(State.clipRippleMove) !== Boolean(isShift),
+    shiftKey: isShift,
+    shiftRangeOnClick,
+    toggleOnClickRelease,
+    selectOnPlainClickRelease,
+    startX: e.clientX,
+    startY: e.clientY,
+    startScroll: tlScroll.scrollLeft,
+    os: c.offset,
+    ov: c.vtrack || 0,
+    snapsNormal,
+    snapsRipple,
+    snaps: snapsNormal,
+    gesture: beginRendererGesture('clip-move', {
+      targets: allClips.map(clip => ({ target: clip, fields: ['offset', 'vtrack'] })),
+      context: {
+        startPoint: { x: e.clientX, y: e.clientY },
+        modifiers: { alt: e.altKey, ctrl: isCtrl, shift: isShift },
+      },
+    }),
+  };
+  e.preventDefault();
+}
+
+tlScroll?.addEventListener?.('mousedown',e=>{
+  if(e.button!==0)return;
+  if(drag) cancelTimelineDrag();
+  hideCtx();
+  /* 影片序列區塊：拖曳=移動 offset（支援多選與波紋移動）、拖左右邊緣=修剪 in/out */
+  const clipEl=e.target.closest('.clip-block');
+  if(clipEl){
+    const c=Seq.byId(clipEl.dataset.clipId); if(!c)return;
+    startVideoClipPointerDown(e, c, clipEl);
+    return;
   }
   const overlap=e.target.closest('.cue-overlap');
   let block=e.target.closest('.cue-block');
@@ -1631,9 +1780,9 @@ tlScroll?.addEventListener?.('mousedown',e=>{
     tlTracks.querySelectorAll('.cue-overlap').forEach(el=>el.style.display='none'); // P3：拖曳開始隱藏重疊一次（拖曳期間不重建），免每 frame 全掃
     e.preventDefault(); return;
   }
-  if(y<tracksTop()){ // 時間尺 + 波形帶：拖曳移動播放點
+  if(y<=RULER_H){ // 時間尺：拖曳移動播放點
     // 備註標記點擊偵測（時間尺範圍內 ±9px）
-    if(y<=RULER_H && State.notes.length){
+    if(State.notes.length){
       const hitNote=State.notes.find(n=>Math.abs(timeToX(n.time)-x)<=9);
       if(hitNote){
         const now=performance.now();
@@ -1646,7 +1795,7 @@ tlScroll?.addEventListener?.('mousedown',e=>{
         e.preventDefault(); return;
       }
     }
-    if(y<=RULER_H && State.sceneCutGuides){
+    if(State.sceneCutGuides){
       const cutTimes=getActiveTimelineSceneCutTimes();
       const hitCut=cutTimes.find(ct=>Math.abs(timeToX(ct)-x)<=6);
       if(hitCut!=null){
@@ -1663,7 +1812,9 @@ tlScroll?.addEventListener?.('mousedown',e=>{
       modifiers:{alt:e.altKey,ctrl:e.ctrlKey||e.metaKey,shift:e.shiftKey},
     }})}; e.preventDefault(); return;
   }
-  drag={mode:'rubber',startX:e.clientX,startY:e.clientY,startScroll:tlScroll.scrollLeft,x0:x,y0:y,additive:e.ctrlKey||e.metaKey,
+  const vH = vtracksHeight();
+  const startArea = y < RULER_H + vH ? 'video' : (y < tracksTop() ? 'audio' : 'sub');
+  drag={mode:'rubber',startArea,startX:e.clientX,startY:e.clientY,startScroll:tlScroll.scrollLeft,x0:x,y0:y,additive:e.ctrlKey||e.metaKey,
     gesture:beginRendererGesture('rubber',{context:{startPoint:{x:e.clientX,y:e.clientY},modifiers:{ctrl:e.ctrlKey||e.metaKey}}})};
   e.preventDefault();
 });
@@ -1751,6 +1902,55 @@ const _handleDragUpdate = (e) => {
   let dt=(e.clientX-drag.startX + (tlScroll.scrollLeft - drag.startScroll))/State.pxPerSec;
   /* ---- 影片序列區塊拖曳 ---- */
   if(drag.gesture.kind==='clip'){
+    if(drag.mode==='clip-move'){
+      const shiftNow = typeof e.shiftKey === 'boolean' ? e.shiftKey : !!drag.shiftKey;
+      drag.shiftKey = shiftNow;
+      const ripple = Boolean(State.clipRippleMove) !== Boolean(shiftNow);
+      drag.rippleActive = ripple;
+      const targetTrackDelta = clipTrackFromY(e.clientY) - drag.ov;
+      const plan = planClipGroupGesturePreview({
+        selected: drag.origSelected,
+        followers: drag.origFollowers,
+        deltaTime: dt,
+        targetTrackDelta,
+        videoTrackCount: vtrackCount(),
+        lockedTracks: State.videoTracks.map(t => !!t?.locked),
+        ripple,
+        rippleMinDelta: drag.rippleMinDelta,
+        rippleMaxDelta: drag.rippleMaxDelta,
+        snaps: ripple ? drag.snapsRipple : drag.snapsNormal,
+        snapThreshold: currentThr,
+        snapFrame,
+        frameStep,
+      });
+      updateSnapGuide(plan.snapTarget);
+      for(const item of plan.items){
+        const clip = drag.grpById.get(item.id);
+        if(!clip) continue;
+        clip.offset = item.offset;
+        clip.vtrack = item.vtrack;
+        const x1 = timeToX(clip.offset), x2 = timeToX(Seq.clipEnd(clip));
+        const w = Math.max(6, x2 - x1);
+        const vEl = drag.clipElById.get(item.id);
+        if(vEl){
+          vEl.style.left = x1 + 'px';
+          vEl.style.width = w + 'px';
+          if(tlVtracks){
+            const row = tlVtracks.querySelector(`.vtrack-row[data-vtrack="${clip.vtrack||0}"]`);
+            if(row && vEl.parentElement !== row) row.appendChild(vEl);
+          }
+        }
+        const aEls = drag.audioElById.get(item.id);
+        if(aEls){
+          for(const aEl of aEls){
+            aEl.style.left = x1 + 'px';
+            aEl.style.width = w + 'px';
+          }
+        }
+      }
+      drawWave();
+      return;
+    }
     const c=drag.clip;
     const targetTrack=clipTrackFromY(e.clientY);
     const plan=planClipGesturePreview({
@@ -1778,10 +1978,6 @@ const _handleDragUpdate = (e) => {
     updateSnapGuide(plan.snapTarget);
     const x1=timeToX(c.offset), x2=timeToX(Seq.clipEnd(c));
     drag.clipEl.style.left=x1+'px'; drag.clipEl.style.width=Math.max(6,x2-x1)+'px';
-    if(drag.mode==='clip-move'&&tlVtracks){
-      const row=tlVtracks.querySelector(`.vtrack-row[data-vtrack="${c.vtrack||0}"]`);
-      if(row&&drag.clipEl.parentElement!==row) row.appendChild(drag.clipEl);
-    }
     drawWave();
     return;
   }
@@ -1875,9 +2071,36 @@ function updateSnapGuide(snTime = null) {
 }
 
 tlLayer?.addEventListener?.('mousemove', e => {
-  if (drag) return; // dragging handles its own snap guide
+  if (drag) {
+    hideSceneCutHoverPreview();
+    return; // dragging handles its own snap guide
+  }
   const rect = tlLayer.getBoundingClientRect();
   const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  const vH = vtracksHeight();
+  const hoveredCut = !window._ctxOpen
+    ? findHoveredTimelineSceneCut({
+        x,
+        y,
+        rulerHeight: RULER_H,
+        vtracksHeight: vH,
+        isOnTrimEdge: Boolean(e.target?.closest?.('.edge')),
+        timeToX,
+      })
+    : null;
+  if (hoveredCut != null) {
+    updateSnapGuide(hoveredCut);
+    updateSceneCutHoverPreview({
+      cutTime: hoveredCut,
+      cutClientX: rect.left + timeToX(hoveredCut),
+      anchorTopClientY: rect.top + RULER_H + vH,
+      minTopClientY: rect.top + RULER_H,
+      scrollRect: tlScroll?.getBoundingClientRect?.() || null,
+    });
+    return;
+  }
+  hideSceneCutHoverPreview();
   const t = xToTime(x);
   const currentThr = e.altKey ? 0 : 8 / State.pxPerSec;
   const snaps = snapTargets(new Set());
@@ -1886,6 +2109,7 @@ tlLayer?.addEventListener?.('mousemove', e => {
   else updateSnapGuide(null);
 });
 tlLayer?.addEventListener?.('mouseleave', () => {
+  hideSceneCutHoverPreview();
   if (!drag) updateSnapGuide(null);
 });
 
@@ -1967,38 +2191,105 @@ window.addEventListener('mouseup',e=>{
       const currentX0 = drag.x0 - (tlScroll.scrollLeft - drag.startScroll);
       const x1=clamp(e.clientX-rect.left,0,viewportW()), y1=e.clientY-rect.top;
       const ta=xToTime(Math.min(currentX0,x1)), tb=xToTime(Math.max(currentX0,x1));
-      const sc=tracksScrollTop();
-      const rowA=yToTrack(Math.max(0,Math.min(drag.y0,y1)-tracksTop()+sc));
-      const rowB=yToTrack(Math.max(0,Math.max(drag.y0,y1)-tracksTop()+sc));
-      const hit=State.cues.filter(c=>!State.tracks[c.track||0]?.locked&&c.timed!==false&&(c.track||0)>=rowA&&(c.track||0)<=rowB&&c.end>=ta&&c.start<=tb).map(c=>c.id);
-      const picked = drag.additive
-        ? [...State.selectedIds, ...hit.filter(id=>!State.selectedIds.includes(id))]
-        : hit;
-      setSelection({ kind:'sub', ids:picked });
-      State.activeEdge='start';
-      refreshSelectionUI();
+      const yMin=Math.min(drag.y0,y1), yMax=Math.max(drag.y0,y1);
+      if(drag.startArea==='video' || drag.startArea==='audio'){
+        const hitSet = new Set();
+        const vH = vtracksHeight();
+        if(vH > 0 && yMax >= RULER_H && yMin <= RULER_H + vH){
+          const N = vtrackCount();
+          for(let v=0; v<N; v++){
+            if(State.videoTracks[v]?.locked) continue;
+            const top = RULER_H + vtrackTop(v);
+            const bot = top + vtrackH(v);
+            if(yMax >= top && yMin <= bot){
+              for(const c of State.clips){
+                if((c.vtrack||0)===v && !c.locked && Seq.clipEnd(c)>=ta && c.offset<=tb) hitSet.add(c.id);
+              }
+            }
+          }
+        }
+        const aTop = RULER_H + vH;
+        const aBot = tracksTop();
+        if(tlAtracks && aBot > aTop && yMax >= aTop && yMin <= aBot){
+          const rbLeft = rect.left + Math.min(currentX0, x1);
+          const rbRight = rect.left + Math.max(currentX0, x1);
+          const rbTop = rect.top + yMin;
+          const rbBot = rect.top + yMax;
+          for(const el of tlAtracks.querySelectorAll('.audio-clip-block:not(.external-audio-block)')){
+            const br = el.getBoundingClientRect();
+            if(br.right >= rbLeft && br.left <= rbRight && br.bottom >= rbTop && br.top <= rbBot){
+              const c = Seq.byId(el.dataset.clipId);
+              if(c && !c.locked && !State.videoTracks[c.vtrack||0]?.locked) hitSet.add(c.id);
+            }
+          }
+        }
+        const hitIds = [...hitSet];
+        const picked = drag.additive
+          ? [...new Set([...(State.selectedClipIds||[]), ...hitIds])]
+          : hitIds;
+        if(picked.length) selectClips(picked);
+        else if(!drag.additive) clearClipSelection();
+      }else{
+        const sc=tracksScrollTop();
+        const rowA=yToTrack(Math.max(0,yMin-tracksTop()+sc));
+        const rowB=yToTrack(Math.max(0,yMax-tracksTop()+sc));
+        const hit=State.cues.filter(c=>!State.tracks[c.track||0]?.locked&&c.timed!==false&&(c.track||0)>=rowA&&(c.track||0)<=rowB&&c.end>=ta&&c.start<=tb).map(c=>c.id);
+        const picked = drag.additive
+          ? [...State.selectedIds, ...hit.filter(id=>!State.selectedIds.includes(id))]
+          : hit;
+        setSelection({ kind:'sub', ids:picked });
+        State.activeEdge='start';
+        refreshSelectionUI();
+        clearClipSelection(); // 框選字幕時取消影片段選取
+      }
     }else{
       // 點時間軸空白：跳轉（Shift 時保留選取）
-      const sc=tracksScrollTop();
-      const tkIdx=yToTrack(Math.max(0,drag.y0-tracksTop()+sc));
-      if(tkIdx>=0){ focusTrackKind('sub', tkIdx); } // 類別與「哪一軌」是同一條不變量，一次寫入
-      
+      if(drag.startArea==='video'){
+        focusTrackKind('video', clipTrackFromY(e.clientY));
+      }else if(drag.startArea==='audio'){
+        focusTrackKind('audio');
+      }else{
+        const sc=tracksScrollTop();
+        const tkIdx=yToTrack(Math.max(0,drag.y0-tracksTop()+sc));
+        if(tkIdx>=0){ focusTrackKind('sub', tkIdx); } // 類別與「哪一軌」是同一條不變量，一次寫入
+      }
       requestPointerSeek(xToTime(e.clientX-rect.left)); updatePlayhead(); emit('render:videoSub');
       if(!e.shiftKey){
         deselect('sub'); State.activeEdge='start';
         clearClipSelection();
-        refreshSelectionUI(); $('stSel').textContent='';
+        deselect('audio');
+        refreshSelectionUI(); const st=$('stSel'); if(st) st.textContent='';
       }
     }
     refreshTrackGutterActive();
-    if(drag.gesture.hasMoved()) clearClipSelection(); // 框選字幕時取消影片段選取
   }else if(drag.gesture.kind==='clip'){
     const moved=drag.gesture.hasMoved(), m=drag.mode, c=drag.clip;
-    if(!moved){ selectClip(c.id); return; } // 未拖動＝點選該影片段（高亮，供上下鍵/Del）
-    Seq.commitSourceExtent(c);
-    if(m==='clip-move'){ Seq.resolveOverlaps(c); Seq.compact(); } // 自由拖放：同軌連鎖右推；收斂空的頂部視訊軌
-    Seq.sort(); Seq.recomputeDuration();
-    recordHistory(m==='clip-move'?('移動影片：'+c.name):('修剪影片：'+c.name));
+    if(!moved){
+      if(m==='clip-move'){
+        if(drag.toggleOnClickRelease) selectClip(c.id, { additive:true });
+        else if(drag.shiftRangeOnClick) selectClip(c.id, { range:true });
+        else if(drag.selectOnPlainClickRelease || !isClipSel(c.id)) selectClip(c.id);
+      }else{
+        selectClip(c.id);
+      }
+      return;
+    } // 未拖動＝點選該影片段（高亮，供上下鍵/Del）
+    if(m==='clip-move'){
+      const movedClips = drag.grpClips || [c];
+      for(const clip of movedClips) Seq.commitSourceExtent(clip);
+      if(!drag.rippleActive){
+        Seq.resolveOverlaps(movedClips);
+        Seq.compact();
+      }
+      Seq.sort(); Seq.recomputeDuration();
+      const count = movedClips.length;
+      const prefix = drag.rippleActive ? '連鎖移動影片' : '移動影片';
+      recordHistory(count > 1 ? `${prefix}（${count} 段）` : `${prefix}：${c.name}`);
+    }else{
+      Seq.commitSourceExtent(c);
+      Seq.sort(); Seq.recomputeDuration();
+      recordHistory('修剪影片：'+c.name);
+    }
     // 幾何變了 → 以目前播放頭重新解析映射（active clip 可能移走/縮短成間隙）
     Media.seek(Math.min(Media.displayTime(), State.duration||0));
     emit('render:videoSub'); emit('mpv:refreshSubs');
@@ -2038,6 +2329,15 @@ window.addEventListener('mouseup',e=>{
 
 window.addEventListener('blur',cancelTimelineDrag);
 window.addEventListener('pointercancel',cancelTimelineDrag,true);
+const _syncClipRippleShift = (e) => {
+  if(e.key !== 'Shift' || !drag || drag.mode !== 'clip-move' || !drag.gesture?.hasMoved() || !drag.lastEvent) return;
+  const nextShift = e.type === 'keydown';
+  if(drag.shiftKey === nextShift) return;
+  drag.shiftKey = nextShift;
+  _handleDragUpdate({ clientX: drag.lastEvent.clientX, clientY: drag.lastEvent.clientY, shiftKey: nextShift });
+};
+window.addEventListener('keydown', _syncClipRippleShift);
+window.addEventListener('keyup', _syncClipRippleShift);
 }
 
 /* 滾輪縮放（Ctrl）/ 平移 / 逐格 */

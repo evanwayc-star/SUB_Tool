@@ -28,6 +28,7 @@ function sandbox() {
 function instance(directory, profile) {
   const handlers = new Map();
   const context = vm.createContext({
+    IS_DIALOG_HELPER: false,
     fs, path, ExportLease, os: { tmpdir: () => directory }, Date: { now: () => 1770000000000 },
     app: { getPath: () => path.join(directory, profile), on: (event, handler) => handlers.set(event, handler) },
     mpvHost: { dispose() {} }, mediaIntakeRuntime: { close: () => Promise.resolve(),

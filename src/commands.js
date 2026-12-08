@@ -4,11 +4,11 @@
    深層模組：集中註冊並派送全專案指令，直接串接各領域核心模組。
    ============================================================================== */
 import { emit } from './events.js';
-import { State, IS_DESKTOP, DESK } from './state.js';
+import { State, IS_DESKTOP, DESK, saveConfig } from './state.js';
 import { Media } from './media.js';
 import { AudioRouting } from './audio-routing.js';
 import { runVideoExportCommand } from './export-job-engine.js';
-import { showToast, openModal, closeModal, togglePanel, closePanel, openCacheDialog, openSearchPanel } from './ui.js';
+import { showToast, setStatus, openModal, closeModal, togglePanel, closePanel, openCacheDialog, openSearchPanel } from './ui.js';
 import { showSettingsModal } from './settings.js';
 import { showProjectSettings } from './project-settings.js';
 import { openStatusErrorReport } from './status-error-report.js';
@@ -55,6 +55,9 @@ import {
   startSceneCutDetection,
   stopSceneCutDetection,
   clearSceneCutDisplay,
+  addSceneCutAtPlayhead,
+  removeSceneCutAtPlayhead,
+  splitClipsBySceneCuts,
 } from './scene-cut-panel.js';
 import {
   doAddTrack,
@@ -138,6 +141,23 @@ function createCommands() {
       if (typeof Media.detachClipAudio !== 'function') { showToast('影音解除連結功能尚未就緒'); return; }
       void Media.detachClipAudio(id);
     },
+    'toggle-clip-ripple': () => {
+      State.clipRippleMove = !State.clipRippleMove;
+      const btn = $('clipRippleBtn');
+      if (btn) {
+        btn.classList.toggle('primary', State.clipRippleMove);
+        btn.setAttribute('aria-pressed', String(State.clipRippleMove));
+        const lbl = btn.querySelector('.lbl');
+        if (lbl) lbl.textContent = State.clipRippleMove ? '連鎖移動' : '僅移選取';
+      }
+      saveConfig();
+      setStatus(
+        State.clipRippleMove
+          ? '影片移動模式：連鎖移動（拖曳與 Backspace 時後面同軌片段一起移動；按住 Shift 暫時僅移選取）'
+          : '影片移動模式：僅移選取（拖曳與 Backspace 時只移動選取項目；按住 Shift 暫時連鎖移動）',
+        'ok'
+      );
+    },
 
     // Timecode
     'fps-convert': showFpsConvertDialog,
@@ -210,6 +230,9 @@ function createCommands() {
     'scene-cut-clear': () => clearSceneCutDisplay(),
     'scene-cut-prev': () => jumpToSceneCut(-1),
     'scene-cut-next': () => jumpToSceneCut(1),
+    'scene-cut-add': () => addSceneCutAtPlayhead(),
+    'scene-cut-remove': () => removeSceneCutAtPlayhead(),
+    'scene-cut-split-clips': () => splitClipsBySceneCuts(),
 
     // Mixer
     'mixer': () => { togglePanel('mixerPanel'); renderMixer(); },

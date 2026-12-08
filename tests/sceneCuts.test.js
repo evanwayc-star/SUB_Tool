@@ -7,12 +7,20 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   normalizeProjectSceneCuts,
   projectSceneCutsToTimeline,
+  clipTimelineSceneCuts,
   findNearestSceneCutWithinFrames,
   getSceneCutJump,
   clearDetectedSceneCuts,
+  addManualSceneCutAtTimelineTime,
+  removeSceneCutAtTimelineTime,
+  planSceneCutClipSplits,
   auditShotChanges,
   planShotChangeAlignments,
 } from '../src/scene-cuts.js';
+import {
+  resolveSceneCutComparisonTargets,
+  resetSceneCutPreviewCache,
+} from '../src/scene-cut-preview.js';
 import { buildVideoClipMenu } from '../src/timeline-context-menu-model.js';
 
 const require = createRequire(import.meta.url);
@@ -27,7 +35,7 @@ const {
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-let State, History, Project, validateProjectIntegrity, migrateProjectSchema, alignTrackShotChanges;
+let State, setSelection, deselect, Media, History, Project, validateProjectIntegrity, migrateProjectSchema, alignTrackShotChanges;
 
 beforeAll(async () => {
   const parsed = new DOMParser().parseFromString(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8'), 'text/html');
@@ -53,7 +61,8 @@ beforeAll(async () => {
       stat: vi.fn().mockResolvedValue({ exists: false }),
     },
   });
-  ({ State } = await import('../src/state.js'));
+  ({ State, setSelection, deselect } = await import('../src/state.js'));
+  ({ Media } = await import('../src/media.js'));
   const { on } = await import('../src/events.js');
   const histMod = await import('../src/history.js');
   History = histMod.History;
@@ -203,6 +212,355 @@ describe('scene-cuts 時間域映射、專案持久化與導航', () => {
 
     expect(buildVideoClipMenu({ isImage: true, canDetectSceneCuts: true }).some(i => i.id === 'detect_scene_cuts')).toBe(false);
     expect(buildVideoClipMenu({ frozen: true, canDetectSceneCuts: true }).some(i => i.id === 'detect_scene_cuts')).toBe(false);
+
+    // 播放點新增／刪除切點與依切點切分片段選單項目
+    let added = 0, removed = 0, splitAll = 0;
+    const unlockedMenu = buildVideoClipMenu(
+      {
+        name: 'trailer.mp4',
+        locked: false,
+        canDetectSceneCuts: true,
+        canAddSceneCutAtPlayhead: true,
+        sceneCutSplitCount: 12,
+      },
+      {
+        addSceneCutAtPlayhead: () => { added += 1; },
+        splitAtSceneCuts: () => { splitAll += 1; },
+      },
+    );
+    unlockedMenu.find(i => i.id === 'add_scene_cut_at_playhead').act();
+    unlockedMenu.find(i => i.id === 'split_at_scene_cuts').act();
+    expect(added).toBe(1);
+    expect(splitAll).toBe(1);
+    expect(unlockedMenu.find(i => i.id === 'split_at_scene_cuts')?.label).toContain('12 處');
+
+    // 鎖定軌仍允許管理播放點切鏡標記，但不顯示片段切分
+    const lockedWithCut = buildVideoClipMenu(
+      { name: 'trailer.mp4', locked: true, hasSceneCutAtPlayhead: true, sceneCutSplitCount: 5 },
+      { removeSceneCutAtPlayhead: () => { removed += 1; } },
+    );
+    expect(lockedWithCut.some(i => i.id === 'split_at_scene_cuts')).toBe(false);
+    lockedWithCut.find(i => i.id === 'remove_scene_cut_at_playhead').act();
+    expect(removed).toBe(1);
+  });
+
+  it('支援手動新增與刪除鏡頭切點（含未偵測起手、變速映射、靈敏度保留與 Undo/Redo）', () => {
+    Object.assign(State, {
+      fps: 24,
+      dropFrame: false,
+      videoTracks: [{ name: '視訊軌 1', visible: true, locked: false }],
+      clips: [
+        // 2x 變速修剪片段：時間軸 [10, 14] 對應來源 [2, 10]
+        { id: 'c-edit', name: 'trailer.mp4', path: 'D:/trailer.mp4', dur: 20, in: 2, out: 10, offset: 10, speed: 2, reverse: false, vtrack: 0, primary: true },
+      ],
+      sceneCuts: [],
+      sceneCutSensitivity: 'low',
+      sceneCutGuides: false,
+    });
+    deselect('video');
+    History.reset();
+
+    // 片段外與邊界禁止新增
+    expect(addManualSceneCutAtTimelineTime(5.0).status).toBe('no-clip');
+    expect(addManualSceneCutAtTimelineTime(10.0).status).toBe('near-edge');
+
+    // 在時間軸 11.5s 新增手動切點 -> 來源時間 = 2 + (11.5 - 10) * 2 = 5.0s
+    const addRes = addManualSceneCutAtTimelineTime(11.5);
+    expect(addRes.ok).toBe(true);
+    expect(addRes.sourceTime).toBeCloseTo(5.0, 5);
+    expect(State.sceneCutGuides).toBe(true);
+    // 手動切點分數為 1，在嚴格（low）靈敏度下依然可見
+    expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([11.5]);
+
+    // 同格重複新增應回報 already-exists
+    expect(addManualSceneCutAtTimelineTime(11.5).status).toBe('already-exists');
+
+    // 刪除切點（容許播放點 ±2 格內命中）
+    const remRes = removeSceneCutAtTimelineTime(11.5 + 1 / 24, { maxFrames: 2 });
+    expect(remRes.ok).toBe(true);
+    expect(projectSceneCutsToTimeline()).toEqual([]);
+    expect(State.sceneCuts).toEqual([]);
+
+    // Ctrl+Z 復原刪除 -> 切點回來；再 Ctrl+Z 復原新增 -> 回到空狀態；Ctrl+Shift+Z 重做
+    History.undo();
+    expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([11.5]);
+    History.undo();
+    expect(projectSceneCutsToTimeline()).toEqual([]);
+    History.redo();
+    expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([11.5]);
+  });
+
+  it('一鍵依切點切分片段：支援快速閃切、選取範圍限定、保留接縫切鏡標記，且單次 Ctrl+Z 完整復原', () => {
+    Object.assign(State, {
+      fps: 25, // 1 格 = 0.04s
+      dropFrame: false,
+      duration: 20,
+      videoTracks: [{ name: '視訊軌 1', visible: true, locked: false }],
+      clips: [
+        {
+          id: 'tlr-1',
+          name: 'RedShoes_TLR.mp4',
+          path: 'D:/RedShoes_TLR.mp4',
+          dur: 12,
+          in: 0,
+          out: 12,
+          offset: 0,
+          speed: 1,
+          reverse: false,
+          vtrack: 0,
+          primary: true,
+          audioSourceId: 'src-tlr-1',
+        },
+        {
+          id: 'tlr-2',
+          name: 'Bonus.mp4',
+          path: 'D:/Bonus.mp4',
+          dur: 8,
+          in: 0,
+          out: 8,
+          offset: 12,
+          speed: 1,
+          reverse: false,
+          vtrack: 0,
+          primary: false,
+          audioSourceId: 'src-tlr-2',
+        },
+      ],
+      sceneCuts: [
+        // 含間隔僅 0.12s（3 格 < 0.2s）的預告片快速閃切
+        { path: 'D:/RedShoes_TLR.mp4', name: 'RedShoes_TLR.mp4', cuts: [{ t: 3.0, s: 0.9 }, { t: 3.12, s: 0.85 }, { t: 8.0, s: 0.92 }] },
+        { path: 'D:/Bonus.mp4', name: 'Bonus.mp4', cuts: [{ t: 4.0, s: 0.88 }] },
+      ],
+      sceneCutSensitivity: 'medium',
+      sceneCutGuides: true,
+    });
+    deselect('video');
+    History.reset();
+
+    // 選取第一段影片時，僅切分選取片段（3 個切點 -> 切成 4 段），第二段維持原狀
+    setSelection({ kind: 'video', ids: ['tlr-1'] });
+    expect(planSceneCutClipSplits().scope).toBe('selected');
+    expect(planSceneCutClipSplits().cutCount).toBe(3);
+
+    const res = Media.splitClipsAtSceneCuts();
+    expect(res).toMatchObject({ ok: true, splitCount: 3, segmentCount: 4, clipCount: 1 });
+    expect(State.clips).toHaveLength(5); // tlr-1 變 4 段 + tlr-2 仍為 1 段
+
+    const tlrSegments = State.clips.filter(c => c.path === 'D:/RedShoes_TLR.mp4');
+    expect(tlrSegments.map(c => [c.offset, c.in, c.out])).toEqual([
+      [0, 0, 3.0],
+      [3.0, 3.0, 3.12],
+      [3.12, 3.12, 8.0],
+      [8.0, 8.0, 12],
+    ]);
+    // 所有切出段落皆共用原音來源
+    expect(tlrSegments.every(c => c.audioSrc === 'video' && c.audioSourceId === 'src-tlr-1' || c.primary)).toBe(true);
+    // 已切開的各段內部不再殘留未切虛線，但時間軸整體切鏡刻度（含接縫 3.0, 3.12, 8.0 與第二段 16.0）完整保留
+    expect(tlrSegments.every(c => clipTimelineSceneCuts(c).length === 0)).toBe(true);
+    expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([3.0, 3.12, 8.0, 16.0]);
+
+    // 單次 History.undo() 必須原子復原全部 4 段回原本單一片段（不可需按 3 次）
+    History.undo();
+    expect(State.clips).toHaveLength(2);
+    expect(State.clips[0]).toMatchObject({ id: 'tlr-1', offset: 0, in: 0, out: 12 });
+
+    // Redo 重新切回 5 段
+    History.redo();
+    expect(State.clips).toHaveLength(5);
+  });
+
+  it('頂部選單列不再包含還原備份按鈕 (#browserDrafts)', () => {
+    const htmlText = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+    expect(htmlText).not.toContain('id="browserDrafts"');
+    expect(htmlText).not.toContain('還原備份');
+  });
+
+  it('切鏡面板按鈕與時間尺 (#rulerCanvas) 右鍵選單完整串接手動增刪切點與一鍵切分片段', async () => {
+    const { initSceneCutPanel, renderSceneCutPanel, addSceneCutAtPlayhead, removeSceneCutAtPlayhead, splitClipsBySceneCuts } = await import('../src/scene-cut-panel.js');
+    await import('../src/menus.js');
+    initSceneCutPanel();
+
+    Object.assign(State, {
+      fps: 25,
+      dropFrame: false,
+      duration: 10,
+      viewStart: 0,
+      pxPerSec: 100,
+      videoTracks: [{ name: '視訊軌 1', visible: true, locked: false }],
+      clips: [{
+        id: 'dom-clip-1',
+        name: 'Demo.mp4',
+        path: 'D:/Demo.mp4',
+        dur: 10,
+        in: 0,
+        out: 10,
+        offset: 0,
+        speed: 1,
+        reverse: false,
+        vtrack: 0,
+        primary: true,
+        audioSourceId: 'src-demo',
+      }],
+      sceneCuts: [],
+      sceneCutSensitivity: 'medium',
+      sceneCutGuides: true,
+    });
+    deselect('video');
+    History.reset();
+    renderSceneCutPanel();
+
+    // 面板按鈕初始狀態：有影片時可新增切點，尚無切點時刪除與切分皆停用
+    expect(document.getElementById('sceneCutAddBtn').disabled).toBe(false);
+    expect(document.getElementById('sceneCutRemoveBtn').disabled).toBe(true);
+    expect(document.getElementById('sceneCutSplitBtn').disabled).toBe(true);
+
+    // 透過播放點新增切點（2.0s）
+    const origDisplayTime = Media.displayTime;
+    Media.displayTime = () => 2.0;
+    try {
+      expect(addSceneCutAtPlayhead().ok).toBe(true);
+      expect(document.getElementById('sceneCutRemoveBtn').disabled).toBe(false);
+      expect(document.getElementById('sceneCutSplitBtn').disabled).toBe(false);
+      expect(document.getElementById('sceneCutSplitBtn').textContent).toContain('1');
+
+      // 時間尺 (#rulerCanvas) 空白處（clientX=500 -> 5.0s）右鍵新增第 2 個切點
+      const tlLayer = document.getElementById('tlLayer');
+      const rulerCanvas = document.getElementById('rulerCanvas');
+      vi.spyOn(tlLayer, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 1000, height: 300 });
+      rulerCanvas.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 12 }));
+      const rulerAdd = document.querySelector('#ctxmenu [data-menu-id="ruler_add_scene_cut"]');
+      expect(rulerAdd).not.toBeNull();
+      rulerAdd.click();
+      expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([2.0, 5.0]);
+      expect(document.getElementById('sceneCutSplitBtn').textContent).toContain('2');
+
+      // 時間尺對準 2.0s 切點（clientX=200）按右鍵 -> 刪除該切點
+      rulerCanvas.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 12 }));
+      const rulerRemove = document.querySelector('#ctxmenu [data-menu-id="ruler_remove_scene_cut"]');
+      expect(rulerRemove).not.toBeNull();
+      rulerRemove.click();
+      expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([5.0]);
+
+      // 播放點移到 5.0s 驗證刪除後再復原，最後一鍵切分片段
+      Media.displayTime = () => 5.0;
+      expect(removeSceneCutAtPlayhead().ok).toBe(true);
+      expect(projectSceneCutsToTimeline()).toEqual([]);
+      History.undo();
+      expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([5.0]);
+
+      const splitRes = splitClipsBySceneCuts();
+      expect(splitRes).toMatchObject({ ok: true, splitCount: 1, segmentCount: 2 });
+      expect(State.clips).toHaveLength(2);
+      // 切分完畢後已無未切分的內部切點，按鈕自動停用防重切
+      expect(document.getElementById('sceneCutSplitBtn').disabled).toBe(true);
+    } finally {
+      Media.displayTime = origDisplayTime;
+    }
+  });
+
+  it('切點懸停雙格比對：精準映射切點前一格（藍框）與切點當格（紅框），支援已切開接縫、防抖節流與快取秒開', async () => {
+    vi.useFakeTimers();
+    const clipFrameCalls = [];
+    window.subtool.clipFrame = vi.fn(async req => {
+      clipFrameCalls.push(req);
+      return { ok: true, path: `${req.path}@${req.time.toFixed(6)}.png`, time: req.time, width: 1920, height: 1080 };
+    });
+    window.subtool.fileURL = vi.fn(async p => `subtool-local://frame/${encodeURIComponent(p)}`);
+
+    try {
+      await import('../src/timeline-renderer.js');
+      resetSceneCutPreviewCache();
+
+      // 驗證已切開接縫（Segment A 0..55s + Segment B 55..100s，24fps）：
+      // 切點 55.0s（第 1320 格，時碼 00:00:55:00），前一格為第 1319 格（時碼 00:00:54:23）
+      Object.assign(State, {
+        fps: 24,
+        dropFrame: false,
+        duration: 100,
+        viewStart: 50,
+        pxPerSec: 100, // 55.0s 位於 x = (55 - 50) * 100 = 500px
+        videoTracks: [{ name: '視訊軌 1', visible: true, locked: false }],
+        clips: [
+          { id: 'seg-a', name: 'ShotA.mp4', path: 'D:/ShotA.mp4', dur: 60, in: 0, out: 55, offset: 0, speed: 1, reverse: false, vtrack: 0 },
+          { id: 'seg-b', name: 'ShotB.mp4', path: 'D:/ShotB.mp4', dur: 50, in: 10, out: 55, offset: 55, speed: 1, reverse: false, vtrack: 0 },
+        ],
+        sceneCuts: [
+          { path: 'D:/ShotA.mp4', name: 'ShotA.mp4', cuts: [{ t: 55.0, s: 1 }] },
+          { path: 'D:/ShotB.mp4', name: 'ShotB.mp4', cuts: [{ t: 20.0, s: 0.9 }] }, // timeline 65.0s -> x = 1500px
+        ],
+        sceneCutSensitivity: 'medium',
+        sceneCutGuides: true,
+      });
+
+      const targets = resolveSceneCutComparisonTargets(55.0);
+      expect(targets.cutFrame).toBe(1320);
+      expect(targets.prev).toMatchObject({
+        frame: 1319,
+        timecode: '00:00:54:23',
+        clipId: 'seg-a',
+        motherPath: 'D:/ShotA.mp4',
+      });
+      expect(targets.curr).toMatchObject({
+        frame: 1320,
+        timecode: '00:00:55:00',
+        clipId: 'seg-b',
+        motherPath: 'D:/ShotB.mp4',
+      });
+      // 前一格取樣落在 ShotA 第 1319 格內側 (54 + 23.25/24)；切點格取樣落在 ShotB 起點 in=10 第 0 格內側 (10 + 0.25/24)
+      expect(targets.prev.sourceTime).toBeCloseTo((1319 + 0.25) / 24, 5);
+      expect(targets.curr.sourceTime).toBeCloseTo(10 + 0.25 / 24, 5);
+
+      const tlLayer = document.getElementById('tlLayer');
+      const tlScroll = document.getElementById('tlScroll');
+      const previewEl = document.getElementById('sceneCutHoverPreview');
+      const prevImg = document.getElementById('sceneCutHoverPrevImg');
+      const currImg = document.getElementById('sceneCutHoverCurrImg');
+      vi.spyOn(tlLayer, 'getBoundingClientRect').mockReturnValue({ left: 40, top: 200, right: 1240, bottom: 500, width: 1200, height: 300 });
+      vi.spyOn(tlScroll, 'getBoundingClientRect').mockReturnValue({ left: 40, top: 200, right: 1240, bottom: 500, width: 1200, height: 300 });
+
+      // 1. 快速滑過切點（< 75ms 內移開）不觸發任何 FFmpeg clipFrame 解碼
+      tlLayer.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 40 + 500, clientY: 210 }));
+      expect(previewEl.hidden).toBe(false);
+      expect(document.getElementById('sceneCutHoverPrevTc').textContent).toBe('00:00:54:23');
+      expect(document.getElementById('sceneCutHoverCurrTc').textContent).toBe('00:00:55:00');
+      await vi.advanceTimersByTimeAsync(30);
+      tlLayer.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 40 + 300, clientY: 210 }));
+      expect(previewEl.hidden).toBe(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(clipFrameCalls).toHaveLength(0);
+
+      // 2. 滑鼠停留在 55:00 切點標記上達 75ms -> 自動載入藍框（前一格）與紅框（切點格）雙畫面
+      tlLayer.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 40 + 502, clientY: 212 }));
+      expect(previewEl.hidden).toBe(false);
+      expect(previewEl.querySelector('.sc-hover-card.is-prev')).not.toBeNull();
+      expect(previewEl.querySelector('.sc-hover-card.is-curr')).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(80);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(clipFrameCalls).toHaveLength(2);
+      expect(prevImg.hidden).toBe(false);
+      expect(currImg.hidden).toBe(false);
+      expect(prevImg.getAttribute('src')).toContain(encodeURIComponent('D:/ShotA.mp4'));
+      expect(currImg.getAttribute('src')).toContain(encodeURIComponent('D:/ShotB.mp4'));
+      // 預覽視窗始終位於時間尺下方，不覆蓋上方 mpv 播放區
+      expect( parseInt(previewEl.style.top, 10) ).toBeGreaterThanOrEqual(200 + 26);
+
+      // 3. 移開隱藏，再次停駐同一切點直接命中記憶體 LRU 快取（0ms 同步顯示，不再重複呼叫 clipFrame）
+      tlLayer.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+      expect(previewEl.hidden).toBe(true);
+
+      tlLayer.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 40 + 500, clientY: 212 }));
+      expect(previewEl.hidden).toBe(false);
+      expect(prevImg.hidden).toBe(false);
+      expect(currImg.hidden).toBe(false);
+      expect(clipFrameCalls).toHaveLength(2);
+    } finally {
+      resetSceneCutPreviewCache();
+      delete window.subtool.clipFrame;
+      delete window.subtool.fileURL;
+      vi.useRealTimers();
+    }
   });
 
   it('切鏡防跨鏡檢查精準區分跨鏡違規、安全前收與刻意長跨鏡字幕，並無重疊批次對齊且支援復原', () => {

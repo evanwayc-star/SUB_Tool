@@ -16,6 +16,7 @@ const spies = vi.hoisted(() => ({
   closeModal: vi.fn(() => { modalState.generation++; }),
   openOutputSettings: vi.fn(),
   openDeliveryOutputSettings: vi.fn(),
+  loadFonts: vi.fn(),
 }));
 
 const mediaMock = vi.hoisted(() => ({
@@ -33,7 +34,7 @@ vi.mock('../src/substyle.js', async (importOriginal) => {
   const actual = await importOriginal();
   return {
     ...actual,
-    ASS_PLAY_RES: { x: 1920, y: 1080 }, getAllPresets: () => [], loadFonts: vi.fn(),
+    ASS_PLAY_RES: { x: 1920, y: 1080 }, getAllPresets: () => [], loadFonts: spies.loadFonts,
   };
 });
 vi.mock('../src/project-intake-engine.js', () => ({ buildSubtitleImportPlan: vi.fn() }));
@@ -714,5 +715,57 @@ describe('匯出交付清單', () => {
     document.querySelector('#evAddRowBtn').click();
     expect(document.querySelector('#evRowCount').textContent).toBe('2 項');
     expect(document.activeElement.matches('button, select')).toBe(false);
+  });
+
+  it('支援在對話框切換「各個片段獨立匯出」與「將空白區塊當作切割點」並獨立排入佇列', async () => {
+    State.exportIn = null;
+    State.exportOut = null;
+    State.clips = [
+      { id: 'c1', name: '片段1', path: 'C:/master/program.mov', in: 0, out: 5, offset: 0, vtrack: 0 },
+      { id: 'c2', name: '片段2', path: 'C:/master/program.mov', in: 5, out: 8, offset: 10, vtrack: 0 },
+      { id: 'c3', name: '片段3', path: 'C:/master/program.mov', in: 8, out: 12, offset: 13, vtrack: 0 },
+    ];
+    State.duration = 17;
+
+    await showExportVideoDialog();
+    await vi.waitFor(() => expect(document.querySelector('.ev-outdir')).not.toBeNull());
+
+    const preview = document.getElementById('evSplitPreview');
+    expect(preview.hidden).toBe(true);
+
+    // 切換為「將各個片段獨立匯出」（3 段）
+    document.querySelector('[data-split-mode="clips"]').click();
+    expect(preview.hidden).toBe(false);
+    expect(document.querySelectorAll('.delivery-split-chip')).toHaveLength(3);
+    expect(document.getElementById('evRowCount').textContent).toBe('1 組規格（共 3 個檔案）');
+    expect(document.querySelector('.delivery-split-name-hint').textContent).toContain('_01.mp4 ～');
+    expect(document.querySelector('.delivery-split-name-hint').textContent).toContain('_03.mp4');
+
+    // 切換為「將空白區塊當作切割點」（c2 與 c3 緊貼合併 -> 2 段）
+    document.querySelector('[data-split-mode="gaps"]').click();
+    expect(document.querySelectorAll('.delivery-split-chip')).toHaveLength(2);
+    expect(document.getElementById('evRowCount').textContent).toBe('1 組規格（共 2 個檔案）');
+
+    const dir = document.querySelector('.ev-outdir');
+    dir.value = 'D:/交付';
+    dir.dispatchEvent(new Event('input', { bubbles: true }));
+    window.subtool.exportVideo.mockImplementation(async job => `id-${job.defaultName}`);
+
+    await spies.openModal.mock.calls.at(-1)[2].find(b => b.id === 'evSubmitBtn').act();
+    expect(window.subtool.exportVideo).toHaveBeenCalledTimes(2);
+    const jobs = window.subtool.exportVideo.mock.calls.map(([j]) => j);
+    expect(jobs[0].defaultName).toMatch(/_01\.mp4$/);
+    expect(jobs[1].defaultName).toMatch(/_02\.mp4$/);
+    expect(jobs.map(j => j.duration)).toEqual([5, 7]);
+  });
+
+  it('開啟匯出影片對話框時先等待 loadFonts 完成，確保字幕字型家族、字級度量與底色量測與編輯模式一致', async () => {
+    let finishFonts;
+    spies.loadFonts.mockImplementationOnce(() => new Promise(resolve => { finishFonts = resolve; }));
+    const opening = showExportVideoDialog();
+    expect(spies.openModal).not.toHaveBeenCalled();
+    finishFonts();
+    await opening;
+    expect(spies.openModal).toHaveBeenCalledTimes(1);
   });
 });

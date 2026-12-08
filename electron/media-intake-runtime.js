@@ -32,6 +32,23 @@ function matchesWaveEvidence(wave, evidence) {
 const SOURCE_CACHE_VERSION = 'source-v3';
 const PORTABLE_SOURCE_FORMAT = SOURCE_CACHE_VERSION + '-sha256';
 const SHARED_FILE_SOURCE_FORMAT = 'source-v4-shared-file';
+const METADATA_RETRY_DELAYS = [25, 50, 100, 200];
+const METADATA_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const metadataRetryWait = new Int32Array(new SharedArrayBuffer(4));
+
+function waitMetadataRetry(ms) {
+  try { Atomics.wait(metadataRetryWait, 0, 0, ms); } catch (_) {}
+}
+
+function retryMetadataSync(work) {
+  for (let attempt = 0; ; attempt++) {
+    try { return work(attempt); }
+    catch (error) {
+      if (!METADATA_RETRY_CODES.has(error?.code) || attempt >= METADATA_RETRY_DELAYS.length) throw error;
+      waitMetadataRetry(METADATA_RETRY_DELAYS[attempt]);
+    }
+  }
+}
 
 function cacheKeyFor(src) {
   // v3 隔離未對齊影片來源 PTS 的舊音訊／Proxy；母素材取樣規則保持單一 owner。
@@ -419,14 +436,15 @@ function createMediaIntakeRuntime(options = {}) {
     error.code = 'CACHE_DIRECTORY_CHANGED';
     return error;
   }
-  function checkPublicationDirectory(dir, owner, sourceContent, sourceRequired) {
+  function checkPublicationDirectory(dir, owner, sourceContent, sourceRequired, { allowMissingReceipt = false } = {}) {
     const before = cacheDirectoryOwner(dir);
     if (owner && !sameCacheDirectory(owner, before)) throw cacheDirectoryChanged();
     const current = inspectCacheDirectory(dir);
     if (current.error === 'CACHE_PATH_ESCAPE') throw cachePathEscape();
+    const receiptCleared = allowMissingReceipt && !!current.metadataMissing && !current.sourceContent;
     if ((current.error && !current.metadataMissing)
       || (current.sourceContent && !sameSourceContent(current.sourceContent, sourceContent))
-      || (sourceRequired && !sameSourceContent(current.sourceContent, sourceContent))
+      || (sourceRequired && !receiptCleared && !sameSourceContent(current.sourceContent, sourceContent))
       || !sameCacheDirectory(before, cacheDirectoryOwner(dir))) throw cacheDirectoryChanged();
     return { owner: before, current };
   }
@@ -462,20 +480,29 @@ function createMediaIntakeRuntime(options = {}) {
         || !withinCachePath(directory, file)) throw cachePathEscape();
       return file;
     };
-    const actual = await resolveCurrent(), file = await fsp.open(actual, 'r');
-    try {
-      const currentPath = await resolveCurrent();
-      const [opened, current] = await Promise.all([file.stat({ bigint: true }), fsp.stat(currentPath, { bigint: true })]);
-      if (canonicalCachePath(actual) !== canonicalCachePath(currentPath)
-        || opened.dev !== current.dev || opened.ino !== current.ino) throw cachePathEscape();
-      return file;
-    } catch (error) { await file.close(); throw error; }
+    for (let attempt = 0; ; attempt++) {
+      let file;
+      try {
+        const actual = await resolveCurrent();
+        file = await fsp.open(actual, 'r');
+        const currentPath = await resolveCurrent();
+        const [opened, current] = await Promise.all([file.stat({ bigint: true }), fsp.stat(currentPath, { bigint: true })]);
+        if (canonicalCachePath(actual) !== canonicalCachePath(currentPath)
+          || opened.dev !== current.dev || opened.ino !== current.ino) throw cachePathEscape();
+        return file;
+      } catch (error) {
+        if (file) await file.close();
+        if (!METADATA_RETRY_CODES.has(error?.code) || attempt >= METADATA_RETRY_DELAYS.length) throw error;
+        await delay(METADATA_RETRY_DELAYS[attempt]);
+      }
+    }
   }
   function checkCacheComponent(root, file) {
     let candidate = file;
     for (;;) {
       try {
-        if (!withinCachePath(root, fs.realpathSync(candidate))) throw cachePathEscape();
+        const resolved = retryMetadataSync(() => fs.realpathSync(candidate));
+        if (!withinCachePath(root, resolved)) throw cachePathEscape();
         return;
       } catch (error) {
         if (!['ENOENT', 'ENOTDIR'].includes(error.code)) throw error;
@@ -588,8 +615,12 @@ function createMediaIntakeRuntime(options = {}) {
     try {
       verify();
       fs.writeFileSync(temporaryPath, JSON.stringify(raw));
-      verify();
-      fs.renameSync(temporaryPath, metaPath);
+      // Windows/SMB 上另一端正讀取同名 index 或 receipt 時，rename 可能遇到暫時性分享拒絕；
+      // 每次重試前都重跑 verify()，避免在等待期間換入其他目錄或母素材。
+      retryMetadataSync(() => {
+        verify();
+        fs.renameSync(temporaryPath, metaPath);
+      });
     } catch (error) {
       try { fs.unlinkSync(temporaryPath); } catch (ignored) {}
       throw error;
@@ -667,7 +698,19 @@ function createMediaIntakeRuntime(options = {}) {
       const realDirectory = realCacheDirectory(dir);
       const receipt = path.join(dir, 'source-' + sourceKey + '.json');
       checkCacheComponent(realDirectory, receipt);
-      writeRawMeta(receipt, { sourceContent, sourceKey, ...(sharedSourceKey ? { sharedSourceKey } : {}) }, verify);
+      const payload = { sourceContent, sourceKey, ...(sharedSourceKey ? { sharedSourceKey } : {}) };
+      // 若既有 receipt 已含完全相同的來源與共享身分，略過多餘的 SMB 暫存寫入與 rename 覆蓋。
+      try {
+        const existing = JSON.parse(retryMetadataSync(() => fs.readFileSync(receipt, 'utf8')));
+        if (existing && typeof existing === 'object' && !Array.isArray(existing)
+          && existing.sourceKey === payload.sourceKey
+          && existing.sharedSourceKey === payload.sharedSourceKey
+          && sameSourceContent(existing.sourceContent, payload.sourceContent)) {
+          verify();
+          return;
+        }
+      } catch (_) {}
+      writeRawMeta(receipt, payload, verify);
     } catch (error) {
       // 唯讀的共享快取仍可直接播放；下次跨工作階段再驗證，不複製或重轉 Proxy。
       try { options.log?.('[cache] portable binding not saved:', error.code || error.message); } catch (ignored) {}
@@ -703,9 +746,11 @@ function createMediaIntakeRuntime(options = {}) {
       for (const entry of metadataEntries(bounded ? readCleanupEntries(dir) : fs.readdirSync(dir, { withFileTypes: true }))) {
         const file = path.join(dir, entry.file);
         try {
-          checkCacheComponent(realDirectory, file);
-          if (fs.statSync(file).size > 1024 * 1024) throw new Error('快取 metadata 過大');
-          const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+          const raw = retryMetadataSync(() => {
+            checkCacheComponent(realDirectory, file);
+            if (fs.statSync(file).size > 1024 * 1024) throw new Error('快取 metadata 過大');
+            return JSON.parse(fs.readFileSync(file, 'utf8'));
+          });
           if (raw?.sourceContent && !validSourceContent(raw.sourceContent)) { uncertain = true; continue; }
           if (acceptedRecord(entry, raw)) records.push({ ...entry, raw });
         } catch (error) {
@@ -826,13 +871,15 @@ function createMediaIntakeRuntime(options = {}) {
     return hit;
   }
 
-  function readCache(src, audio, needsProxy, key = cacheKeyFor(src), sourceSharedKey) {
+  function readCache(src, audio, needsProxy, key = cacheKeyFor(src), sourceSharedKey, preferredContent = null) {
     const portable = portableHits.get(key);
     let shared;
     const sharedKey = sourceSharedKey || (() => {
       if (shared === undefined) shared = sharedSourceFingerprintSync(src);
       return shared;
     });
+    const partialScore = hit => (needsProxy && hit.meta.proxy ? 8 : 0)
+      + (hit.meta.channels.length ? 4 : 0) + (hit.meta.wave ? 2 : 0);
     let partial = null;
     for (const dir of cacheCandidates(src, key)) {
       if (!canUseCacheCandidate(dir)) continue;
@@ -845,7 +892,9 @@ function createMediaIntakeRuntime(options = {}) {
       if (coversAudioRequest(hit.meta, audio) && (!needsProxy || hit.meta.proxy)) {
         try { grantManagedCleanupRoot(dir, verify); return hit; } catch (_) { continue; }
       }
-      if (!partial) partial = { hit, verify };
+      if (preferredContent && hit.sourceContent && !sameSourceContent(hit.sourceContent, preferredContent)) continue;
+      const score = partialScore(hit);
+      if (!partial || score > partial.score) partial = { hit, verify, score };
     }
     if (partial) { try { grantManagedCleanupRoot(partial.hit.dir, partial.verify); } catch (_) { return null; } }
     return partial?.hit || null;
@@ -940,6 +989,7 @@ function createMediaIntakeRuntime(options = {}) {
       // 本機 strict key 或同一 NAS 檔案的共享證據可沿用已完成全文驗證。
       // 僅相鄰 sidecar 能使用共享證據；複製檔、其他 NAS 與舊收據仍讀全文。
       let verifiedPartial = null;
+      let verifiedPartialScore = -1;
       for (const candidate of candidates) {
         try { candidate.verifyRoot(); } catch (_) { continue; }
         const hit = inspectCacheDirectory(candidate.dir, audio);
@@ -953,7 +1003,14 @@ function createMediaIntakeRuntime(options = {}) {
         if (!hit.sourceKeys.includes(sourceKey) && !(shared && hit.sharedSourceKeys.includes(shared))) continue;
         check(); candidate.verifyRoot();
         if (!coversAudioRequest(hit.meta, audio) || (needsProxy && !hit.meta.proxy)) {
-          verifiedPartial ||= candidate;
+          // 優先保留已具備可重用 Proxy/聲道/波形的候選，同分時沿用 direct 桶，避免受目錄列舉順序影響。
+          const score = (needsProxy && hit.meta.proxy ? 8 : 0)
+            + (hit.meta.channels.length ? 4 : 0) + (hit.meta.wave ? 2 : 0)
+            + (direct && canonicalCachePath(candidate.dir) === canonicalCachePath(direct.dir) ? 1 : 0);
+          if (score > verifiedPartialScore) {
+            verifiedPartial = candidate;
+            verifiedPartialScore = score;
+          }
           continue;
         }
         bindSource(candidate.dir, candidate.sourceContent);
@@ -970,6 +1027,14 @@ function createMediaIntakeRuntime(options = {}) {
     // Waveform-first lookup can reuse an existing receipt, but must never begin
     // a full mother-source hash just to discover whether an old wave exists.
     if (knownOnly) return { sourceKey, sourceContent: null, sharedSourceKey: sharedSourceKey || null };
+    // 若 direct 本身已是經核對的 NAS 共享檔案證據（例如掃描期間暫時略過它），直接重核並沿用，
+    // 不退回讀取整份大型 NAS 母素材全文，也不以 SHA-256 格式反向寫入 shared-file 目錄造成衝突。
+    if (direct && knownContent?.format === SHARED_FILE_SOURCE_FORMAT
+      && isSidecarCandidate(src, direct.dir) && knownContent.sharedSourceKey === sharedKey()
+      && !candidates.some(candidate => candidate.sourceContent.format === PORTABLE_SOURCE_FORMAT)) {
+      bindSource(direct.dir, knownContent);
+      return { sourceKey, sourceContent: knownContent, sharedSourceKey: sharedKey() };
+    }
     // A new NAS sidecar stays with the original file on its share. Use its
     // bounded witness immediately; copied SHA publications still take the
     // full verification path to preserve existing portable artifacts.
@@ -1017,7 +1082,10 @@ function createMediaIntakeRuntime(options = {}) {
     }
     check();
     const sourceContent = { format: PORTABLE_SOURCE_FORMAT, size: fs.statSync(src).size, sha256 };
-    if (direct && (!sameSourceContent(direct.sourceContent, sourceContent) || !direct.sourceKeys.includes(sourceKey))) {
+    if (direct && (!direct.sourceContent
+      || (sameSourceContent(direct.sourceContent, sourceContent)
+        && (!direct.sourceKeys.includes(sourceKey)
+          || (isSidecarCandidate(src, direct.dir) && !direct.sharedSourceKeys.includes(sharedKey())))))) {
       if (!isSidecarCandidate(src, direct.dir) || sidecarAuthority(src)) bindSource(direct.dir, sourceContent);
     }
     if (!directComplete) {
@@ -1039,7 +1107,12 @@ function createMediaIntakeRuntime(options = {}) {
     if (!direct && !portableHits.has(sourceKey)) {
       // 先保存已完成的全文驗證；之後取消／轉檔失敗不能讓大型 NAS
       // 母素材在重開時又被完整讀取。receipt 不等於產物完成紀錄。
-      bindSource(writeCacheDir(src), sourceContent);
+      bindSource(writeCacheDir(src, sourceContent), sourceContent);
+    } else if (direct && !portableHits.has(sourceKey)
+      && direct.sourceContent?.format === SHARED_FILE_SOURCE_FORMAT
+      && isSidecarCandidate(src, direct.dir) && direct.sourceContent.sharedSourceKey === sharedKey()) {
+      bindSource(direct.dir, direct.sourceContent);
+      return { sourceKey, sourceContent: direct.sourceContent, sharedSourceKey: sharedKey() };
     }
     return { sourceKey, sourceContent, sharedSourceKey: sharedSourceKey || null };
   }
@@ -1075,7 +1148,7 @@ function createMediaIntakeRuntime(options = {}) {
     }
   }
 
-  function writeCacheDir(src) {
+  function writeCacheDir(src, expectedSourceContent = null) {
     const key = cacheKeyFor(src), portable = portableHits.get(key);
     const central = cacheRoot();
     // 測試或嵌入式 caller 若尚未建立中央根，只能為本次獨占建立的目錄登記；
@@ -1086,7 +1159,8 @@ function createMediaIntakeRuntime(options = {}) {
     }
     const admitted = dir => {
       const hit = inspectSourceCache(dir, [], key, portable, false, src);
-      return !hit.error || hit.metadataMissing;
+      return (!hit.error && (!expectedSourceContent || !hit.sourceContent
+        || sameSourceContent(hit.sourceContent, expectedSourceContent))) || hit.metadataMissing;
     };
     for (const dir of cacheCandidates(src, key)) {
       let sidecar = null;
@@ -2434,7 +2508,7 @@ function createMediaIntakeRuntime(options = {}) {
     const video = description?.video || null;
     const audioSources = Array.isArray(audio) ? audio : [];
     const sourceKey = cacheKeyFor(src);
-    const hit = readCache(src, audioSources, needsProxy, sourceKey);
+    const hit = readCache(src, audioSources, needsProxy, sourceKey, undefined, portable?.sourceContent || null);
     // A player's failed path is only compared with the inspected publication.
     // It never selects a file to open or remove, and a newer writer wins.
     if (hit?.meta.proxy && hit.meta.proxy === failedProxy) hit.meta.proxy = null;
@@ -2481,7 +2555,7 @@ function createMediaIntakeRuntime(options = {}) {
     // A warm lookup can lose its files while awaiting admission. Do not create
     // or certify a replacement until the caller has described that source.
     if (buildProxy && options.describeVideo && !video) return { needsVideoDescription: true };
-    const dir = hit && !copyCompleted ? hit.dir : writeCacheDir(src);
+    const dir = hit && !copyCompleted ? hit.dir : writeCacheDir(src, portable?.sourceContent || null);
     if (description && cacheKeyFor(src) !== description.sourceKey) {
       throw new Error('母素材在轉檔期間變更，請重新載入');
     }
@@ -2494,9 +2568,10 @@ function createMediaIntakeRuntime(options = {}) {
     const outputDir = path.join(dir, 'generation-' + crypto.randomBytes(12).toString('hex'));
     fs.mkdirSync(outputDir);
     const outputOwner = cacheDirectoryOwner(outputDir);
+    let allowMissingReceipt = false;
     const verifyPublication = () => {
       assertSource();
-      const current = checkPublicationDirectory(dir, directoryOwner, portable.sourceContent, sourceRequired);
+      const current = checkPublicationDirectory(dir, directoryOwner, portable.sourceContent, sourceRequired, { allowMissingReceipt });
       if (!sameCacheDirectory(outputOwner, cacheDirectoryOwner(outputDir))) throw cacheDirectoryChanged();
       return current;
     };
@@ -2551,6 +2626,11 @@ function createMediaIntakeRuntime(options = {}) {
       reusedSizes.set(wave, Number(continuousWave.waveEvidence.size));
       if (wave !== continuousWave.wave) waveCopy = { source: continuousWave.wave, destination: wave };
     }
+    // 僅在本次轉檔未重用目標目錄內任何舊產物（全部由目前未變母素材新產於私有 outputDir）時，
+    // 才允許輔助收據遺失後繼續發布；只要重用任何目錄舊件或目錄出現其他/未知 metadata，仍一律拒絕。
+    const reusesDirectoryArtifacts = !copyCompleted
+      && [...reusedSizes.keys()].some(file => !withinCachePath(outputDir, file) && file !== continuousWave?.wave);
+    allowMissingReceipt = !reusesDirectoryArtifacts;
     const meta = { proxy, channels, wave };
     const proxyProfileVersion = buildProxy ? PREVIEW_PROXY_PROFILE : hit?.proxyProfileVersion;
     const args = buildIngestArgs({

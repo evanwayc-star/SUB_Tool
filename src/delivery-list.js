@@ -36,6 +36,16 @@ export function extensionFor(format) {
   return getDeliveryFormatOption(format)?.extension || '.mp4';
 }
 
+/** 分段匯出時在副檔名前補上補零序號（如 `_01`、`_02`）。 */
+export function formatSplitDeliveryName(baseName, segmentNumber, totalSegments = 1) {
+  const raw = String(baseName || '').trim();
+  if (!raw) return '';
+  const digits = Math.max(2, String(Math.max(1, Math.trunc(Number(totalSegments) || 1))).length);
+  const tag = `_${String(Math.max(1, Math.trunc(Number(segmentNumber) || 1))).padStart(digits, '0')}`;
+  const dot = raw.lastIndexOf('.');
+  return dot > 0 ? `${raw.slice(0, dot)}${tag}${raw.slice(dot)}` : `${raw}${tag}`;
+}
+
 /* 專案代號：檔名慣例是 `ST_<代號>_<fps>fps…`，而素材檔名常常已經帶了
    `ST_` 或 `V_` 前綴，取第二段才是真正的代號。 */
 export function projectTagFrom(mediaName) {
@@ -107,10 +117,11 @@ function joinPath(dir, name) {
   return (base || separator) + (base ? separator : '') + name;
 }
 
-function newRow({ audioOnly, defaultAudioLayout, outDir = '' }) {
+function newRow({ audioOnly, defaultAudioLayout, canvasW, canvasH, outDir = '' }) {
+  const defaultKbps = Math.max(8000, suggestKbps(deliveryResolution({ canvasW, canvasH, targetH: 0 })));
   return {
     format: audioOnly ? 'wav' : 'h264',
-    kbps: 8000,
+    kbps: defaultKbps,
     targetH: 0,
     targetFps: 0,
     burnTimecode: false,
@@ -158,7 +169,11 @@ const customSizeError = '自訂寬度與高度請輸入 16 至 8192 的偶數，
 export function createDeliveryList({
   projectTag, fps, canvasW, canvasH,
   audioOnly = false, defaultAudioLayout = {}, desktop = true, initial = null,
+  splitMode = 'full', segmentCount = 1,
 }) {
+  const VALID_SPLIT_MODES = new Set(['full', 'clips', 'gaps']);
+  let currentSplitMode = VALID_SPLIT_MODES.has(splitMode) ? splitMode : 'full';
+  let currentSegmentCount = Math.max(0, Math.trunc(Number(segmentCount) || 0));
   // A row is editable only through this module's methods. Audio plans contain
   // nested arrays, so a shallow copy would still let a dialog bypass presets.
   const copyRow = row => {
@@ -168,7 +183,7 @@ export function createDeliveryList({
   };
   const rows = Array.isArray(initial) && initial.length
     ? initial.map(copyRow)
-    : [newRow({ audioOnly, defaultAudioLayout })];
+    : [newRow({ audioOnly, defaultAudioLayout, canvasW, canvasH })];
 
   const nameFor = r => defaultDeliveryName({
     projectTag, fps: isAudioDeliveryFormat(r.format) ? fps : normalizeDeliveryFrameRate(r.targetFps, fps || 25), format: r.format, targetW: r.targetW, targetH: r.targetH, audioPlan: r.audioPlan, burnTimecode: r.burnTimecode
@@ -186,6 +201,12 @@ export function createDeliveryList({
     count() { return rows.length; },
     get(i) { const r = at(i); return r ? copyRow(r) : null; },
     defaultNameFor(i) { const r = at(i); return r ? nameFor(r) : ''; },
+    splitMode() { return currentSplitMode; },
+    segmentCount() { return currentSplitMode === 'full' ? 1 : currentSegmentCount; },
+    setSplitMode(mode, count) {
+      currentSplitMode = VALID_SPLIT_MODES.has(mode) ? mode : 'full';
+      if (count !== undefined) currentSegmentCount = Math.max(0, Math.trunc(Number(count) || 0));
+    },
 
     /** Receipt ownership follows the actual row and captured fields, never a shifted index. */
     captureSubmissionRows() {
@@ -213,7 +234,7 @@ export function createDeliveryList({
       const last = rows[rows.length - 1];
       const row = last
         ? { ...copyRow(last), customName: '', nameModified: false, outDir: last.outDir }
-        : newRow({ audioOnly, defaultAudioLayout });
+        : newRow({ audioOnly, defaultAudioLayout, canvasW, canvasH });
       applyFormatPreset(row, fps);
       rows.push(row);
       refreshName(row);
@@ -340,6 +361,10 @@ export function createDeliveryList({
         out.push({ kind: 'blocking', code: 'empty', index: -1, message: '清單不能為空' });
         return out;
       }
+      if (currentSplitMode !== 'full' && currentSegmentCount <= 0) {
+        out.push({ kind: 'blocking', code: 'empty-segments', index: -1, message: '目前範圍內沒有可分段匯出的片段！' });
+        return out;
+      }
       const sizeIndex = rows.findIndex(invalidCustomSize);
       if (sizeIndex !== -1) out.push({ kind: 'blocking', code: 'custom-size', index: sizeIndex,
         message: `第 ${sizeIndex + 1} 列：${customSizeError}` });
@@ -369,9 +394,20 @@ export function createDeliveryList({
       return out;
     },
 
-    /** 每一列的成品輸出路徑（供 I/O 層檢查覆寫）。 */
+    /** 每一列的成品輸出路徑（供 I/O 層檢查覆寫；分段模式會展開全部實際檔名）。 */
     outPaths() {
-      return rows.map(r => ({ dir: r.outDir, name: r.customName, path: joinPath(r.outDir, r.customName) }));
+      if (currentSplitMode === 'full') {
+        return rows.map(r => ({ dir: r.outDir, name: r.customName, path: joinPath(r.outDir, r.customName) }));
+      }
+      const out = [];
+      for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
+        const r = rows[rowIndex];
+        for (let segIdx = 0; segIdx < currentSegmentCount; segIdx++) {
+          const name = r.customName ? formatSplitDeliveryName(r.customName, segIdx + 1, currentSegmentCount) : '';
+          out.push({ dir: r.outDir, name, path: joinPath(r.outDir, name), rowIndex, segmentIndex: segIdx });
+        }
+      }
+      return out;
     },
 
     /**
@@ -380,8 +416,8 @@ export function createDeliveryList({
      * 這裡是「交付規格 → 匯出工作」的唯一轉換點：解析度、時間碼浮水印、
      * 輸出路徑都在這裡決定，呼叫端只負責把 snapshot 與 assText 遞進來。
      */
-    toJobs({ clips, videoTracks, duration, assText, subtitleTracks, timelineStartTimecode, timecodeForFps, composeAudioPlan, compiledAudioPlan, chaptersForRow }) {
-      return rows.map(r => {
+    toJobs({ clips, videoTracks, duration, assText, subtitleTracks, timelineStartTimecode, timecodeForFps, composeAudioPlan, compiledAudioPlan, chaptersForRow, outputNameForRow }) {
+      return rows.map((r, rowIndex) => {
         if (invalidCustomSize(r)) throw new Error(customSizeError);
         const audioDelivery = isAudioDeliveryFormat(r.format);
         const preset = getDeliveryFormatPreset(r.format);
@@ -399,6 +435,7 @@ export function createDeliveryList({
           composeAudioPlan ? composeAudioPlan(compiledAudioPlan, r) : compiledAudioPlan);
         const audioProblem = deliveryPresetAudioProblem(r.format, audioPlan);
         if (audioProblem) throw new Error(audioProblem);
+        const finalName = typeof outputNameForRow === 'function' ? outputNameForRow(r, rowIndex) : r.customName;
         return {
           clips, videoTracks,
           width: spec.width, height: spec.height,
@@ -425,8 +462,8 @@ export function createDeliveryList({
              那時必須用【送出當下的時間軸起點】重建 watermark。少了它就只能猜
              00:00:00:00——設過 In 點的專案會燒出錯的時間碼，而且畫面一切正常。 */
           timelineStartTimecode: startTimecode,
-          defaultName: r.customName,
-          outPath: joinPath(r.outDir, r.customName),
+          defaultName: finalName,
+          outPath: joinPath(r.outDir, finalName),
         };
       });
     },

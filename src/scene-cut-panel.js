@@ -5,6 +5,8 @@
 import { $ } from './dom.js';
 import { State, saveConfig } from './state.js';
 import { Project } from './project.js';
+import { Media } from './media.js';
+import { secToEncore } from './time.js';
 import { drawTimeline } from './timeline-renderer.js';
 import { showToast, setStatus, togglePanel } from './ui.js';
 import { on, emit } from './events.js';
@@ -13,7 +15,11 @@ import {
   runSceneCutDetection,
   cancelSceneCutDetection,
   clearDetectedSceneCuts,
+  addManualSceneCutAtTimelineTime,
+  removeSceneCutAtTimelineTime,
+  planSceneCutClipSplits,
 } from './scene-cuts.js';
+import { hideSceneCutHoverPreview, resetSceneCutPreviewCache } from './scene-cut-preview.js';
 
 let _bound = false;
 
@@ -73,6 +79,29 @@ export function renderSceneCutPanel() {
   const nextBtn = $('sceneCutNextBtn');
   if (prevBtn) prevBtn.disabled = !status.cutCount;
   if (nextBtn) nextBtn.disabled = !status.cutCount;
+
+  const addBtn = $('sceneCutAddBtn');
+  if (addBtn) addBtn.disabled = status.running || !hasVideo;
+
+  const removeBtn = $('sceneCutRemoveBtn');
+  if (removeBtn) removeBtn.disabled = status.running || !status.cutCount;
+
+  const splitBtn = $('sceneCutSplitBtn');
+  if (splitBtn) {
+    const splitPlan = hasVideo ? planSceneCutClipSplits() : { scope: 'all', cutCount: 0, clipCount: 0 };
+    const dynamicClipsCount = Array.isArray(State.clips)
+      ? State.clips.filter(c => c && c.type !== 'image').length
+      : 0;
+    splitBtn.disabled = status.running || !splitPlan.cutCount;
+    if (splitPlan.cutCount > 0) {
+      const scoped = splitPlan.scope === 'selected' && dynamicClipsCount > splitPlan.clipCount;
+      splitBtn.textContent = scoped
+        ? `✂ 依切點切分選取片段（${splitPlan.cutCount}）`
+        : `✂ 依切點切分片段（${splitPlan.cutCount}）`;
+    } else {
+      splitBtn.textContent = '✂ 依切點切分片段';
+    }
+  }
 
   const sensSel = $('sceneCutSensitivitySel');
   if (sensSel && sensSel.value !== State.sceneCutSensitivity) {
@@ -146,6 +175,41 @@ export function clearSceneCutDisplay() {
   }
 }
 
+export function addSceneCutAtPlayhead() {
+  const res = addManualSceneCutAtTimelineTime(Media.displayTime());
+  if (res.ok) {
+    void saveConfig();
+    const tc = secToEncore(res.time, State.fps, State.dropFrame);
+    showToast(`已新增鏡頭切點 ${tc}`);
+    setStatus(`已新增鏡頭切點 ${tc}`, 'ok');
+    return res;
+  }
+  if (res.status === 'already-exists') {
+    showToast('目前影格已有鏡頭切點');
+  } else if (res.status === 'near-edge') {
+    showToast('播放點位於片段邊界，請移至片段內再新增切點');
+  } else {
+    showToast('播放點不在影片片段上');
+  }
+  return res;
+}
+
+export function removeSceneCutAtPlayhead() {
+  const res = removeSceneCutAtTimelineTime(Media.displayTime(), { maxFrames: 2 });
+  if (res.ok) {
+    const tc = secToEncore(res.time, State.fps, State.dropFrame);
+    showToast(`已刪除鏡頭切點 ${tc}`);
+    setStatus(`已刪除鏡頭切點 ${tc}`, 'ok');
+    return res;
+  }
+  showToast('播放點附近沒有鏡頭切點（亦可於時間尺切點按右鍵刪除）');
+  return res;
+}
+
+export function splitClipsBySceneCuts(options = {}) {
+  return Media.splitClipsAtSceneCuts(options);
+}
+
 export function initSceneCutPanel() {
   if (_bound || typeof document === 'undefined') return;
   _bound = true;
@@ -187,13 +251,18 @@ export function initSceneCutPanel() {
     renderSceneCutPanel();
   });
   on('scenecuts:changed', () => {
+    hideSceneCutHoverPreview();
     renderSceneCutPanel();
     drawTimeline();
     emit('render:checkPanel');
   });
+  on('scenecuts:panelRefresh', () => {
+    renderSceneCutPanel();
+  });
   on('sceneCuts:detectClip', clip => {
     void startSceneCutDetection({ targetClip: clip, openPanelIfNeeded: true });
   });
+  Project?.onWorkspaceInvalidated?.(() => resetSceneCutPreviewCache());
 
   renderSceneCutPanel();
 }

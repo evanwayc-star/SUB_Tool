@@ -1,5 +1,6 @@
 import { IS_DESKTOP, DESK } from './state.js';
 import { renderASS, SubFormats } from './formats.js';
+import { ASS_PLAY_RES, assPlayResX } from './substyle.js';
 import { buildXLSX } from './xlsx-export.js';
 import { measureSubtitleBackgroundLayouts } from './subtitle-background-layout.js';
 import { allocateExportFileNames } from './export-job-engine.js';
@@ -14,10 +15,14 @@ function subtitleFile(kind, cues, trackName, document) {
   const name=String(trackName || '軌道').replace(/[\\/:*?"<>|]/g,'_');
   const prefix=`ST_${document.name}_SUB_${name}`;
   if(kind==='srt') return textFile(`${prefix}.srt`,SubFormats.toSRT(cues),'srt');
-  if(kind==='ass') return textFile(`${prefix}.ass`,renderASS(cues,{
-    fps:document.fps, dropFrame:document.dropFrame, tracks:document.tracks,
-    includeMetadata:true, backgroundLayouts:measureSubtitleBackgroundLayouts(cues,document.tracks),
-  }),'ass');
+  if(kind==='ass') {
+    const vww = assPlayResX(document.canvasW, document.canvasH);
+    return textFile(`${prefix}.ass`,renderASS(cues,{
+      fps:document.fps, dropFrame:document.dropFrame, tracks:document.tracks,
+      vww, vwh:ASS_PLAY_RES.y,
+      includeMetadata:true, backgroundLayouts:measureSubtitleBackgroundLayouts(cues,document.tracks,{vww,vwh:ASS_PLAY_RES.y}),
+    }),'ass');
+  }
   if(kind==='encore') return textFile(`${prefix}.txt`,SubFormats.toEncore(cues,document.fps,document.dropFrame),'txt');
   return textFile(`${prefix}-NoTC.txt`,SubFormats.toTXT(cues),'txt');
 }
@@ -71,7 +76,7 @@ export function prepareSubtitleFileExport(snapshot, {
   mergeFormats=[],includeTrackNames=true,noteFormats=[],
 }={}) {
   const document=structuredClone({cues:snapshot.cues||[],tracks:snapshot.tracks||[],notes:snapshot.notes||[],
-    fps:snapshot.fps,dropFrame:snapshot.dropFrame,
+    fps:snapshot.fps,dropFrame:snapshot.dropFrame,canvasW:snapshot.canvasW,canvasH:snapshot.canvasH,
     name:(snapshot.mediaName?String(snapshot.mediaName).replace(/\.[^.]+$/,''):'subtitle').split('_')[0]});
   const selected=[...new Set(trackIndices)];
   if(formats.length && selected.some(index=>!Number.isInteger(index)||index<0||index>=document.tracks.length))

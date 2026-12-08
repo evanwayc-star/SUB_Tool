@@ -6,19 +6,19 @@
   <title>確認操作</title>
   <style>
     * { box-sizing: border-box; }
-    body { color-scheme: dark; margin: 0; height: 100vh; display: flex; flex-direction: column; background: #161a22; color: #ebeff5; font: 14px/1.55 'Segoe UI', 'Microsoft JhengHei', sans-serif; }
-    main { flex: 1; min-height: 0; padding: 16px 20px; overflow: auto; scrollbar-color: #566379 transparent; scrollbar-width: thin; }
-    h1 { margin: 0; font-size: 18px; line-height: 1.4; }
-    p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-    #detail { margin-top: 12px; padding: 8px 10px; background: #10131a; border: 1px solid #343b47; border-radius: 5px; color: #c8d3e1; font-size: 13px; user-select: text; }
+    body { color-scheme: dark; margin: 0; height: 100vh; display: flex; flex-direction: column; background: #0d1017; color: #f1f5f9; font: 13px/1.55 "更紗黑體", "Segoe UI Variable", "Noto Sans TC", "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+    main { flex: 1; min-height: 0; padding: 14px 18px; overflow: auto; scrollbar-color: rgba(255,255,255,0.18) transparent; scrollbar-width: thin; }
+    h1 { margin: 0; font-size: 15px; font-weight: 650; line-height: 1.35; color: #ffffff; }
+    p { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #cbd5e1; }
+    #detail { margin-top: 10px; padding: 8px 10px; background: #131722; border: 1px solid rgba(255,255,255,0.11); border-radius: 6px; color: #94a3b8; font-size: 12px; user-select: text; }
     #detail:empty { display: none; }
-    footer { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 10px 20px; border-top: 1px solid #343b47; background: #11151c; }
-    button { min-height: 32px; padding: 4px 12px; border: 1px solid #526071; border-radius: 5px; background: #242b36; color: inherit; font: inherit; cursor: pointer; }
-    #accept { border-color: #fc999f; background: #f39a9e; color: #301015; font-weight: 650; }
-    #accept::after { content: ' ↵' / ''; }
-    #accept:hover { background: #ffb5b9; }
-    button:hover { background: #343d4a; }
-    ::selection { background: #385477; color: white; }
+    footer { flex: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 9px 18px; border-top: 1px solid rgba(255,255,255,0.08); background: #131722; }
+    button { min-height: 32px; padding: 5px 12px; border: 1px solid rgba(255,255,255,0.14); border-radius: 6px; background: #1b212f; color: #f1f5f9; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; transition: background .14s ease, border-color .14s ease; }
+    button:hover { background: #262e40; border-color: rgba(255,255,255,0.24); color: #ffffff; }
+    #accept { border-color: rgba(239,68,68,0.48); background: rgba(239,68,68,0.16); color: #fecaca; font-weight: 650; }
+    #accept::after { content: ' ↵' / ''; opacity: .8; }
+    #accept:hover { background: rgba(239,68,68,0.28); border-color: rgba(239,68,68,0.68); color: #ffffff; }
+    ::selection { background: #62420d; color: #ffffff; }
   </style>
 </head>
 <body>

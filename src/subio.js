@@ -10,12 +10,12 @@ import { emit } from './events.js';
 import { prepareSubtitleFileExport } from './subtitle-file-export.js';
 import { Seq } from './sequence.js';
 import { AudioRouting } from './audio-routing.js';
-import { applyDeliveryAudioSpec, createDeliveryAudioSpec, videoExportCapability } from './export-job-engine.js';
+import { applyDeliveryAudioSpec, createDeliveryAudioSpec, normalizeDeliverySplitMode, planExportSegments, videoExportCapability } from './export-job-engine.js';
 import { buildExportSnapshot } from './delivery-job.js';
 import { anySourceSolo, sourceTrackAudible } from './project-audio.js';
 import { DELIVERY_FRAME_RATES, normalizeDeliveryFrameRate } from '../shared/delivery-frame-rate.cjs';
 import { deliverySizeLabel, MP3_BITRATES, normalizeMp3Kbps, DELIVERY_FORMAT_OPTIONS, getDeliveryFormatPreset, isAudioDeliveryFormat, normalizeDeliveryPresetAudio, bdVideoMode, availableBdVideoModes } from '../shared/delivery-formats.cjs';
-import { createDeliveryList, deliveryResolution, projectTagFrom } from './delivery-list.js';
+import { createDeliveryList, deliveryResolution, formatSplitDeliveryName, projectTagFrom } from './delivery-list.js';
 import { deliveryEstimateDimensions } from '../shared/delivery-resolution.cjs';
 import { createDeliverySubmission, freezeExportSubmission, burnedSubtitleTrackNames, subtitleCuesForSubmission, exportSourceError, formatOverwriteConfirmation } from './delivery-submission.js';
 import { requestConfirmation } from './confirmation-dialog.js';
@@ -23,7 +23,7 @@ import { escapeHTML, b64ToBytes, decodeText, readFile, pickFile } from './util.j
 import { Media } from './media.js';
 import { measureSubtitleBackgroundLayouts } from './subtitle-background-layout.js';
 import { parseTimecodeInput } from './tcparse.js';
-import { getAllPresets, loadFonts, presetIdentity, STYLE_DEFAULTS } from './substyle.js';
+import { ASS_PLAY_RES, assPlayResX, fontsReady, getAllPresets, loadFonts, presetIdentity, STYLE_DEFAULTS } from './substyle.js';
 import { buildSubtitleImportPlan } from './project-intake-engine.js';
 import { Project } from './project.js';
 import { projectCanvasSize } from './project-canvas.js';
@@ -42,15 +42,15 @@ function showFpsConvertDialog() {
   const current=()=>session.isCurrent() && ownsWorkspace() && State.tracks.includes(tk) && !tk.locked && State.fps===curFps && State.dropFrame===dropFrame
     && targets.every(c=>State.cues.includes(c) && State.tracks[c.track||0]===tk);
   const session=openModal('FPS 時間碼轉換',
-    `<div style="margin-bottom:12px;font-size:13px;color:var(--text-faint)">軌道：<b>${escapeHTML(tk.name)}</b></div>` +
-    `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">` +
-    `<div><label for="fpsFrom" style="display:block;font-size:12px;color:var(--text-faint);margin-bottom:4px">來源 FPS</label>` +
-    `<select id="fpsFrom" style="font-size:14px;padding:4px 8px">${opts}</select></div>` +
-    `<div style="padding-top:18px;display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:20px;color:var(--text-faint)">→</span><button id="fpsSwap" style="font-size:11px;padding:2px 6px;cursor:pointer" title="交換來源與目標">⇄ 交換</button></div>` +
-    `<div><label for="fpsTo" style="display:block;font-size:12px;color:var(--text-faint);margin-bottom:4px">目標 FPS</label>` +
-    `<select id="fpsTo" style="font-size:14px;padding:4px 8px">${opts}</select></div>` +
+    `<div class="dlg-stack">` +
+    `<div class="dlg-meta"><span>目標軌道</span><b>${escapeHTML(tk.name)}</b></div>` +
+    `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:10px">` +
+    `<div class="dlg-field"><label for="fpsFrom">來源 FPS</label><select id="fpsFrom">${opts}</select></div>` +
+    `<button id="fpsSwap" type="button" style="min-height:34px" title="交換來源與目標">⇄ 交換</button>` +
+    `<div class="dlg-field"><label for="fpsTo">目標 FPS</label><select id="fpsTo">${opts}</select></div>` +
     `</div>` +
-    `<div id="fpsPreview" style="margin-top:14px;font-size:12px;color:var(--text-faint)"></div>`,
+    `<div id="fpsPreview" class="dlg-meta"></div>` +
+    `</div>`,
     [{
       label: '轉換', primary: true, enterDefault: true, act: () => {
         if(!current()) return;
@@ -138,14 +138,13 @@ function showExportDialog() {
 
   if (showTrackChoices)
     html += sec('字幕軌道',
-      tracks.map((tk, i) => cb(`data-tk="${i}" checked`, `${escapeHTML(tk.name)} <span class="subtitle-export-count">(${State.cues.filter(c => (c.track || 0) === i).length} 條)</span>`)).join('')
-      + `<p class="subtitle-export-help">Excel 會將勾選軌道合為一個檔案，每軌一個分頁。</p>`);
+      tracks.map((tk, i) => cb(`data-tk="${i}" checked`, `${escapeHTML(tk.name)} <span class="subtitle-export-count">(${State.cues.filter(c => (c.track || 0) === i).length} 條)</span>`)).join(''));
 
   if (State.notes.length)
     html += sec(`備註（${State.notes.length} 條）`,
       cb('id="expNotesEdius"', 'Edius 格式') + cb(`id="expNotesGeneral"${hasSubtitles ? '' : ' checked'}`, '一般格式'));
 
-  html = `<div class="subtitle-export-dialog"><p class="subtitle-export-intro">勾選要輸出的格式與內容。</p><div class="subtitle-export-sections">${html}</div><p id="subtitleExportSummary" class="subtitle-export-summary" role="status" aria-live="polite"></p></div>`;
+  html = `<div class="subtitle-export-dialog"><div class="subtitle-export-sections">${html}</div><p id="subtitleExportSummary" class="subtitle-export-summary" role="status" aria-live="polite"></p></div>`;
   const updateSummary = () => {
     if (!session.isCurrent()) return;
     for (const format of ['srt', 'ass']) {
@@ -199,15 +198,25 @@ function showExportDialog() {
       if (!fmts.length && !notesE && !notesG) { showToast('請至少勾選一個格式'); return; }
       if (fmts.length && showTrackChoices && !tks.length) { showToast('請至少勾選一個軌道'); return; }
       if (fmts.length && tks.some(index => index < 0)) { showToast('所選字幕軌已變更，請重新開啟匯出視窗'); return; }
+      const committed=History.committedSnapshot();
+      const canvas=projectCanvasSize({...State,projectCanvas:committed.projectCanvas});
+      const mergeFormats=fmts.filter(fmt=>document.getElementById(`merge_${fmt}`)?.checked);
+      const noteFormats=[...(notesE?['edius']:[]),...(notesG?['general']:[])];
+      if (fmts.includes('ass') && !fontsReady()) {
+        const fontTask = loadFonts();
+        if (fontTask && typeof fontTask.then === 'function') {
+          await fontTask;
+          if (!current()) return;
+        }
+      }
       let submission;
       try {
-        const committed=History.committedSnapshot();
         submission=prepareSubtitleFileExport({...committed,mediaName:State.mediaName,
+          canvasW:canvas.width,canvasH:canvas.height,
           cues:snapshotProvisionalCueEnds(committed.cues,{fps:committed.fps,dropFrame:committed.dropFrame,
             duration:snapshotTimelineDuration(committed,State.duration)}),
         },{formats:fmts,trackIndices:tks,includeTrackNames:showTrackChoices,
-          mergeFormats:fmts.filter(fmt=>document.getElementById(`merge_${fmt}`)?.checked),
-          noteFormats:[...(notesE?['edius']:[]),...(notesG?['general']:[])],
+          mergeFormats,noteFormats,
         });
       } catch (error) {
         const message = error?.message || '無法產生字幕匯出檔案';
@@ -250,16 +259,18 @@ function _captureExportDraft(){
     sequenceEnd,
     pendingClips: Project.unrestoredClips(),
   });
+  const canvas = projectCanvasSize({...State,projectCanvas:committed.projectCanvas});
+  const vww = assPlayResX(canvas.width, canvas.height);
   return freezeExportSubmission(snapshot, {
     cues,
     notes: committed.notes || State.notes,
     tracks: committed.tracks,
-    backgroundLayouts: measureSubtitleBackgroundLayouts(cues, committed.tracks),
+    backgroundLayouts: measureSubtitleBackgroundLayouts(cues, committed.tracks, { vww, vwh: ASS_PLAY_RES.y }),
     fps: State.fps,
     dropFrame: State.dropFrame,
     mediaName: State.mediaName,
-    canvasW: projectCanvasSize({...State,projectCanvas:committed.projectCanvas}).width,
-    canvasH: projectCanvasSize({...State,projectCanvas:committed.projectCanvas}).height,
+    canvasW: canvas.width,
+    canvasH: canvas.height,
     audioProject: committed.audioProject,
     defaultAudioLayout: committed.audioProject?.exportLayout || {},
     hasCustomRange: State.exportIn != null || State.exportOut != null,
@@ -306,24 +317,32 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     const wordLimit = cpLenInput && cpLenInput.value ? parseInt(cpLenInput.value, 10) : null;
     const validationErrors = validateSubtitlesBeforeExport(wordLimit);
     if (validationErrors.length > 0) {
-      const html = `<div style="font-size:14px;color:var(--text);margin-bottom:12px;">字幕檢查發現以下潛在問題：</div>
-                    <ul style="max-height:200px;overflow-y:auto;background:var(--panel2);padding:10px 10px 10px 25px;border-radius:4px;color:var(--red);margin-bottom:15px;font-size:13px;line-height:1.6;">
-                      ${validationErrors.map(e => `<li>${e}</li>`).join('')}
-                    </ul>
-                    <div style="font-size:13px;color:var(--text-dim);">確定要忽略警告並繼續匯出嗎？</div>`;
+      const html = `<div class="dlg-stack">
+        <p>字幕檢查發現以下問題：</p>
+        <ul style="max-height:200px;overflow-y:auto;background:var(--panel2);border:1px solid var(--border);padding:8px 12px 8px 24px;border-radius:6px;color:#fca5a5;font-size:12.5px;line-height:1.55;">
+          ${validationErrors.map(e => `<li>${e}</li>`).join('')}
+        </ul>
+      </div>`;
       
-      openModal('⚠️ 匯出警告：字幕潛在問題', html, [
+      openModal('匯出警告：字幕問題', html, [
         { label: '取消', act: closeModal },
         { label: '繼續匯出', primary: true, enterDefault: true, act: () => {
           closeModal();
           if (ownsWorkspace()) showExportVideoDialog({ ...initialDraft, ownsWorkspace }, true);
         }}
-      ], { width: '700px' });
+      ], { width: '560px' });
       return;
     }
   }
 
   if (!DESK.exportVideo) { showToast('桌面版匯出元件未就緒','error'); return; }
+  if (!initialDraft?.draft) {
+    const fontTask = loadFonts();
+    if (fontTask && typeof fontTask.then === 'function') {
+      await fontTask;
+      if (!ownsWorkspace()) return;
+    }
+  }
   const data = initialDraft?.draft || _captureExportDraft();
   if (!data) { showToast('沒有可匯出的影片或外部音訊'); return; }
   const sourceError = exportSourceError(data);
@@ -335,6 +354,10 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
 
   const audioOnly = !!data.audioOnly;
   const hasProjectAudio = !!data.audioPlan;
+  const clipSegments = planExportSegments(data, 'clips');
+  const gapSegments = planExportSegments(data, 'gaps');
+  const initialSplitMode = normalizeDeliverySplitMode(initialDraft?.splitMode);
+  const segmentsForMode = mode => (mode === 'clips' ? clipSegments : (mode === 'gaps' ? gapSegments : []));
 
   const list = createDeliveryList({
     projectTag: projectTagFrom(data.mediaName),
@@ -345,19 +368,31 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     defaultAudioLayout: data.defaultAudioLayout || {},
     desktop: IS_DESKTOP,
     initial: initialDraft?.deliverables || null,
+    splitMode: initialSplitMode,
+    segmentCount: initialSplitMode === 'full' ? 1 : segmentsForMode(initialSplitMode).length,
   });
 
   let html = `
     <div class="delivery-dialog">
       <div class="delivery-header">
         <div class="delivery-intro">
-          <p class="delivery-lead">設定格式、檔名與儲存位置，送出後可在匯出序列查看進度。</p>
           <p class="delivery-source" title="${escapeHTML(data.mediaName || '未命名專案')}">來源：${escapeHTML(data.mediaName || '未命名專案')}</p>
           <div id="evOutputDuration" class="delivery-duration-pill" data-seconds="${data.duration}">
             輸出時長 <b>${secToEncore(data.duration, data.fps, data.dropFrame)}</b>${data.hasCustomRange ? ' <span class="delivery-tag-custom">自訂範圍</span>' : ''}
           </div>
         </div>
         <button id="evAddRowBtn" type="button" class="delivery-add-btn">新增輸出項目</button>
+      </div>
+      <div class="delivery-split-panel" role="group" aria-label="匯出拆檔方式">
+        <div class="delivery-split-head">
+          <span class="delivery-split-title">匯出方式</span>
+          <div class="delivery-split-modes" id="evSplitModeGroup">
+            <button type="button" class="delivery-split-btn${initialSplitMode === 'full' ? ' is-active' : ''}" data-split-mode="full" aria-pressed="${initialSplitMode === 'full'}">整支合併匯出</button>
+            <button type="button" class="delivery-split-btn${initialSplitMode === 'clips' ? ' is-active' : ''}" data-split-mode="clips" aria-pressed="${initialSplitMode === 'clips'}">將各個片段獨立匯出 <span class="delivery-split-badge">${clipSegments.length} 段</span></button>
+            <button type="button" class="delivery-split-btn${initialSplitMode === 'gaps' ? ' is-active' : ''}" data-split-mode="gaps" aria-pressed="${initialSplitMode === 'gaps'}">將空白區塊當作切割點 <span class="delivery-split-badge">${gapSegments.length} 段</span></button>
+          </div>
+        </div>
+        <div id="evSplitPreview" class="delivery-split-preview" hidden></div>
       </div>
       <div class="delivery-list-heading"><span>輸出項目</span><span id="evRowCount" aria-live="polite"></span></div>
       <div id="evRowsContainer" class="delivery-rows"></div>
@@ -369,17 +404,42 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
      必須顯示同一份清單，否則「說會燒哪幾軌」與「實際燒了哪幾軌」會不一致。 */
   const activeSubs = burnedSubtitleTrackNames(data.tracks, subtitleCuesForSubmission(data));
 
+  function activeSplitSegments() {
+    return segmentsForMode(list.splitMode());
+  }
+
+  function effectiveExportDuration() {
+    const mode = list.splitMode();
+    if (mode === 'full') return data.duration;
+    return activeSplitSegments().reduce((sum, seg) => sum + seg.duration, 0);
+  }
+
+  function splitNamePreviewText(customName) {
+    const mode = list.splitMode();
+    if (mode === 'full') return '';
+    const segs = activeSplitSegments();
+    const base = String(customName || '').trim();
+    if (!base || !segs.length) return '';
+    const first = formatSplitDeliveryName(base, 1, segs.length);
+    if (segs.length === 1) return `實際輸出檔名：${first}`;
+    const last = formatSplitDeliveryName(base, segs.length, segs.length);
+    return `實際輸出檔名：${first} ～ ${last}`;
+  }
+
   function estimatedSize(row) {
     const audioPlan = data.audioPlan && {
       buses: (row.format === 'wav' && row.wavBusIds) || row.audioBuses || data.audioPlan.buses,
       streams: row.audioPlan?.streams ?? data.audioPlan.streams,
     };
-    return deliverySizeLabel({
-      format: row.format, duration: data.duration, audioPlan,
+    const label = deliverySizeLabel({
+      format: row.format, duration: effectiveExportDuration(), audioPlan,
       fps: row.targetFps || data.fps, mp3Kbps: row.mp3Kbps,
       ...deliveryEstimateDimensions({ format: row.format, canvasW: data.canvasW, canvasH: data.canvasH,
         targetW: row.targetW, targetH: row.targetH, videoKbps: row.kbps }),
     });
+    if (list.splitMode() === 'full') return label;
+    const count = activeSplitSegments().length;
+    return count > 0 ? `${label}（合計 ${count} 檔）` : label;
   }
 
   function renderRow(r, i) {
@@ -474,7 +534,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
           ` : ''}
         </div>
         <div class="delivery-output-grid">
-          <label class="delivery-field"><span>輸出檔名</span><input type="text" class="ev-name delivery-input" data-idx="${i}" value="${escapeHTML(r.customName || '')}" title="${escapeHTML(r.customName || '')}" placeholder="檔名（含副檔名）"></label>
+          <label class="delivery-field"><span>輸出檔名${list.splitMode() !== 'full' ? '（基礎檔名，自動補序號）' : ''}</span><input type="text" class="ev-name delivery-input" data-idx="${i}" value="${escapeHTML(r.customName || '')}" title="${escapeHTML(r.customName || '')}" placeholder="檔名（含副檔名）">${list.splitMode() !== 'full' ? `<span class="delivery-split-name-hint" data-name-hint="${i}">${escapeHTML(splitNamePreviewText(r.customName))}</span>` : ''}</label>
           ${IS_DESKTOP ? `<div class="delivery-field"><label for="evOutDir${i}">儲存位置</label><div class="delivery-dir-control">
             <input id="evOutDir${i}" type="text" class="ev-outdir delivery-input" data-idx="${i}" value="${escapeHTML(r.outDir || '')}" title="${escapeHTML(r.outDir || '')}" placeholder="選擇輸出資料夾">
             <button type="button" class="ev-dir-btn delivery-btn-browse" data-idx="${i}">瀏覽</button>
@@ -513,7 +573,10 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       : '<p class="delivery-empty" role="status">尚未設定輸出項目。按「新增輸出項目」選擇格式與儲存位置。</p>';
     c.querySelectorAll('.ev-format').forEach(el => { el.title = el.selectedOptions[0]?.textContent || ''; });
     const rowCount = $('evRowCount');
-    if (rowCount) rowCount.textContent = `${list.count()} 項`;
+    if (rowCount) {
+      if (list.splitMode() === 'full') rowCount.textContent = `${list.count()} 項`;
+      else rowCount.textContent = `${list.count()} 組規格（共 ${list.count() * activeSplitSegments().length} 個檔案）`;
+    }
     
     const idxOf = e => +e.target.dataset.idx;
     const after = () => { updateRows(); checkConflicts(); };
@@ -552,12 +615,18 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     // 文字欄位失焦時若重建整列，下一個被點擊的 input 會在 mouseup 前消失，
     // 看起來就像檔名完全無法輸入。輸入時同步草稿，失焦只更新驗證與欄位顯示。
     $$('.ev-name').forEach(el => {
-      el.oninput = e => { list.setName(idxOf(e), e.target.value); submission.invalidatePreview(); };
+      const updateHint = idx => {
+        const hint = c.querySelector(`[data-name-hint="${idx}"]`);
+        if (hint) hint.textContent = splitNamePreviewText(list.get(idx)?.customName);
+      };
+      el.oninput = e => { const idx = idxOf(e); list.setName(idx, e.target.value); updateHint(idx); submission.invalidatePreview(); };
       el.onchange = e => {
-        list.setName(idxOf(e), e.target.value);
-        const name = list.get(idxOf(e))?.customName || '';
+        const idx = idxOf(e);
+        list.setName(idx, e.target.value);
+        const name = list.get(idx)?.customName || '';
         e.target.value = name;
         e.target.title = name;
+        updateHint(idx);
         checkConflicts();
       };
     });
@@ -591,7 +660,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       AudioRouting.openDeliveryOutputSettings(audioSpec, ({ saved, spec } = {}) => {
         if (!ownsWorkspace()) return;
         if (saved && spec) list.applyRow(idx, applyDeliveryAudioSpec(list.get(idx), spec));
-        void showExportVideoDialog({ deliverables: list.rows(), draft: data, ownsWorkspace, scrollToRow: idx });
+        void showExportVideoDialog({ deliverables: list.rows(), splitMode: list.splitMode(), draft: data, ownsWorkspace, scrollToRow: idx });
       }, { deliveryFormat });
     });
     if (focusClass) {
@@ -648,11 +717,66 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     },
   });
 
+  function syncSplitHeaderUI() {
+    const mode = list.splitMode();
+    $$('#evSplitModeGroup .delivery-split-btn').forEach(btn => {
+      const active = btn.dataset.splitMode === mode;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+    const durEl = $('evOutputDuration');
+    if (durEl) {
+      const customBadge = data.hasCustomRange ? ' <span class="delivery-tag-custom">自訂範圍</span>' : '';
+      if (mode === 'full') {
+        durEl.dataset.seconds = String(data.duration);
+        durEl.innerHTML = `輸出時長 <b>${secToEncore(data.duration, data.fps, data.dropFrame)}</b>${customBadge}`;
+      } else {
+        const segs = activeSplitSegments();
+        const sumDur = effectiveExportDuration();
+        durEl.dataset.seconds = String(sumDur);
+        durEl.innerHTML = `分段輸出 <b>${segs.length} 段</b> · 有效合計 <b>${secToEncore(sumDur, data.fps, data.dropFrame)}</b>${customBadge}`;
+      }
+    }
+    const previewEl = $('evSplitPreview');
+    if (previewEl) {
+      if (mode === 'full') {
+        previewEl.hidden = true;
+        previewEl.innerHTML = '';
+      } else {
+        const segs = activeSplitSegments();
+        const digits = Math.max(2, String(Math.max(1, segs.length)).length);
+        previewEl.hidden = false;
+        previewEl.innerHTML = segs.length
+          ? `<div class="delivery-split-summary">${mode === 'clips' ? '各片段獨立匯出，檔名自動附加序號：' : '以空白區間切分（緊貼片段合併），檔名自動附加序號：'}</div>` +
+            `<div class="delivery-split-chips">${segs.map((seg, idx) => {
+              const num = String(idx + 1).padStart(digits, '0');
+              const tcA = secToEncore(seg.timelineStart, data.fps, data.dropFrame);
+              const tcB = secToEncore(seg.timelineEnd, data.fps, data.dropFrame);
+              return `<span class="delivery-split-chip" title="${escapeHTML(seg.name || `分段 ${num}`)}"><b>_${num}</b> ${tcA} → ${tcB}</span>`;
+            }).join('')}</div>`
+          : '<div class="delivery-split-summary">目前範圍內沒有可切分的片段。</div>';
+      }
+    }
+  }
+
+  $$('#evSplitModeGroup .delivery-split-btn').forEach(btn => {
+    btn.onclick = () => {
+      const nextMode = normalizeDeliverySplitMode(btn.dataset.splitMode);
+      if (nextMode === list.splitMode()) return;
+      list.setSplitMode(nextMode, nextMode === 'full' ? 1 : segmentsForMode(nextMode).length);
+      syncSplitHeaderUI();
+      updateRows();
+      checkConflicts();
+    };
+  });
+
   $('evAddRowBtn').onclick = () => {
     list.add(); updateRows(); checkConflicts();
     const newest = $('evRowsContainer')?.lastElementChild;
     if (typeof newest?.scrollIntoView === 'function') newest.scrollIntoView({ block: 'nearest' });
   };
+
+  syncSplitHeaderUI();
 
   setTimeout(() => {
     if (!session.isCurrent()) return;
@@ -725,8 +849,10 @@ function _askFpsModal(defaultValue = '29.97', detectedSubtoolAss = false, owns=(
     ];
     const opts = FPS_OPTS.map(o => `<option value="${o.v}"${o.v === defaultValue ? ' selected' : ''}>${o.l}</option>`).join('');
     const session=openModal('選擇影格率 (FPS)',
-      `<p style="margin:0 0 12px;font-size:13px;color:var(--text-faint)">${detectedSubtoolAss ? '已從 SUB Tool ASS 偵測原始影格率；可在此確認或改為其他值。' : '尚未載入影片，請先設定字幕的影格率。'}</p>` +
-      `<label>FPS：<select id="importFpsSel" style="margin-left:6px">${opts}</select></label>`,
+      `<div class="dlg-stack">` +
+      `<p class="dlg-hint">${detectedSubtoolAss ? '已偵測原始影格率，可確認或調整：' : '尚未載入影片，請選擇字幕影格率：'}</p>` +
+      `<div class="dlg-field"><label for="importFpsSel">影格率（FPS）</label><select id="importFpsSel">${opts}</select></div>` +
+      `</div>`,
       [{ label: '確定', primary: true, enterDefault: true, act: () => finish($('importFpsSel').value) },
       { label: '取消', act: () => session.close() }],
       {onDismiss:cancel,onReplaced:cancel}
@@ -773,21 +899,23 @@ export function _openImportModal(title, parsed, kind, owns=Project.captureWorksp
   const importIssues=(parsed.issues||[]).filter(issue=>!hasRoundTripMetadata||issue.code==='invalid-metadata');
   const issueSummary=importIssues.length?`（${importIssues.length} 處需檢查）`:'';
   const issueNotice=importIssues.length
-    ? `<section id="subtitleImportIssues" class="subtitle-import-issues" role="note" aria-label="匯入注意事項"><p>發現 ${importIssues.length} 處問題。缺少或無效的時間碼會保留原文為未定時字幕，請依下列位置檢查。</p><pre>${escapeHTML(importIssues.map(issue=>`第 ${issue.line} 行${issue.cue?`／第 ${issue.cue} 句`:''}：${issue.message}${issue.source?`\n${issue.source}`:''}`).join('\n\n'))}</pre></section>`
+    ? `<section id="subtitleImportIssues" class="subtitle-import-issues" role="note" aria-label="匯入注意事項"><p class="dlg-hint">發現 ${importIssues.length} 處問題（缺少或無效時間碼將保留為未定時字幕）：</p><pre style="max-height:140px;overflow:auto;padding:8px;margin-top:4px;background:var(--panel2);border:1px solid var(--border);border-radius:6px;font-size:11.5px;white-space:pre-wrap">${escapeHTML(importIssues.map(issue=>`第 ${issue.line} 行${issue.cue?`／第 ${issue.cue} 句`:''}：${issue.message}${issue.source?`\n${issue.source}`:''}`).join('\n\n'))}</pre></section>`
     : '';
   const suggestName = hasRoundTripMetadata && assImportPreview.trackPatch?.name
     ? assImportPreview.trackPatch.name : (kind.toUpperCase() + ' 字幕');
   const presets = getAllPresets();
   const presetOpts = '<option value="">— 不套用自訂樣式 —</option>' + presets.map(p => `<option value="${escapeHTML(presetIdentity(p))}">${escapeHTML(p.group ? p.group+' / '+p.name : p.name)}</option>`).join('');
   const styleControl = hasRoundTripMetadata
-    ? `<p style="margin:0 0 8px;font-size:13px;color:var(--text-faint)">${assImportPreview.sourceTrackCount > 1 ? '偵測到 SUB Tool ASS：會保留原始時間、文字與字幕外觀，合併到所選目的軌。' : '偵測到 SUB Tool ASS：會還原原始軌道與逐句樣式。'}${assImportPreview.usedFrameTiming ? '' : '目前專案 FPS 不同，將依原始秒數匯入。'}</p>`
-    : `${assImportPreview?.usedLegacyTiming ? '<p style="margin:0 0 8px;font-size:13px;color:var(--text-faint)">偵測到舊版 SUB Tool ASS：會依目前 FPS 修正舊版百分秒造成的一格偏移。</p>' : ''}<label style="display:block;padding-bottom:8px">套用樣式：<select id="importPresetSel" style="margin-left:6px">${presetOpts}</select></label>`;
+    ? `<p class="dlg-hint">${assImportPreview.sourceTrackCount > 1 ? '偵測到 SUB Tool ASS：保留原時間與樣式，合併到所選目的軌。' : '偵測到 SUB Tool ASS：自動還原原軌道與逐句樣式。'}${assImportPreview.usedFrameTiming ? '' : '（FPS 不同，依秒數匯入）'}</p>`
+    : `${assImportPreview?.usedLegacyTiming ? '<p class="dlg-hint">偵測到舊版 SUB Tool ASS：依目前 FPS 修正一格偏移。</p>' : ''}<div class="dlg-field"><label for="importPresetSel">套用樣式</label><select id="importPresetSel">${presetOpts}</select></div>`;
   
   const session=openModal(title,
-    `<label style="display:block;padding:8px 0">目標軌道：<select id="importTkSel" style="margin-left:6px">${trackOpts}<option value="new" selected>＋ 新增軌道…</option></select></label>` +
-    `<div id="importNewTkRow" style="padding-bottom:8px"><label for="importNewTkName">軌道名稱：</label><input type="text" id="importNewTkName" style="margin-left:6px;width:160px" value="${escapeHTML(suggestName)}"></div>` +
+    `<div class="dlg-stack">` +
+    `<div class="dlg-field"><label for="importTkSel">目標軌道</label><select id="importTkSel">${trackOpts}<option value="new" selected>＋ 新增軌道…</option></select></div>` +
+    `<div id="importNewTkRow" class="dlg-field"><label for="importNewTkName">軌道名稱</label><input type="text" id="importNewTkName" value="${escapeHTML(suggestName)}"></div>` +
     styleControl + issueNotice +
-    `<label style="display:block;padding-bottom:8px"><input type="checkbox" id="importAppend"> 附加（保留現有字幕）</label>`,
+    `<label class="dlg-check"><input type="checkbox" id="importAppend"> <span>附加（保留現有字幕）</span></label>` +
+    `</div>`,
     [{
       label: '匯入', primary: true, enterDefault: true, act: () => {
         if(!current()) return;
@@ -877,10 +1005,10 @@ export function _openImportModal(title, parsed, kind, owns=Project.captureWorksp
     const sel = $('importTkSel'), row = $('importNewTkRow'), nm = $('importNewTkName');
     const syncTarget=()=>{
       const isNew = sel.value === 'new';
-      row.style.display = isNew ? 'block' : 'none';
+      row.style.display = isNew ? 'flex' : 'none';
       const append=$('importAppend');
       append.disabled=isNew;
-      append.closest('label').style.display=isNew?'none':'block';
+      append.closest('label').style.display=isNew?'none':'inline-flex';
     };
     if(sel){
       syncTarget();
@@ -1004,10 +1132,15 @@ export function applyDurAdjPct() {
    ============================================================================== */
 
 export function toASSFromState(cues, options = {}) {
+  const canvas = projectCanvasSize();
+  const vww = options.vww ?? assPlayResX(canvas.width, canvas.height);
+  const vwh = options.vwh ?? ASS_PLAY_RES.y;
   const backgroundLayouts = options.backgroundLayouts ??
-    measureSubtitleBackgroundLayouts(cues, State.tracks);
+    measureSubtitleBackgroundLayouts(cues, State.tracks, { vww, vwh });
   return renderASS(cues, {
     ...options,
+    vww,
+    vwh,
     backgroundLayouts,
     fps: State.fps,
     tracks: State.tracks,

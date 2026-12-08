@@ -26,11 +26,10 @@ export function openSubtitleDictionaryDialog() {
   dictionary ??= readDictionary();
   const session = openModal('編輯字庫', `
     <div class="subtitle-dictionary-editor">
-      <label for="cpDictionaryEntries">字詞清單</label>
-      <p id="cpDictionaryHelp">每行一個字或詞。例如輸入「你我他」，會找出含有完整「你我他」的字幕。</p>
-      <textarea id="cpDictionaryEntries" aria-describedby="cpDictionaryHelp" placeholder="每行一個字或詞" spellcheck="false"></textarea>
+      <div class="dlg-row" style="justify-content:space-between"><label class="dlg-label" for="cpDictionaryEntries">字詞清單</label><p id="cpDictionaryHelp" class="dlg-hint">每行一詞</p></div>
+      <textarea id="cpDictionaryEntries" aria-describedby="cpDictionaryHelp" placeholder="每行輸入一個字或詞" spellcheck="false"></textarea>
       <label class="dictionary-options"><input id="cpDictionaryOther" type="checkbox">
-        <span>一併檢查其他字元（如日文假名、韓文、俄文、零寬空白）</span>
+        <span>檢查外文與特殊字元（假名、韓文、俄文、零寬空白）</span>
       </label>
       <div class="dictionary-tools">
         <button id="cpDictionaryClear" type="button">清空字庫</button>

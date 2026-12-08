@@ -38,24 +38,102 @@ const sourceIdentity = c => JSON.stringify([audioMotherPath(c)||null, c?.path ? 
 
 /* 插入先計算整條同軌的連鎖位移；任何一段受鎖保護，就不可套用部分計畫。
    gesture 與換軌 command 共用同一個准入，避免 caller 各自猜需要移動的鄰片。 */
-function overlapPlan(moved, v=moved?.vtrack||0){
-  if(!moved || !State.clips.includes(moved) || moved.locked
-    || State.videoTracks[vt(moved)]?.locked || State.videoTracks[v]?.locked) return null;
-  const sorted=State.clips.filter(c=>c===moved || vt(c)===v)
-    .sort((a,b)=>(a.offset-b.offset)||(a===moved?-1:b===moved?1:0));
-  const changes=[];
-  let prevEnd=-Infinity;
-  for(const c of sorted){
-    const offset=c.offset<prevEnd-EPS ? prevEnd : c.offset;
-    if(offset!==c.offset){
-      if(c.locked) return null;
-      changes.push({clip:c,offset});
+function overlapPlan(moved, v){
+  const list = Array.isArray(moved)
+    ? moved.filter(Boolean)
+    : (moved instanceof Set ? [...moved].filter(Boolean) : (moved ? [moved] : []));
+  if (!list.length) return [];
+  const hasExplicitTrack = list.length === 1 && v !== undefined;
+  const targetTrackFor = clip => (hasExplicitTrack ? v : vt(clip));
+  for (const c of list) {
+    const dest = targetTrackFor(c);
+    if (!State.clips.includes(c) || c.locked
+      || State.videoTracks[vt(c)]?.locked || State.videoTracks[dest]?.locked) return null;
+  }
+  const movedSet = new Set(list);
+  const affectedTracks = [...new Set(list.map(targetTrackFor))];
+  const changes = [];
+  for (const trackIdx of affectedTracks) {
+    const sorted = State.clips
+      .filter(c => (movedSet.has(c) ? targetTrackFor(c) === trackIdx : vt(c) === trackIdx))
+      .sort((a, b) => (a.offset - b.offset) || (movedSet.has(a) === movedSet.has(b) ? 0 : (movedSet.has(a) ? -1 : 1)));
+    let prevEnd = -Infinity;
+    for (const c of sorted) {
+      const offset = c.offset < prevEnd - EPS ? prevEnd : c.offset;
+      if (offset !== c.offset) {
+        if (c.locked) return null;
+        changes.push({ clip: c, offset });
+      }
+      prevEnd = Math.max(prevEnd, offset + Seq.len(c));
     }
-    prevEnd=Math.max(prevEnd,offset+Seq.len(c));
   }
   return changes;
 }
 
+/* 關閉選取片段前方空白（Backspace）：
+   - ripple=false（僅移選取）：將同軌被未選取片段隔開的連續選取子區段各自往左貼齊前一段結尾，未選取片段不動。
+   - ripple=true（連鎖移動）：從同軌第一個前方有空白的選取片段起，連同後續未鎖定片段一起往左平移。 */
+function closeGapLeftPlan(selected, { ripple = false } = {}) {
+  const list = (Array.isArray(selected) ? selected : (selected ? [selected] : []))
+    .filter(c => c && State.clips.includes(c));
+  if (!list.length) return [];
+  for (const c of list) {
+    if (c.locked || State.videoTracks[vt(c)]?.locked) return null;
+  }
+  const selSet = new Set(list);
+  const affectedTracks = [...new Set(list.map(vt))];
+  const changes = [];
+  for (const trackIdx of affectedTracks) {
+    const trackClips = State.clips
+      .filter(c => vt(c) === trackIdx)
+      .sort((a, b) => a.offset - b.offset);
+    if (ripple) {
+      let searchFrom = 0;
+      while (searchFrom < trackClips.length) {
+        let anchorIdx = -1;
+        let shift = 0;
+        for (let i = searchFrom; i < trackClips.length; i++) {
+          const c = trackClips[i];
+          if (!selSet.has(c)) continue;
+          const prevEnd = i > 0 ? Seq.clipEnd(trackClips[i - 1]) : 0;
+          if (prevEnd - c.offset < -1e-4) {
+            anchorIdx = i;
+            shift = prevEnd - c.offset;
+            break;
+          }
+        }
+        if (anchorIdx < 0) break;
+        let stoppedAt = trackClips.length;
+        for (let i = anchorIdx; i < trackClips.length; i++) {
+          const other = trackClips[i];
+          if (other.locked) { stoppedAt = i + 1; break; }
+          changes.push({ clip: other, offset: Math.max(0, other.offset + shift) });
+        }
+        searchFrom = stoppedAt;
+      }
+    } else {
+      let i = 0;
+      while (i < trackClips.length) {
+        if (!selSet.has(trackClips[i])) { i++; continue; }
+        const runStart = i;
+        while (i < trackClips.length && selSet.has(trackClips[i])) i++;
+        const runEnd = i;
+        for (let k = runStart; k < runEnd; k++) {
+          const prevEnd = k > 0 ? Seq.clipEnd(trackClips[k - 1]) : 0;
+          const shift = prevEnd - trackClips[k].offset;
+          if (shift < -1e-4) {
+            for (let m = k; m < runEnd; m++) {
+              const targetClip = trackClips[m];
+              changes.push({ clip: targetClip, offset: Math.max(0, targetClip.offset + shift) });
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  return changes;
+}
 const Seq = {
   /* ---- 查詢 ---- */
   active(){ return State.clips.length > 0; },
@@ -266,6 +344,14 @@ const Seq = {
   /* 自由拖放後的重疊解算（插入語義）：只在【被拖 clip 所在軌】內處理。
      同軌依 offset 排序（同位時被拖段優先），由左至右掃描——真的重疊才把後面段推到前段結尾。
      不同軌可自由重疊（＝疊層），不受影響。 */
+  planCloseGapLeft(selected, opts){ return closeGapLeftPlan(selected, opts); },
+  closeGapLeft(selected, opts){
+    const changes = closeGapLeftPlan(selected, opts);
+    if (!changes || !changes.length) return false;
+    for (const { clip, offset } of changes) clip.offset = offset;
+    this.sort(); this.recomputeDuration();
+    return true;
+  },
   canResolveOverlaps(moved){ return overlapPlan(moved)!==null; },
   resolveOverlaps(moved){
     const changes=overlapPlan(moved);
@@ -289,9 +375,12 @@ const Seq = {
   /* 補足視訊軌數以涵蓋現有 clip 的最高軌（只增不減；空軌由使用者手動刪除，比照字幕軌） */
   compact(){ let m = 0; for(const c of State.clips) m = Math.max(m, vt(c) + 1); ensureVideoTrackCount(m); },
   /* 磁吸目標：所有軌 clip 的邊緣（跨軌對齊很實用） */
-  snapEdges(excludeId){
+  snapEdges(excludeIds){
     const arr = [];
-    for(const c of State.clips){ if(c.id === excludeId) continue; arr.push(c.offset, this.clipEnd(c)); }
+    const excluded = excludeIds instanceof Set
+      ? excludeIds
+      : (Array.isArray(excludeIds) ? new Set(excludeIds) : (excludeIds != null ? new Set([excludeIds]) : null));
+    for(const c of State.clips){ if(excluded && excluded.has(c.id)) continue; arr.push(c.offset, this.clipEnd(c)); }
     return arr;
   },
   /* 序列長度改變時同步 State.duration。

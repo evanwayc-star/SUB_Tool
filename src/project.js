@@ -41,7 +41,6 @@ import { captureSubtitleRemovalOwnership } from './subtitle-removal-guard.js';
 import { normalizeExternalAudioData, assetRange } from './external-audio.js';
 import { audioLimiterSnapshot, audioMotherPath } from '../shared/audio-loudness.cjs';
 import { validProjectCanvas } from './project-canvas.js';
-import { saveBrowserDraft, listBrowserDrafts, removeBrowserDraft } from './browser-project-drafts.js';
 import { normalizeProjectSceneCuts } from './scene-cuts.js';
 export const CURRENT_PROJECT_SCHEMA_VERSION = 3;
 const PROJECT_APP = 'SUB Tool';
@@ -168,7 +167,6 @@ let _editGuardDone = false;  // 本 session 是否已顯示過「請先儲存」
 let _savePath      = null;   // 上次儲存的完整路徑（desktop only）
 let _saveBaseName  = null;   // 基礎名稱（不含副檔名），自動備份用
 let _autoSaveTimer = null;
-let browserDraftId = null;
 let _lastBackupContent = null;
 let _backupInFlight = null;
 let _lastSavedContent = null; // 已儲存的內容投影，排除播放點、縮放與來源 FPS
@@ -378,14 +376,6 @@ function _onSaved(fullPath, webName, snapshot){
     _savePath=fullPath;
     _saveBaseName=fullPath.replace(/\\/g,'/').split('/').pop().replace(/\.subtool$/i,'');
     setStatus('專案已儲存：'+fullPath,'ok');
-    if(IS_DESKTOP && browserDraftId && typeof DESK?.removeProjectDraft==='function'){
-      const retiredDraftId=browserDraftId;
-      browserDraftId=null;
-      Promise.resolve(DESK.removeProjectDraft(retiredDraftId))
-        .then(()=>DESK.listProjectDrafts?.())
-        .then(list=>{ if(Array.isArray(list)) updateDraftButton(!!list.length); })
-        .catch(()=>{});
-    }
   } else {
     _saveBaseName=(webName||'').replace(/\.subtool$/i,'');
     setStatus('專案已儲存：'+webName,'ok');
@@ -439,111 +429,11 @@ function _saveProject(asNew){
 }
 
 function startBackupTimer(){
-  if (!_autoSaveTimer) _autoSaveTimer = setInterval(_autoSave, 3*60*1000);
-}
-
-function updateDraftButton(available){
-  const button = $('browserDrafts');
-  if (button) button.style.display = available ? '' : 'none';
-}
-
-async function showDesktopDrafts({startup=false}={}){
-  if(typeof DESK?.listProjectDrafts!=='function') return;
-  let drafts;
-  try { drafts = await DESK.listProjectDrafts(); }
-  catch { if(!startup) showToast('無法讀取本機草稿備份','error'); return; }
-  if(!Array.isArray(drafts)) drafts=[];
-  updateDraftButton(!!drafts.length);
-  if(!drafts.length || startup) return;
-  const options = drafts.map((draft, index) => {
-    const date = draft.savedAt ? ' · '+new Date(draft.savedAt).toLocaleString() : '';
-    return `<option value="${index}">${escapeHTML(draft.name + date)}</option>`;
-  }).join('');
-  const selected = () => drafts[Number($('draftChoice')?.value || 0)];
-  const session = openModal('還原本機專案備份',
-    `<label>可還原的未存檔草稿 <select id="draftChoice">${options}</select></label><p id="draftPreview"></p>`,
-    [{label:'還原專案', primary:true, act:()=>{
-      const draft=selected();
-      if(!draft) return;
-      session.close({committed:true});
-      void Project.open(()=>DESK.openProjectDraft(draft.id))
-        .catch(()=>showToast('無法還原這份備份','error'));
-    }},{label:'另存備份',act:async()=>{
-      try {
-        const draft=selected();
-        const opened=draft?await DESK.openProjectDraft(draft.id):null;
-        if(!opened?.b64){ showToast('無法讀取這份備份','error'); return; }
-        await DESK.saveProject(draft.projectName || draft.name, opened.b64);
-      } catch { showToast('無法另存這份備份','error'); }
-    }},{label:'刪除備份',act:()=>{
-      const draft=selected();
-      if(!draft) return;
-      openModal('刪除本機備份',`<p>確定刪除「${escapeHTML(draft.name)}」的這份備份？</p>`,[
-        {label:'取消',act:()=>{ void showDesktopDrafts(); }},{label:'刪除',primary:true,enterDefault:true,act:async()=>{
-          try { await DESK.removeProjectDraft(draft.id); }
-          catch { showToast('無法刪除備份','error'); }
-          closeModal();
-          void showDesktopDrafts();
-        }}]);
-    }},{label:'稍後',act:closeModal}]);
-  const preview=()=>{
-    const target=$('draftPreview');
-    const draft=selected();
-    if(!target || !draft) return;
-    target.textContent=`${draft.cueCount||0} 句字幕 · ${draft.clipCount||0} 個片段 · ${draft.noteCount||0} 則備註`;
-  };
-  $('draftChoice')?.addEventListener('change',preview);
-  preview();
-}
-
-function showBrowserDrafts({startup=false}={}){
-  if(IS_DESKTOP){
-    return showDesktopDrafts({startup});
-  }
-  let drafts;
-  try { drafts = listBrowserDrafts(localStorage); }
-  catch { if(!startup) showToast('瀏覽器拒絕讀取本機備份','error'); return; }
-  updateDraftButton(!!drafts.length);
-  if (!drafts.length) return;
-  const options = drafts.map((draft, index) => {
-    const date = draft.savedAt ? ' · '+new Date(draft.savedAt).toLocaleString() : '';
-    return `<option value="${index}">${escapeHTML(draft.name + date)}</option>`;
-  }).join('');
-  const selected = () => drafts[Number($('draftChoice')?.value || 0)];
-  const session = openModal('還原本機專案備份',
-    `<label>可還原的專案 <select id="draftChoice">${options}</select></label><p id="draftPreview"></p>`,
-    [{label:'還原專案', primary:true, act:()=>{
-      const draft=selected();
-      session.close({committed:true});
-      void Project.open(()=>new File([b64ToBytes(draft.payload)],draft.projectName || draft.name,{type:'application/json'}))
-        .catch(()=>showToast('無法還原這份備份，請先下載檢查','error'));
-    }},{label:'下載備份',act:()=>{
-      try { const draft=selected(); downloadBytes(b64ToBytes(draft.payload),draft.name,'application/json'); }
-      catch { showToast('無法讀取這份備份','error'); }
-    }},{label:'刪除備份',act:()=>{
-      const draft=selected();
-      openModal('刪除本機備份',`<p>確定刪除「${escapeHTML(draft.name)}」的這份備份？</p>`,[
-        {label:'取消',act:()=>showBrowserDrafts()},{label:'刪除',primary:true,enterDefault:true,act:()=>{
-          try { removeBrowserDraft(localStorage,draft); }
-          catch { showToast('無法刪除備份','error'); }
-          closeModal(); showBrowserDrafts();
-        }}]);
-    }},{label:'稍後',act:closeModal}]);
-  const preview=()=>{
-    const target=$('draftPreview');
-    if(!target)return;
-    try {
-      const data=JSON.parse(decodeText(b64ToBytes(selected().payload).buffer));
-      target.textContent=`${data.cues?.length||0} 句字幕 · ${data.clips?.length||0} 個片段 · ${data.notes?.length||0} 則備註`;
-    } catch { target.textContent='無法預覽，請下載檢查。'; }
-  };
-  $('draftChoice')?.addEventListener('change',preview);
-  preview();
+  if (IS_DESKTOP && _savePath && !_autoSaveTimer) _autoSaveTimer = setInterval(_autoSave, 3*60*1000);
 }
 
 async function _autoSave(){
-  const canDesktopDraft = IS_DESKTOP && typeof DESK?.saveProjectDraft === 'function';
-  if((IS_DESKTOP && !_savePath && !canDesktopDraft) || _backupInFlight?.()) return;
+  if(!IS_DESKTOP || !DESK?.writeProject || !_savePath || _backupInFlight?.()) return;
   const data=_buildProjectData();
   const content=_projectContentString(data);
   if(content===_lastBackupContent || !_needsProjectSave(content)) return;
@@ -558,52 +448,17 @@ async function _autoSave(){
   const payload=bytesToB64(_buildBytes(data));
   _backupInFlight=ownsTarget;
   try{
-    if(IS_DESKTOP && DESK.writeProject && savePath){
-      const dir=savePath.replace(/[^\\/]+$/,'');
-      let res;
-      try{res=await DESK.writeProject(dir+'.subtool_AutoSave/'+name,payload);}
-      catch{res=null;}
-      if(!ownsTarget() || revision!==_savedWriteRevision) return;
-      if(typeof res!=='string' || !res){
-        if(res?.code==='PROJECT_DESTINATION_CHANGED') showToast('自動備份失敗：專案檔在儲存期間已變更，請另存新檔','error');
-        else setStatus('自動備份失敗，請手動儲存專案','err');
-        return;
-      }
-      setStatus('自動備份：'+name,'ok');
-    }else if(canDesktopDraft){
-      let ok=false;
-      try{
-        browserDraftId ||= globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
-        ok=await DESK.saveProjectDraft({
-          id:browserDraftId,
-          name,
-          projectName:baseLabel+'.subtool',
-          savedAt:Date.now(),
-          payload,
-        });
-      }catch(error){
-        console.warn('auto-save desktop draft failed:',error);
-        ok=false;
-      }
-      if(!ownsTarget() || revision!==_savedWriteRevision) return;
-      if(!ok){
-        setStatus('本機草稿備份失敗，請手動儲存專案','err');
-        return;
-      }
-      updateDraftButton(true);
-      setStatus('自動備份已存（本機草稿）','ok');
-    }else{
-      try{
-        browserDraftId ||= globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
-        saveBrowserDraft(localStorage,browserDraftId,{name,projectName:(saveBaseName || '未命名專案')+'.subtool',savedAt:Date.now(),payload});
-        updateDraftButton(true);
-      }catch(error){
-        console.warn('auto-save localStorage failed:',error);
-        setStatus('本機備份寫入失敗，請下載專案或釋放瀏覽器空間','err');
-        return;
-      }
-      setStatus('自動備份已存（瀏覽器本地）','ok');
+    const dir=savePath.replace(/[^\\/]+$/,'');
+    let res;
+    try{res=await DESK.writeProject(dir+'.subtool_AutoSave/'+name,payload);}
+    catch{res=null;}
+    if(!ownsTarget() || revision!==_savedWriteRevision) return;
+    if(typeof res!=='string' || !res){
+      if(res?.code==='PROJECT_DESTINATION_CHANGED') showToast('自動備份失敗：專案檔在儲存期間已變更，請另存新檔','error');
+      else setStatus('自動備份失敗，請手動儲存專案','err');
+      return;
     }
+    setStatus('自動備份：'+name,'ok');
     _lastBackupContent=content;
   }finally{
     if(_backupInFlight===ownsTarget) _backupInFlight=null;
@@ -616,9 +471,9 @@ function ensureProjectSaved(){
   _editGuardDone=true;
   return new Promise(resolve=>{
     openModal('開始前先儲存專案',
-      `<p style="margin:0 0 10px;font-size:13px;color:var(--text-faint)">${IS_DESKTOP
-        ? '開始編輯前建議先儲存專案。即使稍後再存，未命名草稿也會每 3 分鐘自動備份於本機磁碟。'
-        : '未命名草稿也會每 3 分鐘備份在這個瀏覽器。你可以現在下載一份專案檔。'}</p>`,
+      `<p class="dlg-hint" style="color:var(--text)">${IS_DESKTOP
+        ? '建議先儲存專案檔（儲存後將每 3 分鐘自動備份）。'
+        : '建議先下載儲存專案檔。'}</p>`,
       [{label:'立即儲存',primary:true,enterDefault:true,act:async()=>{
         closeModal({committed:true});
         await Project.saveAs();
@@ -679,7 +534,6 @@ function resetProject(){
   _editGuardDone=false;
   _savePath=null;
   _saveBaseName=null;
-  browserDraftId=null;
   _publishProjectIdentity();
   _lastSavedContent=null;
   _lastBackupContent=null;
@@ -844,7 +698,7 @@ async function _confirmProjectFonts(data,generation){
       buttons.push({label:'強制繼續開啟',act:()=>finish('continue')});
       const dismiss=()=>finish('cancel',false);
       session=openModal('缺少字體',
-        `此專案使用了您電腦上尚未安裝的字體：<br><br><b>${missing.map(escapeHTML).join(', ')}</b><br><br>繼續開啟可能會導致字形樣式被破壞。您要先退出以匯入該字體檔案，還是強制繼續開啟？`,
+        `<div class="dlg-stack"><p>系統未安裝以下字體：</p><div class="dlg-meta"><b>${missing.map(escapeHTML).join('、')}</b></div><p class="dlg-hint">直接開啟可能影響字幕外觀。</p></div>`,
         buttons,{onDismiss:dismiss,onReplaced:dismiss});
     });
     if(proceed==='cancel') return false;
@@ -929,13 +783,6 @@ async function _autoRelinkMissingMedia(data, projectPath, owns = () => true) {
 }
 
 const Project = {
-  initBrowserDrafts(){
-    if(IS_DESKTOP && typeof DESK?.listProjectDrafts!=='function') return;
-    startBackupTimer();
-    $('browserDrafts')?.addEventListener('click',()=>{ void showBrowserDrafts(); });
-    window.addEventListener('pagehide',()=>{void _autoSave();});
-    void showBrowserDrafts({startup:true});
-  },
   /* 開啟意圖從確認／picker／IPC 等待前開始。runtime load generation 仍只在
      真正接受檔案時啟動，取消 picker 不清掉目前專案的 restore plan。 */
   async open(read, { confirm = true } = {}){
@@ -1185,17 +1032,14 @@ const Project = {
     if(!this.apply(data,generation)) return;
     if(!_isCurrentProjectLoad(generation)) return;
     _saveBaseName=(fileName||'').replace(/\.subtool$/i,'')||null;
-    browserDraftId=null;
-    if(!IS_DESKTOP) startBackupTimer();
     _publishProjectIdentity();
     if(data.media&&data.media.name){
       const plan=_projectLoadSession.activePlan;
       const extCount=plan?.pendingExternalAudioSources?.().length||0;
       openModal('請重新選取影音檔',
-        `此專案對應的影音檔為：<br><br><b>${escapeHTML(data.media.name)}</b><br><br>`+
-        `基於瀏覽器安全限制，無法自動開啟原始檔路徑，請手動重新匯入同一支影片以還原預覽與波形。`+
-        (extCount?`<br><br>此外有 ${extCount} 支外部音檔，亦請在載入後手動重新匯入。`:``)+
-        `<br><br>字幕內容已完整還原。`,
+        `<div class="dlg-stack"><div class="dlg-meta"><span>對應影音檔</span><b>${escapeHTML(data.media.name)}</b></div>`+
+        `<p class="dlg-hint">瀏覽器無法自動讀取原路徑，請重新選取影音檔以還原預覽（字幕已還原）。`+
+        (extCount?`另有 ${extCount} 支外部音檔需手動匯入。`:``)+`</p></div>`,
         [{label:'立即匯入影音',primary:true,act:()=>{
           closeModal();
           if(_isCurrentProjectLoad(generation)) emit('project:relinkBrowserMedia',generation,plan);
@@ -1229,8 +1073,8 @@ const Project = {
     _autoRelinkNeedsSave = autoRelinked;
     const plan=_projectLoadSession.activePlan;
     // 載入既有專案時記錄儲存路徑，自動備份用
-    if(r.path){ _savePath=r.path; _saveBaseName=r.path.replace(/\\/g,'/').split('/').pop().replace(/\.subtool$/i,''); browserDraftId=null; startBackupTimer(); }
-    else { _savePath=null; _saveBaseName=(r.projectName||r.name||'').replace(/\.subtool$/i,'')||null; browserDraftId=r.id||null; startBackupTimer(); }
+    if(r.path){ _savePath=r.path; _saveBaseName=r.path.replace(/\\/g,'/').split('/').pop().replace(/\.subtool$/i,''); startBackupTimer(); }
+    else { _savePath=null; _saveBaseName=(r.projectName||r.name||'').replace(/\.subtool$/i,'')||null; }
     _publishProjectIdentity();
     if(mp){
       if(mediaStat?.exists){
@@ -1238,7 +1082,7 @@ const Project = {
         return;
       }
       else openModal('找不到原影片',
-        `專案紀錄的影片路徑不存在：<br><br><b>${escapeHTML(mp)}</b><br><br>請手動重新匯入。字幕已還原。`,
+        `<div class="dlg-stack"><p class="cache-path">${escapeHTML(mp)}</p><p class="dlg-hint">找不到上述影片路徑，請重新選取檔案（字幕已還原）。</p></div>`,
         [{label:'匯入影音',primary:true,act:()=>{
           if(!_isCurrentProjectLoad(generation)){ closeModal(); return Promise.resolve(); }
           return _appendProjectLoad(generation,async()=>{
@@ -1302,7 +1146,7 @@ function startNewProject() {
   const ownsWorkspace=Project.captureWorkspaceOwnership();
   const ownsSubtitles=captureSubtitleRemovalOwnership(),count=State.cues.length;
   const session=openModal('開新專案',
-    `<p>確定清空目前專案？將移除 <b>${count}</b> 條既有字幕，以及備註和已載入的影音。</p>`,
+    `<p>確定清空目前專案（含 <b>${count}</b> 條既有字幕、備註與影音）？</p>`,
     [{ label: '取消', act: () => session.close() },
      { label: '確定清空', primary: true, enterDefault: true, act: () => {
        if(!session.isCurrent() || !ownsWorkspace() || !ownsSubtitles()) return;
@@ -1327,7 +1171,6 @@ function startNewProject() {
          const nv = $('noVideo'); if (nv) nv.style.display = '';
          emit('duration:known'); renderAudioTracks();
          emit('render:listTrackSel'); emit('render:all'); renderNotes(); drawTimeline();
-         if(!IS_DESKTOP || typeof DESK?.saveProjectDraft==='function') startBackupTimer();
          setStatus('新專案', 'ok');
        });
      } }]);

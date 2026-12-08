@@ -44,6 +44,7 @@ import { createAudioEffects } from './audio-effects.js';
 import { createMpvSourceTransition } from './mpv-source-transition.js';
 import { sourceFrameWindow, sourcePresentationMetadata, clearSourceFrameIndexes } from './decode/source-frame-index.js';
 import { audioLimiterSnapshot, audioMotherPath, normalizeAudioLimiterSpec } from '../shared/audio-loudness.cjs';
+import { hasDetectedSceneCuts, planSceneCutClipSplits } from './scene-cuts.js';
 
 const _audioEffectDescriptors = source => source.descriptors || State.audioProject?.sourceMaps?.[source.audioSourceId]?.channels || [];
 const _defaultNow = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
@@ -2170,11 +2171,8 @@ const Media = {
       notifyAudioTracks();
       setStatus('','');
       openModal('檔案過大',
-        `<b>${escapeHTML(file.name)}</b> 約 ${(file.size/1e9).toFixed(2)} GB。<br><br>`+
-        `瀏覽器內的 ffmpeg.wasm 受記憶體限制，無法處理數 GB 的 MXF/非原生影片。<br><br>`+
-        `建議：<br>• 先用本機 ffmpeg 轉成 MP4(H.264/AAC) 後再匯入<br>`+
-        `• 或改用 <b>Electron 桌面版</b>（可直接讀 MXF 與多音軌同時播放）<br><br>`+
-        `字幕編輯、時間軸與所有匯入/匯出功能仍可正常使用（可先載入波形用的音訊檔）。`,
+        `<b>${escapeHTML(file.name)}</b>（約 ${(file.size/1e9).toFixed(2)} GB）`+
+        `<p class="dlg-hint" style="margin-top:8px">瀏覽器 ffmpeg.wasm 記憶體受限，無法直接轉檔大型非原生影片。請改用<b>桌面版</b>開啟，或先轉為 MP4（H.264/AAC）。</p>`,
         [{label:'知道了', primary:true, enterDefault:true, act:closeModal}]);
       return false;
     }
@@ -3497,8 +3495,8 @@ const Media = {
         return load(action).then(value=>{finish(value);return value;});
       };
       session=openModal('已載入影片',
-        `<p>要把 <b>${escapeHTML(nm)}</b> 加入時間軸序列，還是取代目前影片？</p>`,
-        [{label:'➕ 加入序列',primary:true,act:()=>choose('add')},
+        `<p>將 <b>${escapeHTML(nm)}</b> 加入時間軸序列，或取代目前影片？</p>`,
+        [{label:'加入序列',primary:true,act:()=>choose('add')},
          {label:'取代目前影片',act:()=>choose('replace')},
          {label:'取消',act:()=>choose('cancel')}],
         {onDismiss:()=>finish(canAdmit()?'cancel':false),onReplaced:()=>finish(false)});
@@ -3928,6 +3926,62 @@ const Media = {
     emit('history:record', '切割影片：' + c.name);
     setStatus(`已於 ${secToEncore(t, State.fps, State.dropFrame)} 切割「${c.name}」`, 'ok');
     return true;
+  },
+  /* 依鏡頭切點一鍵將影片切分為獨立段落（單筆原子 History，可一次 Ctrl+Z 復原） */
+  splitClipsAtSceneCuts({ targetClips = null } = {}){
+    if(!this.seqOn()){ showToast('尚未載入影片'); return { ok:false, splitCount:0, segmentCount:0 }; }
+    if(Array.isArray(targetClips) && targetClips.length && targetClips.every(c => !c || c.locked || State.videoTracks[c.vtrack||0]?.locked)){
+      showToast('此視訊軌或素材已鎖定，無法切割');
+      return { ok:false, splitCount:0, segmentCount:0 };
+    }
+    const splitPlan = planSceneCutClipSplits({ targetClips });
+    if(!splitPlan.plans.length){
+      showToast(hasDetectedSceneCuts() ? '目前沒有尚未切分的鏡頭切點' : '尚未建立鏡頭切點');
+      return { ok:false, splitCount:0, segmentCount:0 };
+    }
+    const minDur = 0.6 / getExactFps(State.fps || 24);
+    let splitCount = 0;
+    let touchedClips = 0;
+    for(const { clip, cutTimes } of splitPlan.plans){
+      const baseAudioSrc = clip.audioSrc || (clip.primary ? 'video' : ('clip:' + clip.id));
+      const sourceId = clip.audioSourceId || audioSourceIdForClip(clip);
+      const sourceDuration = Seq.sourceDuration(clip);
+      Seq.observeSourceDuration(clip, sourceDuration);
+      let cur = clip;
+      let clipSplit = 0;
+      for(const t of cutTimes){
+        const plan = Seq.planSplit(cur, t, { minimum: minDur });
+        if(!plan) continue;
+        const right = Seq.add({
+          ...plan.right,
+          audioSrc: baseAudioSrc,
+          audioSourceId: sourceId,
+        });
+        Seq.inheritSourceDuration(cur, right);
+        Object.assign(cur, plan.left);
+        cur = right;
+        splitCount += 1;
+        clipSplit += 1;
+      }
+      if(clipSplit > 0) touchedClips += 1;
+    }
+    if(!splitCount){
+      showToast('切點太靠近段落邊界，無法切分');
+      return { ok:false, splitCount:0, segmentCount:0 };
+    }
+    this._sequenceEditVersion += 1;
+    Seq.sort(); Seq.recomputeDuration();
+    const segmentCount = splitCount + touchedClips;
+    const historyLabel = touchedClips === 1
+      ? ('依切點切分：' + (splitPlan.plans[0].clip.name || '影片'))
+      : `依切點切分 ${touchedClips} 段影片`;
+    emit('media:timeline');
+    emit('scenecuts:changed');
+    emit('history:record', historyLabel);
+    const msg = `已依 ${splitCount} 個切點切分為 ${segmentCount} 段`;
+    showToast(msg);
+    setStatus(msg, 'ok');
+    return { ok:true, splitCount, segmentCount, clipCount:touchedClips };
   },
   /* 將影片原音轉成可獨立剪輯的外部音訊素材。
      同一個來源檔切出的影片段共用一組 runtime 音軌，故解除連結時會為該來源的每個
@@ -4872,11 +4926,12 @@ const Media = {
   _transportRate:1,
   async prepareClipFreeze(c,time){
     if(!c||c.type==='image'||Seq.byId(c.id)!==c||!Number.isFinite(time)||time<0) return null;
-    const operation=this._assetOperation(null,{kind:'clip-freeze-frame',path:c.path,time},()=>Seq.byId(c.id)===c);
+    const motherPath=audioMotherPath(c);
+    const operation=this._assetOperation(null,{kind:'clip-freeze-frame',path:motherPath,time},()=>Seq.byId(c.id)===c);
     const owns=()=>this._ownsAssetOperation(operation);
     if(DESK){
-      if(!DESK.clipFrame||!c.path) return null;
-      const result=await DESK.clipFrame({path:c.path,time,fps:getExactFps(c.fps||State.fps||25)});
+      if(!DESK.clipFrame||!motherPath) return null;
+      const result=await DESK.clipFrame({path:motherPath,time,fps:getExactFps(c.fps||State.fps||25)});
       if(!owns()||!result?.ok||!result.path) return null;
       const url=await DESK.fileURL(result.path);
       return owns()&&url?{url,time:result.time??time,width:result.width,height:result.height}:null;
@@ -4918,11 +4973,12 @@ const Media = {
   supportsClipReverse(){ return !!this.mpvMode&&!!getPlayerAdapter().supportsNativeReverse?.(); },
   async prepareClipReverse(c,{owns=()=>true}={}){
     if(!owns()) return false;
-    if(!this.supportsClipReverse()||!DESK?.ingest||!c?.path||Seq.byId(c.id)!==c) return false;
-    if(this._reverseProxyPath&&this._reverseProxySourcePath===c.path) return true;
-    const operation=this._assetOperation(null,{kind:'clip-reverse-proxy',path:c.path},()=>Seq.byId(c.id)===c&&owns());
+    const motherPath=audioMotherPath(c);
+    if(!this.supportsClipReverse()||!DESK?.ingest||!motherPath||Seq.byId(c.id)!==c) return false;
+    if(this._reverseProxyPath&&this._reverseProxySourcePath===motherPath) return true;
+    const operation=this._assetOperation(null,{kind:'clip-reverse-proxy',path:motherPath},()=>Seq.byId(c.id)===c&&owns());
     try{
-      const result=await MediaIntakeJobs.ingest({path:c.path,duration:c.dur,needsProxy:true,audio:[],queue:true,interactive:true});
+      const result=await MediaIntakeJobs.ingest({path:motherPath,duration:c.dur,needsProxy:true,audio:[],queue:true,interactive:true});
       if(!this._ownsAssetOperation(operation)||!result?.proxy) return false;
       this._reverseProxyPath=result.proxy;
       this._reverseProxySourcePath=c.path;

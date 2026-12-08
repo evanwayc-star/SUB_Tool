@@ -28,7 +28,7 @@ import {
   anySourceSolo,
   sourceTrackAudible,
 } from './project-audio.js';
-import { audioLimiterSnapshot } from '../shared/audio-loudness.cjs';
+import { audioLimiterSnapshot, audioMotherPath } from '../shared/audio-loudness.cjs';
 import { fadeWindow } from '../shared/clip-fade.cjs';
 import { fixedFrameTime } from '../shared/clip-visual.cjs';
 
@@ -46,7 +46,8 @@ function clipAudioSpec(clip, mediaTracks){
   const srcKey = clip.audioSrc || (clip.primary ? 'video' : 'clip:' + clip.id);
   const tks = mediaTracks.filter(t => (t.source || 'video') === srcKey && t.file && (t.kind === 'element' || t.kind === 'buffer'));
   if (!tks.length) return undefined; // 無逐聲道檔 → 回退來源原音
-  const masterPath = typeof clip?.path === 'string' && clip.path ? clip.path : null;
+  const rawMotherPath = audioMotherPath(clip);
+  const masterPath = typeof rawMotherPath === 'string' && rawMotherPath ? rawMotherPath : null;
   if (!masterPath) return []; // 不可改以播放用 cache 匯出。
   /* Solo 是【專案級】狀態，所以要看整份 mediaTracks，不是只看這支母素材的 tks。
      原本寫 `tks.some(t => t.solo)`——每支母素材各算一次 Solo，於是 A 素材有 Solo 時
@@ -115,7 +116,7 @@ function mergeExternalSources(persisted, live){
    回傳 null＝沒有任何可匯出的素材。 */
 function buildExportSnapshot({ state, mediaTracks = [], liveExternalSources = [], sequenceEnd = 0, pendingClips = [] } = {}){
   if (!state) return null;
-  const rawSourceClips = (Array.isArray(state.clips) ? state.clips : []).filter(c => c.path || c.name || c.web);
+  const rawSourceClips = (Array.isArray(state.clips) ? state.clips : []).filter(c => audioMotherPath(c) || c.name || c.web);
   const pending = Array.isArray(pendingClips) ? pendingClips : [];
   const rawExternalSources = mergeExternalSources(state.externalAudioState, liveExternalSources);
 
@@ -170,7 +171,10 @@ function buildExportSnapshot({ state, mediaTracks = [], liveExternalSources = []
     if (audio) return audio.unresolvedSources.length > 0 || audio.buses.some(bus => bus.inputs.length > 0);
     const fallback = clipAudioSpec(clip, mediaTracks);
     return fallback == null || fallback.length > 0;
-  }).map(clip => ({ name: clip.name || clip.path || '未命名素材', path: clip.path, type: clip.type === 'image' ? 'image' : 'video' }));
+  }).map(clip => {
+    const clipPath = audioMotherPath(clip);
+    return { name: clip.name || clipPath || '未命名素材', path: clipPath, type: clip.type === 'image' ? 'image' : 'video' };
+  });
 
   const audibleVideoClips = sourceClips.filter(c => !c.audioDetached && fixedFrameTime(c) == null);
   const externalPlacements = externalAudioPlacements(externalSources);
@@ -192,7 +196,7 @@ function buildExportSnapshot({ state, mediaTracks = [], liveExternalSources = []
     const freezeTime = image ? null : fixedFrameTime(c);
     return {
       name: c.name, web: c.web,
-      path: c.path, type: image ? 'image' : 'video',
+      path: audioMotherPath(c), type: image ? 'image' : 'video',
       ...(!image && Number.isFinite(c.fps) ? { fps: c.fps } : {}),
       // 來源時間保留原精度；毫秒捨入能把 29/30 秒推到下一格。
       in: c.in, out: c.out,

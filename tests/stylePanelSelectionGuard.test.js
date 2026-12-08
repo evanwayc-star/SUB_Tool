@@ -64,6 +64,27 @@ describe('字幕樣式面板選取守衛', () => {
     assertPressed(original);expect(document.getElementById('tsBold').disabled).toBe(true);
   });
 
+  it('樣式列顯示「旋轉」標籤且預設字色為白紅黃藍，點擊藍色色票可套用', () => {
+    const angleLabel = document.getElementById('tsAngle').previousElementSibling;
+    expect(angleLabel?.textContent?.trim()).toBe('旋轉');
+
+    const swatches = [...document.querySelectorAll('.ts-clr')];
+    expect(swatches.map(btn => ({ color: btn.dataset.color, title: btn.title }))).toEqual([
+      { color: '#ffffff', title: '白' },
+      { color: '#ff3333', title: '紅' },
+      { color: '#ffee00', title: '黃' },
+      { color: '#3399ff', title: '藍' },
+    ]);
+
+    State.selectedId = 'cue-1';
+    State.selectedIds = ['cue-1'];
+    StylePanelController.renderTrackStyle();
+    swatches[3].click();
+    StylePanelController.renderTrackStyle();
+    expect(State.cues[0].style.color).toBe('#3399ff');
+    expect(swatches[3].getAttribute('aria-pressed')).toBe('true');
+  });
+
   it('持久化快捷鍵中的錯誤綁定會正規化，設定重啟後仍能格式化全部動作',async()=>{
     const original=structuredClone(State.keymap);
     localStorage.setItem('subtool_keys',JSON.stringify({toggle_play_pause:[{key:42},{key:'P',ctrl:true}],step_boundary_prev:[{code:[]}],step_boundary_next:[]}));

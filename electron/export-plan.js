@@ -435,7 +435,42 @@ function imageBoxForExport({ frameW, frameH, natW, natH, scale = 1, posX = 0.5, 
    回傳 { args, label, duration, plannedEncoder, isGpu, kbps, audioBitrates,
           audioChannels }；光碟另帶 discAudioPlan，供 authoring 沿用相同輸出串流。
    呼叫端只負責 spawn 與回報，不預先配對 codec／mux 或計算容量時長。 */
+function _isSidecarPreviewCachePath(file) {
+  if (typeof file !== 'string' || !file) return false;
+  const parts = file.toLowerCase().split(/[\\/]+/).filter(Boolean);
+  const sidecar = parts.indexOf('.subtool_cache');
+  if (sidecar < 0) return false;
+  const base = parts[parts.length - 1] || '';
+  if (base === 'proxy.mp4' || base === 'wave.wav' || base.endsWith('.source-wave.wav') || /^ch_?\d+\.m4a$/.test(base)) {
+    return true;
+  }
+  if (/\.(png|wav)$/.test(base)) {
+    if (['clip-frames', 'clip-audio'].includes(parts[sidecar + 1])) return true;
+    if (/^[a-f0-9]{16}$/.test(parts[sidecar + 1] || '') && parts[sidecar + 2] === 'audio-effects') return true;
+  }
+  return false;
+}
+
+function _assertMasterSourcePath(file, kind = '匯出來源') {
+  if (_isSidecarPreviewCachePath(file)) {
+    const err = new Error(`${kind} 匯出不能使用 Proxy 或播放快取。請重新連結母素材後再匯出。`);
+    err.code = 'PREVIEW_CACHE_MEDIA';
+    throw err;
+  }
+}
+
 function prepareDeliveryPayload(spec = {}) {
+  for (const clip of (Array.isArray(spec.clips) ? spec.clips : [])) {
+    _assertMasterSourcePath(clip?.path, '影片／圖片素材');
+    for (const ch of (Array.isArray(clip?.audio) ? clip.audio : [])) {
+      _assertMasterSourcePath(ch?.file, '音訊素材');
+    }
+  }
+  for (const bus of (Array.isArray(spec.audioPlan?.buses) ? spec.audioPlan.buses : [])) {
+    for (const input of (Array.isArray(bus?.inputs) ? bus.inputs : [])) {
+      _assertMasterSourcePath(input?.file, '音訊素材');
+    }
+  }
   const preset = getDeliveryFormatPreset(spec.format);
   const audioOnly = isAudioDeliveryFormat(spec.format);
   const normalizedAudio = normalizeDeliveryPresetAudio(spec.format, spec.audioPlan);
@@ -542,9 +577,11 @@ function buildDeliveryArgv(spec = {}, env = {}) {
   const outputSar = airline?.sar || disc?.sar || '1/1';
   const sarParts = outputSar.split('/').map(Number);
   const frameW = isAirline || isDisc ? Math.max(2, Math.round(encodedW * sarParts[0] / sarParts[1] / 2) * 2) : encodedW;
-  // 自訂寬高時，整個專案（含 PiP 與字幕）先依專案比例合成，再置中補邊。
-  const projectBox = spec.targetW ? sharedImageBox({ stageW: frameW, stageH: frameH,
-    natW: spec.canvasW, natH: spec.canvasH }) : null;
+  // 自訂寬高或固定比例交付規格（如 MOD / BD / DVD / 航空）與專案畫布比例不同時，
+  // 整個專案（含 PiP 與字幕）先依專案比例合成，再置中補黑邊，確保字幕位置與編輯模式一致。
+  const projectBox = (spec.canvasW > 0 && spec.canvasH > 0) ? sharedImageBox({
+    stageW: frameW, stageH: frameH, natW: spec.canvasW, natH: spec.canvasH,
+  }) : null;
   const W = projectBox ? Math.max(2, Math.round(projectBox.w / 2) * 2) : frameW;
   const H = projectBox ? Math.max(2, Math.round(projectBox.h / 2) * 2) : frameH;
   // FPS-SYNC：NTSC 格率必須用精確有理數；轉換只改 cadence，不改時間軸秒數。
@@ -705,7 +742,7 @@ function buildDeliveryArgv(spec = {}, env = {}) {
           : null;
         const clipSize = box ? `${Math.max(2, Math.round(box.w))}:${Math.max(2, Math.round(box.h))}`
           : `${cw}:${ch}:force_original_aspect_ratio=decrease`;
-        const scaleFilter = `scale=${clipSize}`;
+        const scaleFilter = `scale=${clipSize}:flags=lanczos`;
         const fields = preset && c.type !== 'image'
           ? `bwdif=mode=${isInterlaced ? 'send_field' : 'send_frame'}:parity=auto:deint=interlaced,` : '';
         const freezeTime = c.type === 'image' ? null : fixedFrameTime(c);
@@ -903,11 +940,11 @@ function buildDeliveryArgv(spec = {}, env = {}) {
     vfinal = tcOut;
   }
   if (isAirline) {
-    fc.push(`${vfinal}scale=${encodedW}:${H}:flags=lanczos,setsar=${outputSar},format=yuv420p,setfield=prog[vairline]`);
+    fc.push(`${vfinal}scale=${encodedW}:${frameH}:flags=lanczos,setsar=${outputSar},format=yuv420p,setfield=prog[vairline]`);
     vfinal = '[vairline]';
   }
   if (isDisc) {
-    fc.push(`${vfinal}scale=${encodedW}:${H}:flags=lanczos,setsar=${outputSar},format=yuv420p,setfield=${isInterlaced ? 'tff' : 'prog'}[vdisc]`);
+    fc.push(`${vfinal}scale=${encodedW}:${frameH}:flags=lanczos,setsar=${outputSar},format=yuv420p,setfield=${isInterlaced ? 'tff' : 'prog'}[vdisc]`);
     vfinal = '[vdisc]';
   }
   // [0, D) 的交付格數由輸出格網決定。畫布與末端 trim 共用同一份格數公式，

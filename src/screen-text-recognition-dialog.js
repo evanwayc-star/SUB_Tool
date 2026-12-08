@@ -117,21 +117,20 @@ function openSettings(source, settings, failure = '') {
         <label for="ocrFrameWidth">送出畫面寬度</label>
         <select id="ocrFrameWidth"><option value="960">960 px</option><option value="1024">1024 px</option><option value="1280">1280 px</option><option value="1440">1440 px</option><option value="1920">1920 px（最高，不放大原片）</option></select>
       </div>
-      <label class="asr-checkbox-label"><input id="ocrSmartAccuracy" type="checkbox">智慧精準辨識：補查變化畫面與短字卡</label>
-      <div class="asr-field"><label for="ocrContentMode">內容模式</label><select id="ocrContentMode"><option value="faithful">忠實抄錄原文</option><option value="variety">綜藝動態字卡</option></select></div>
-      <div class="asr-field"><label for="ocrResultMode">結果處理</label><select id="ocrResultMode"><option value="apply">直接加入新字幕軌</option><option value="review">先複核，再加入新軌</option><option value="trial">辨識播放點附近 20 秒，先看候選</option></select></div>
-      <details class="asr-inline-details"><summary>畫面範圍、預覽與用量</summary>
+      <label class="asr-checkbox-label"><input id="ocrSmartAccuracy" type="checkbox">智慧精準辨識（補查變化畫面與短字卡）</label>
+      <div class="asr-field ocr-setting-half"><label for="ocrContentMode">內容模式</label><select id="ocrContentMode"><option value="faithful">忠實抄錄原文</option><option value="variety">綜藝動態字卡</option></select></div>
+      <div class="asr-field ocr-setting-half"><label for="ocrResultMode">結果處理</label><select id="ocrResultMode"><option value="apply">直接加入新字幕軌</option><option value="review">先複核，再加入新軌</option><option value="trial">辨識播放點附近 20 秒，先看候選</option></select></div>
+      <details class="asr-inline-details"><summary>區域框選、預覽與用量上限</summary>
         <label><input type="checkbox" id="ocrUseRegion">只辨識指定區域</label>
         <div id="ocrRegionFields" class="ocr-region-fields" hidden>${['左','上','寬','高'].map((name,i)=>`<label>${name} %<input type="number" id="ocrRegion${i}" min="0" max="100" step="0.1" value="${i>1?100:0}"></label>`).join('')}</div>
         <div id="ocrBudgetWrap"><label for="ocrBudget">本次最多新增的雲端請求</label><input id="ocrBudget" type="number" min="0" step="1" placeholder="不限制；輸入 0 只用快取"></div>
-        <button type="button" id="ocrPlan" class="asr-compact-button">本機預覽與取樣估計</button>
-        <button type="button" id="ocrCropFrame" class="asr-compact-button">在原畫面框選</button>
+        <button type="button" id="ocrPlan" class="asr-compact-button">取樣估計</button>
+        <button type="button" id="ocrCropFrame" class="asr-compact-button">畫面框選</button>
         <p id="ocrPlanInfo" class="asr-helper" role="status"></p><div class="ocr-region-frame" id="ocrPreviewFrame" hidden>
         <img id="ocrPreviewImage" draggable="false" alt="來源實際取樣畫格"><div id="ocrRegionRect" hidden></div></div>
       </details>
       <p id="ocrAccuracyHelp" class="asr-helper"></p>
-      <p id="ocrPrivacyHelp" class="asr-helper">取樣畫面會傳送至選定的雲端供應商，API 按量計費。金鑰以系統加密儲存在本機。</p>
-      <p class="asr-helper">字卡與畫面中的對白字幕分別加入「畫面字卡」及「畫面對白」軌，可再匯出 SRT。</p>
+      <p id="ocrPrivacyHelp" class="asr-helper">取樣畫面送至雲端供應商按量計費；金鑰本機加密儲存。</p>
       <p id="ocrError" class="asr-field-error" role="alert"${failure ? '' : ' hidden'}>${escapeHTML(failure)}</p>
     </div>`, [
     { label: '取消', id: 'ocrCancel', act: () => session.close() },
@@ -282,22 +281,22 @@ function openSettings(source, settings, failure = '') {
     if (saveKeyBtn) saveKeyBtn.disabled = loading || starting || isLocal;
     if (isLocal) {
       apiKey.placeholder = '';
-      $('ocrKeyStatus').textContent = '純本機離線辨識，無須輸入 API 金鑰。';
-      $('ocrAccuracyHelp').textContent = '智慧精準辨識會啟用 OpenCV 局部對比銳化（CLAHE）、描邊筆畫分離救援與多格時序去噪，全程由本機 GPU／CPU 離線運算。';
-      if (privacyHelp) privacyHelp.textContent = '畫面全程留在本機，由 FFmpeg 硬體解碼、OpenCV 視覺增強與 WebGPU PP-OCRv5 離線處理，零雲端費用。';
+      $('ocrKeyStatus').textContent = '本機離線辨識，免金鑰。';
+      $('ocrAccuracyHelp').textContent = '智慧精準：啟用本機 OpenCV 視覺增強與多格去噪。';
+      if (privacyHelp) privacyHelp.textContent = '全程本機 GPU／CPU 離線處理，零雲端費用。';
       return;
     }
     const ready = !!hasApiKey[provider.value];
     apiKey.placeholder = ready
-      ? '已安全儲存，留空即可沿用（輸入新金鑰可更新）'
+      ? '已安全儲存，留空即可沿用'
       : '首次使用請輸入 API 金鑰…';
     $('ocrKeyStatus').textContent = ready
-      ? '此供應商的金鑰已就緒（重開軟體免再輸入）。留空即可沿用，輸入新金鑰可覆蓋更新。'
-      : '尚未儲存此供應商的金鑰，首次使用請自行輸入；儲存後關閉重開免再輸入。';
+      ? '金鑰已儲存於本機（留空沿用）。'
+      : '首次使用請輸入金鑰（儲存後免重填）。';
     $('ocrAccuracyHelp').textContent = provider.value === 'openai'
-      ? '智慧精準辨識會補抽短字卡，以 gpt-5.4 複檢疑難畫面並校對原文；複檢不降低所選解析度，增加 API 用量。'
-      : `智慧精準辨識會補抽短字卡，以 ${defaultModels.gemini} 複檢疑難畫面並校對原文。複檢使用所選解析度，會增加 API 用量。`;
-    if (privacyHelp) privacyHelp.textContent = '取樣畫面會傳送至選定的雲端供應商，API 按量計費。金鑰以系統加密永久儲存在本機。';
+      ? '智慧精準：補抽短字卡並以 gpt-5.4 複檢（增加 API 用量）。'
+      : `智慧精準：補抽短字卡並以 ${defaultModels.gemini} 複檢（增加 API 用量）。`;
+    if (privacyHelp) privacyHelp.textContent = '取樣畫面送至雲端供應商按量計費；金鑰本機加密儲存。';
   }
   const saveKeyBtn = $('ocrSaveKeyBtn');
   if (saveKeyBtn) {
@@ -495,7 +494,7 @@ function showMonitor(job) {
         <label id="ocrStatus" for="ocrProgressBar" role="status"></label><p id="ocrUsage" class="asr-helper"></p>
         <progress id="ocrProgressBar" max="1"></progress>
       </section>
-      <p id="ocrBackgroundHelp" class="asr-helper">縮小後可繼續剪輯，點選右上工具列的畫面文字辨識按鈕可查看進度。</p>
+      <p id="ocrBackgroundHelp" class="asr-helper">縮小後於背景繼續執行，可由頂部工具列查看進度。</p>
     </div>`, [
     { label:'取消辨識', id:'ocrCancel', className:'asr-danger-button', act:() => {
       if (modal.isCurrent()) cancelScreenTextSession(id);

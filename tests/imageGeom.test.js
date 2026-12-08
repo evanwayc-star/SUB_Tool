@@ -157,7 +157,7 @@ describe('匯出圖片片段：直接檢查產生的 ffmpeg 參數', () => {
      且它的位移必須用縮放【後】的真實尺寸算——這正是 v4.6 的兩個 bug。 */
   it('不使用 pad 定位圖片', () => {
     const fc = filtergraph(argvFor(image).args);
-    const imageChains = fc.split(';').filter(chain => /overlay=x=\d|scale=\d+:\d+,/.test(chain));
+    const imageChains = fc.split(';').filter(chain => /overlay=x=\d|scale=\d+:\d+(:flags=lanczos)?,/.test(chain));
     expect(imageChains.join(';')).not.toMatch(/pad=/);
   });
 

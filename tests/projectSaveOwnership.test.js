@@ -116,38 +116,6 @@ describe('project save ownership',()=>{
     }finally{browser.resetProject();downloaded.mockRestore();vi.unstubAllGlobals();}
   });
 
-  it('網頁備份也只寫變更的內容；配額不足後下一輪重試，成功即略過相同內容',async()=>{
-    vi.useFakeTimers();
-    vi.resetModules();
-    delete window.subtool;
-    const util=await import('../src/util.js');
-    const downloaded=vi.spyOn(util,'downloadBytes').mockImplementation(()=>{});
-    const {State:web}=await import('../src/state.js');
-    const browser=await import('../src/project.js');
-    const storage=vi.spyOn(Storage.prototype,'setItem');
-    const dataWrites=()=>storage.mock.calls.filter(([key])=>key.startsWith('subtool_project_draft_'));
-    const tick=()=>vi.advanceTimersByTimeAsync(3*60*1000);
-    try{
-      await browser.Project.saveAs();
-      runtime.time=7;
-      await tick();
-      expect(dataWrites()).toHaveLength(0);
-      web.notes.push({id:'note',time:1,text:'備份備註'});
-      storage.mockImplementationOnce(()=>{throw new Error('storage quota exceeded');});
-      await tick();
-      await tick();
-      await tick();
-      expect(dataWrites()).toHaveLength(2);
-      expect(decode(JSON.parse(dataWrites().at(-1)[1]).payload).notes[0]).toMatchObject({time:1,text:'備份備註'});
-      expect(browser.isProjectDirty()).toBe(true);
-    }finally{
-      for(const [key] of dataWrites()) localStorage.removeItem(key);
-      browser.resetProject();
-      storage.mockRestore();
-      downloaded.mockRestore();
-    }
-  });
-
   it.each([false,true])('變速片段固定=%s 保存時間軸長度與來源幀，不保存 PNG 預覽快取',async frozen=>{
     State.cues=[];
     const clip={id:'speed',path:'C:/movie.mp4',dur:6,in:0,out:6,offset:2,vtrack:0,speed:2,reverse:true};

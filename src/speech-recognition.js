@@ -63,29 +63,29 @@ const providerTimingAvailable = () => Date.now() < Date.UTC(2027, 1, 26);
 const ASR_PROVIDER_UI_META = Object.freeze({
   builtin: {
     badge: '本機離線 GPU',
-    speechHint: '使用本機 Whisper 模型搭配 WebGPU 硬體加速與 VAD 智慧語音偵測，免 API 金鑰、零雲端費用；首次使用該模型會下載快取。',
-    hint: '使用 Whisper Large v3 Turbo（WebGPU 加速＋VAD）在本機取得逐字時間。首次使用會下載模型。'
+    speechHint: '本機 Whisper（WebGPU＋VAD），免金鑰；首次使用下載模型。',
+    hint: '本機 Whisper Large v3 Turbo（WebGPU＋VAD）；首次使用下載模型。'
   },
   groq: {
     badge: '高速雲端',
-    hint: '使用 Whisper large-v3；本次所選音訊會傳送至 Groq 進行辨識。'
+    hint: '雲端 Whisper large-v3（音訊送至 Groq）。'
   },
   openai: {
     badge: '雲端辨識',
-    speechHint: '使用 GPT-4o 語音辨識與片段時間碼；本次所選音訊會傳送至 OpenAI。',
-    hint: '使用 Whisper-1 取得字幕文字與逐字時間；本次所選音訊會傳送至 OpenAI。'
+    speechHint: '雲端 GPT-4o 語音辨識（音訊送至 OpenAI）。',
+    hint: '雲端 Whisper-1 逐字時間（音訊送至 OpenAI）。'
   },
   azure: {
     badge: '專業雲端',
-    hint: '新金鑰預設使用 japaneast。其他區域可在 API Key 欄填入「區域:金鑰」，例如 eastus:…。'
+    hint: '預設 japaneast；其他區域填「區域:金鑰」（如 eastus:…）。'
   },
   google: {
     badge: '專用語音辨識',
-    hint: '使用 Gemini 3.5 Transcribe 辨識原文與逐字時間；完成後仍可抽查字幕邊界。'
+    hint: '雲端 Gemini 3.5 Transcribe 逐字辨識。'
   },
   elevenlabs: {
     badge: '高精準雲端',
-    hint: '使用 Scribe v3 辨識多語言對話與逐字時間。'
+    hint: '雲端 Scribe v3 多語逐字辨識。'
   }
 });
 
@@ -903,12 +903,12 @@ export function openAsrMonitorDialog(session) {
     if(status==='completed'){
       const count=Math.max(0,Number(snapshot.result?.count)||0);
       return count>0
-        ? {title:`已建立 ${count} 句字幕`,help:'字幕已加入專案；請查看結果與需校對的行號。關閉後清除這筆工作通知。'}
-        : {title:'未產生字幕',help:'這次工作沒有可建立的字幕。關閉後可重新選擇音訊或調整辨識設定。'};
+        ? {title:`已建立 ${count} 句字幕`,help:'字幕已加入專案。'}
+        : {title:'未產生字幕',help:'沒有可建立的字幕，可重新調整音訊或設定。'};
     }
-    if(status==='failed') return {title:'工作未完成',help:'請查看上方錯誤並確認專案內的字幕；關閉後可從素材右鍵重新開啟辨識設定。'};
-    if(status==='cancelled') return {title:'工作已取消',help:'請確認專案內的字幕；關閉後可從素材右鍵重新開啟辨識設定。'};
-    return {title:'可以繼續剪輯',help:'縮小視窗後工作仍會在背景執行；完成時會自動建立字幕軌並通知你。'};
+    if(status==='failed') return {title:'工作未完成',help:'請檢查錯誤訊息並確認專案內的字幕，或重新開啟辨識設定。'};
+    if(status==='cancelled') return {title:'工作已取消',help:'請確認專案內的字幕，或重新開啟辨識設定。'};
+    return {title:'可以繼續剪輯',help:'縮小後於背景繼續執行，完成自動建立字幕軌。'};
   };
   const outcome=outcomeCopy(session);
   const html = `
@@ -957,7 +957,7 @@ export function openAsrMonitorDialog(session) {
       <div id="asrAlignmentDiagnostic" class="asr-diagnostic" style="display:${session.diagnostic ? 'flex' : 'none'};">
         <div id="asrUnreliableLineNumbers" class="asr-diagnostic-lines"></div>
         <div class="asr-diagnostic-actions">
-          <span>診斷檔含完整稿件與辨識文字／時間；分享前請先檢查內容。</span>
+          <span>診斷檔含原稿與辨識內容，分享前請確認。</span>
           <button type="button" id="asrDownloadAlignmentDiagnostic" class="asr-compact-button">匯出診斷 JSON</button>
         </div>
       </div>
@@ -1161,12 +1161,12 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
       const field = document.getElementById('asrApiKey');
       const keyStatusEl = document.getElementById('asrKeySavedStatus');
       if (field) {
-        field.placeholder = secureKeys[p] ? '已安全儲存，留空即可沿用（輸入新金鑰可更新）' : '首次使用請輸入 API Key…';
+        field.placeholder = secureKeys[p] ? '已安全儲存，留空即可沿用' : '首次使用請輸入 API Key…';
       }
       if (keyStatusEl && CLOUD_PROVIDER_META[p]) {
         keyStatusEl.textContent = secureKeys[p]
-          ? '此供應商的金鑰已加密儲存於本機（關閉軟體重開後免再輸入，留空即可沿用）。'
-          : '尚未儲存此供應商的金鑰，首次使用請自行輸入；儲存後重開免再重填。';
+          ? '金鑰已加密儲存於本機（留空沿用）。'
+          : '首次使用請輸入金鑰（儲存後免重填）。';
       }
     }
   }).catch(error => { keyError = error.message; });
@@ -1176,7 +1176,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
   const languages = {align:conf.alignmentLanguage, transcribe:conf.speechLanguage};
   const initialLanguage = languages[initialTaskMode];
   const providerHintText = (provider, mode, timing=conf.openaiTiming) => {
-    if(provider==='openai' && timing==='local')return 'OpenAI 辨識選定音訊的原文，本機 Whisper 提供時間。沒有可靠時間的句子會保留為未定時。';
+    if(provider==='openai' && timing==='local')return 'OpenAI 辨識原文，本機 Whisper 對時（無可靠時間者保留為未定時）。';
     const meta = ASR_PROVIDER_UI_META[provider];
     return (mode === 'transcribe' && meta?.speechHint) || meta?.hint || '';
   };
@@ -1242,16 +1242,10 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
         <div id="asrClipSelectorRow" class="asr-field asr-source-selector" style="display:${allAvailableClips.length > 1 ? 'flex' : 'none'};">
           <label for="asrClipSelect">選擇辨識素材</label>
           <select id="asrClipSelect">${clipChoicesHtml}</select>
-          <div class="asr-helper">可選擇主要視訊聲音或已匯入的人聲分離軌道（例如 Demucs / UVR 分離之 vocals.wav）。</div>
         </div>
-        <details class="asr-inline-help">
-          <summary>人聲分離提示</summary>
-          <p>伴奏或環境音蓋過人聲時，可先用 UVR5 或 Demucs 分離人聲。將 vocals.wav 匯入時間軸後，在上方選為辨識素材。</p>
-        </details>
         <div id="asrRecognitionAudioSourceRow" class="asr-field asr-source-selector" style="display:${recognitionAudioChoices.length > 1 ? 'flex' : 'none'};">
           <label for="asrRecognitionAudioSource">辨識音訊來源</label>
           <select id="asrRecognitionAudioSource">${recognitionAudioOptions}</select>
-          <div class="asr-helper">預設會把來源聲道等權混合為 mono；只影響這次辨識。</div>
         </div>
       </section>
 
@@ -1293,7 +1287,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
             <textarea id="asrTranscript" rows="8" placeholder="貼上已校對、已分行的文字稿…" aria-describedby="asrTranscriptHelp asrTranscriptError"></textarea>
             <div id="asrTranscriptFileSummary" class="asr-file-summary" style="display:none;"></div>
             <div id="asrTranscriptError" class="asr-field-error" role="alert" hidden></div>
-            <div id="asrTranscriptHelp" class="asr-helper">每個非空白行固定為一條字幕；只裁掉行首、行尾空白，不會重新分行、分句或改寫內容。</div>
+            <div id="asrTranscriptHelp" class="asr-helper">每個非空白行固定為一條字幕，不改寫分行或內容。</div>
           </div>
         </section>
 
@@ -1359,12 +1353,11 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
       </div>
       <div class="asr-field"><label for="asrResultMode">結果處理</label><select id="asrResultMode"><option value="apply">直接加入新字幕軌</option><option value="review">先複核，再加入新軌</option><option value="trial">辨識播放點附近 20 秒，先看候選</option></select></div>
       <details class="asr-inline-details"><summary>試聽與專案詞表</summary><div class="asr-field">
-        <button type="button" id="asrListen" class="asr-compact-button">試聽選定聲道的 20 秒音訊</button><audio id="asrTrialAudio" controls hidden></audio><p id="asrTrialStatus" role="status"></p>
+        <button type="button" id="asrListen" class="asr-compact-button">試聽 20 秒音訊</button><audio id="asrTrialAudio" controls hidden></audio><p id="asrTrialStatus" role="status"></p>
         <label for="asrProjectTerms">專案人名與術語（每行一詞）</label><textarea rows="3" id="asrProjectTerms" maxlength="8000">${escapeHTML((State.recognitionTerms||[]).join('\n'))}</textarea>
-        <p class="asr-helper">支援提示的服務會收到詞表。正式辨識時保存到本專案。</p>
       </div></details>
       <div id="asrOpenAiTimingField" class="asr-field" hidden><label for="asrOpenAiTiming">OpenAI 時間依據</label><select id="asrOpenAiTiming"><option value="provider" ${providerTimingAvailable()?'':'disabled'}>供應商時間（聽寫可保留說話者）</option><option value="local" ${conf.openaiTiming==='local'?'selected':''}>GPT 原文＋本機 Whisper 對時</option></select>
-      <p class="asr-helper">${providerTimingAvailable()?'供應商時間使用的模型預定於 2027-02-26 停用。':'供應商時間使用的模型已於 2027-02-26 停用。'}選擇本機對時並開始辨識後，首次使用會下載 Whisper。結果沒有說話者標籤。</p></div>
+      <p class="asr-helper">${providerTimingAvailable()?'供應商時間模型預定 2027-02-26 停用。':'供應商時間模型已停用。'}本機對時首次使用會下載 Whisper，不含說話者標籤。</p></div>
       <input type="hidden" id="asrTargetSummary" value="自動建立「${initialTaskMode === 'align' ? '文本匹配' : '語音辨識'}」新軌">
 
       <section id="asrProgressContainer" class="asr-card asr-progress-card" role="region" aria-label="辨識進度" style="display:none;">
@@ -1381,7 +1374,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
       <div id="asrAlignmentDiagnostic" class="asr-diagnostic" style="display:none;">
         <div id="asrUnreliableLineNumbers" class="asr-diagnostic-lines"></div>
         <div class="asr-diagnostic-actions">
-          <span>診斷檔含完整稿件與辨識文字／時間；文字仍可能含敏感內容，分享前請確認。</span>
+          <span>診斷檔含原稿與辨識內容，分享前請確認。</span>
           <button type="button" id="asrDownloadAlignmentDiagnostic" class="asr-compact-button">匯出診斷 JSON</button>
         </div>
       </div>
@@ -2067,13 +2060,13 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
         if (keyRow) keyRow.style.display = meta ? 'flex' : 'none';
         if (apiKeyEl) {
           apiKeyEl.value = keyDrafts.get(p) || '';
-          apiKeyEl.placeholder = secureKeys[p] ? '已安全儲存，留空即可沿用（輸入新金鑰可更新）' : '首次使用請輸入 API Key…';
+          apiKeyEl.placeholder = secureKeys[p] ? '已安全儲存，留空即可沿用' : '首次使用請輸入 API Key…';
         }
         if (keyStatusEl) {
           keyStatusEl.textContent = meta
             ? (secureKeys[p]
-              ? '此供應商的金鑰已加密儲存於本機（關閉軟體重開後免再輸入，留空即可沿用）。'
-              : '尚未儲存此供應商的金鑰，首次使用請自行輸入；儲存後重開免再重填。')
+              ? '金鑰已加密儲存於本機（留空沿用）。'
+              : '首次使用請輸入金鑰（儲存後免重填）。')
             : '';
         }
         if (providerBadge) providerBadge.textContent = uiMeta.badge;
@@ -2192,8 +2185,8 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
       const primary=document.querySelector('#modalFoot button.primary');
       if(primary&&!workId){primary.disabled=restriction||!!plan.error;
         primary.textContent=resultModeEl?.value==='trial'?'辨識這段':taskModeEl?.value==='align'?'開始匹配':'開始辨識';}
-      document.getElementById('asrRangeHelp').textContent = plan.error || sampleRange || (restriction?'這個模式需要一個音訊來源，請選取單一片段。':single ? '' :
-        '依序辨識範圍內的影片原音與已啟用的外部音訊，每個來源各自混合可聽聲道。');
+      document.getElementById('asrRangeHelp').textContent = plan.error || sampleRange || (restriction?'此模式需選取單一音訊來源。':single ? '' :
+        '依序辨識範圍內影片原音與啟用之外部音訊。');
     };
     if (rangeEl) rangeEl.onchange = refreshScope;
     resultModeEl?.addEventListener('change',refreshScope);

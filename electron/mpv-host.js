@@ -25,6 +25,19 @@ const { buildMpvAudioMix } = require('./mpv-audio-mix');
 const { normaliseMpvRect, normaliseMpvViewport, mpvWindowRegion } = require('./mpv-window-region');
 
 const canonicalMpvPath = value => typeof value === 'string' ? value.replace(/\\/g, '/').toLowerCase() : null;
+const isNetworkMediaPath = filePath => typeof filePath === 'string' && /^(\\\\|\/\/)/.test(filePath);
+const isPartitionIndexedContainer = filePath => typeof filePath === 'string' && /\.mxf$/i.test(filePath);
+// OP1a MXF 開啟時會自檔尾逆向逐一 seek 每個 partition 標頭；4MiB stream buffer
+// 會把每次數 KB 的索引讀取放大 32 倍，在大型 NAS MXF 上累積數 GB 隨機讀取而逾時。
+// MXF 改回 mpv 預設 128KiB，連續播放仍由 512MiB demuxer cache 與 30 秒預讀負責。
+const streamBufferSizeForSource = filePath => isPartitionIndexedContainer(filePath) ? '128KiB' : '4MiB';
+const demuxerMaxBytesForSource = filePath => isNetworkMediaPath(filePath) ? '512MiB' : '256MiB';
+const fileLoadTimeoutMs = (filePath, { firstFrame = false } = {}) => {
+  const base = firstFrame ? 15000 : 8000;
+  // 網芳大型 MXF 在冷快取下逐一走訪數百至上千個 partition 仍需數秒磁碟尋道時間。
+  if (isNetworkMediaPath(filePath) && isPartitionIndexedContainer(filePath)) return Math.max(base, 30000);
+  return base;
+};
 
 function createMpvTemporaryFiles(fs, path, tmpDir, ensureTmp, rootAuthority) {
   const records = new Set();
@@ -421,7 +434,7 @@ function createMpvHost(deps) {
       waiter.timer = setTimer(() => {
         if (pendingFileLoad === waiter) settleFileLoad(false,
           loadFailure('MPV_LOAD_TIMEOUT', firstFrame ? 'mpv 初始畫格等待逾時' : 'mpv 來源載入逾時'));
-      }, firstFrame ? 15000 : 8000);
+      }, fileLoadTimeoutMs(session?.path, { firstFrame }));
     });
   }
 
@@ -1357,10 +1370,11 @@ function createMpvHost(deps) {
         '--sub-delay=' + playerTime(0),
         // 反向播放需要把 GOP 先正向解碼再倒序交給 VO。cache 與 decode queue
         // 若未明確開啟，長 GOP／廣播容器會在每一批之間反覆停住。
-        // NAS／SMB 原片另以 4MiB 連續讀取緩衝、30 秒預讀與音訊解碼佇列吸收網路抖動。
+        // NAS／SMB 原片以 512MiB demuxer cache、30 秒預讀與音訊解碼佇列吸收網路抖動；
+        // 一般容器搭配 4MiB stream buffer，MXF 則維持 128KiB 避免開啟掃描放大隨機讀取。
         '--cache=yes', '--vd-queue-enable=yes', '--ad-queue-enable=yes', '--ad-queue-max-secs=3',
-        '--stream-buffer-size=4MiB', '--cache-pause-wait=0.35',
-        `--demuxer-max-bytes=${typeof src === 'string' && /^(\\\\|\/\/)/.test(src) ? '512MiB' : '256MiB'}`,
+        `--stream-buffer-size=${streamBufferSizeForSource(src)}`, '--cache-pause-wait=0.35',
+        `--demuxer-max-bytes=${demuxerMaxBytesForSource(src)}`,
         '--demuxer-max-back-bytes=192MiB',
         '--demuxer-readahead-secs=30', '--demuxer-backward-playback-step=10', '--sid=no',
       ];
@@ -1660,10 +1674,10 @@ function createMpvHost(deps) {
     if (!current()) return superseded();
     await send(['set_property', 'sub-delay', playerTime(0)]);
     if (!current()) return superseded();
-    if (typeof filePath === 'string' && /^(\\\\|\/\/)/.test(filePath)) {
-      await send(['set_property', 'demuxer-max-bytes', '512MiB']);
-      if (!current()) return superseded();
-    }
+    await send(['set_property', 'stream-buffer-size', streamBufferSizeForSource(filePath)]);
+    if (!current()) return superseded();
+    await send(['set_property', 'demuxer-max-bytes', demuxerMaxBytesForSource(filePath)]);
+    if (!current()) return superseded();
     for(const old of [...sourceObserverSessions]) if(old!==session) releaseSourceObservers(old);
     // 建立 waiter 後才送命令，避免快速載入的 file-loaded 先於 command ack 到達。
     const ready = waitForFileLoad(session, { firstFrame: !!projectCanvas || !!canvasFilter });

@@ -127,7 +127,7 @@ function confirmBusReduction(current,rawCount){
     .filter(route=>(route.busIds||[]).some(id=>removed.has(id))).length).filter(Boolean);
   const streams=(current.exportLayout?.streams||[]).filter(stream=>(stream.busIds||[]).some(id=>removed.has(id))).length;
   const labels=current.buses.slice(count).map((_,index)=>`A${count+index+1}`).join('、');
-  return requestConfirmation('減少專案音軌', `將把整個專案由 ${current.buses.length} 軌減少為 ${count} 軌。\n移除：${labels}\n影響 ${affected.length} 個來源、${affected.reduce((sum,n)=>sum+n,0)} 條來源配線及 ${streams} 個預設輸出編組。\n\n所有來源共用這些 A 軌。若只要減少某份交付的聲道，可在匯出清單選「設定輸出音軌」。`, '減少音軌');
+  return requestConfirmation('減少專案音軌', `將把整個專案由 ${current.buses.length} 軌減少為 ${count} 軌（移除：${labels}）。\n影響 ${affected.length} 個來源、${affected.reduce((sum,n)=>sum+n,0)} 條來源配線及 ${streams} 個預設輸出編組。\n若僅調整單份交付，請於匯出清單選「設定輸出音軌」。`, '減少音軌');
 }
 async function setEditorBusCount(editor,rawCount,modalSession){
   const current=editor.current();
@@ -162,7 +162,7 @@ async function setBusCount(rawCount){
 }
 function routeTableHtml(routes,buses){
   if(!routes.length){
-    return `<div class="audio-route-empty">來源音訊仍在分析；完成後會顯示每一條來源聲道。</div>`;
+    return `<div class="audio-route-empty">來源音訊分析中…</div>`;
   }
   const rows=routes.map(route=>{
     const selected=(route.busIds||[])[0]||'';
@@ -207,7 +207,7 @@ function openForRoutingSource(source, editor=null){
   const count=p.buses.length;
   const modalSession=openRoutingModal(editor,'音訊配線',
     `<div class="audio-route-dialog">
-      <div class="audio-route-source"><b>${escapeHTML(source.name||'未命名音訊來源')}</b><span>來源音訊獨立對應至專案總輸出音軌</span></div>
+      <div class="audio-route-source"><b>${escapeHTML(source.name||'未命名音訊來源')}</b><span>來源聲道 → 專案音軌</span></div>
       <div class="audio-bus-count"><label>專案音訊軌數
         <input id="audioBusCount" type="number" min="0" max="${MAX_AUDIO_BUSES}" required value="${count}">
       </label><button id="audioBusCountApply" type="button">套用</button>
@@ -220,7 +220,6 @@ function openForRoutingSource(source, editor=null){
         <button class="audio-count-preset" type="button" data-count="18">18</button>
       </div>
       <div class="audio-route-actions"><button id="audioRouteAuto" type="button">自動順序對應</button><button id="audioRouteClear" type="button">清除這個來源的配線</button><button id="audioRouteOutput" type="button">主專案音軌設定…</button></div>
-      <div class="audio-route-help">例如：來源 Stream 1 · Ch 1–6 可分別指定到 A3–A8。不同影片各自保存自己的分配。</div>
       ${routeTableHtml(routes,p.buses)}
     </div>`,
     [{label:'儲存配線',primary:true,enterDefault:true,act:()=>{
@@ -337,10 +336,10 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
     }
     return btn;
   }).join('');
-  const outputHelp=mp3Delivery ? '選擇一組音軌輸出 MP3。單聲道保留 Mono，Stereo 或 Lt/Rt 保留左右聲道，5.1 會混為 Stereo。' : wavDelivery
-    ? '從主專案選擇這份 WAV 要輸出的音軌，依群組及聲道順序寫入同一個多聲道 WAV；只影響這份輸出。'
-    : delivery?'從主專案選擇這份檔案要輸出的音軌。Stereo 的左、右聲道可各自指定任意 A 軌；只影響這份輸出。'
-      :'設定主專案的 A 軌數量與預設輸出編組。每份輸出檔案可以另行選擇要使用的音軌。';
+  const outputHelp=mp3Delivery ? '選擇單一音軌輸出 MP3（5.1 自動混為 Stereo）。' : wavDelivery
+    ? '依群組與聲道順序寫入同一多聲道 WAV（僅影響此輸出）。'
+    : delivery?'指定此輸出檔案的音軌配置（僅影響此輸出）。'
+      :'設定專案音軌數與預設輸出編組。';
   const chooseMp3Stream=mp3Delivery && streams.length>1 ? `<label class="audio-bus-count">選擇一組輸出音軌
     <select id="audioMp3Stream"><option value="">選擇音軌組合…</option>${streams.map((stream,i)=>
       `<option value="${escapeHTML(stream.id)}">${i+1} · ${escapeHTML(stream.name||LAYOUTS[stream.layout]?.label||stream.layout)}</option>`).join('')}</select></label>` : '';

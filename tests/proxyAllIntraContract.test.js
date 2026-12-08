@@ -84,7 +84,9 @@ describe('Proxy 全 I 幀（All-Intra）轉檔契約', () => {
     expect(deliveryArgs).toContain('-b:v');
     expect(deliveryArgs[deliveryArgs.indexOf('-b:v') + 1]).toBe('8000k');
     expect(deliveryArgs).toContain('-maxrate');
-    expect(deliveryArgs[deliveryArgs.indexOf('-maxrate') + 1]).toBe('8000k');
+    expect(deliveryArgs[deliveryArgs.indexOf('-maxrate') + 1]).toBe('12000k');
+    expect(deliveryArgs[deliveryArgs.indexOf('-preset') + 1]).toBe('medium');
+    expect(deliveryArgs[deliveryArgs.indexOf('-profile:v') + 1]).toBe('high');
 
     // 匯出不應被強制塞入全 I 幀 GOP=1，以維持合理的成品體積
     expect(deliveryArgs).not.toContain('-g');

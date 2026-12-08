@@ -180,7 +180,7 @@ function styleSummaryHtml(c){
     `</span>`+
     `<span class="r2">`+
       `<span class="${pCls}" title="座標（像素，文字塊${al==='中對齊'&&va==='中對齊'?'中心':'錨點'}）">座標(${p.x},${p.y})</span>`+sep+
-      `<span class="g" title="旋轉角度">${lbl('角度')}${n(st.angle,'角度')}</span>`+sep+
+      `<span class="g" title="旋轉角度">${lbl('旋轉')}${n(st.angle,'旋轉')}</span>`+sep+
       `<span class="g" title="字距／行距">${lbl('距')}${n(st.letterSpacing,'字距')}<span class="sp2">/</span>${n(st.lineSpacing,'行距')}</span>`+sep+
       `<span class="g" title="框線粗細 ${st.outline}">${cp('框',st.outlineColor,'框線顏色')}${n(st.outline,'框線粗細')}</span>`+sep+
       `<span class="g" title="陰影 ${st.shadow}">${lbl('影')}${n(st.shadow,'陰影')}</span>`+sep+
@@ -1124,10 +1124,10 @@ function updateSearchCount() {
   const feedback=$('searchFeedback');
   const hasCues=State.cues.some(c=>(c.track||0)===State.listTrack);
   const locked=!!State.tracks[State.listTrack]?.locked;
-  if(feedback)feedback.textContent=!hasCues?'此字幕軌尚無字幕。請先匯入字幕，或切換字幕軌。'
-    : countText==='無結果'?'此軌沒有符合的字幕。請調整關鍵字，或切換字幕軌。'
-    : locked?'此字幕軌已鎖定，可搜尋；請先解鎖再取代。'
-    : '多關鍵字用 || 分隔。Enter 下一個，Shift+Enter 上一個。';
+  if(feedback)feedback.textContent=!hasCues?'此字幕軌尚無字幕'
+    : countText==='無結果'?'無符合結果，請調整關鍵字'
+    : locked?'軌道已鎖定，請先解鎖再取代'
+    : '多詞以 || 分隔';
   const searchDialog=$('searchDialog');
   const hasMatches=!!countText&&countText!=='無結果';
   searchDialog?.querySelectorAll('[data-act="search-prev"],[data-act="search-next"],[data-act="search-select-all"]').forEach(button=>{button.disabled=!hasMatches;});

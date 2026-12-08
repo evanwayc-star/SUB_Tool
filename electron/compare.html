@@ -6,50 +6,52 @@
   <title>字幕比對</title>
   <style>
     :root {
-      --bg: #0d1016;
-      --surface: #171d27;
-      --surface-hover: rgba(255, 255, 255, 0.03);
-      --border: rgba(255, 255, 255, 0.12); /* Increased for clearer grid lines */
-      --border-light: rgba(255, 255, 255, 0.08); /* Increased for row dividers */
-      --text: #f4f4f5; /* Zinc 100 */
-      --text-dim: #b8c3d2;
-      --text-muted: #98a8bc;
-      --diff-time-bg: rgba(245, 158, 11, 0.12); /* Amber */
+      --bg: #0d1017;
+      --surface: #131722;
+      --surface-hover: rgba(255, 255, 255, 0.035);
+      --border: rgba(255, 255, 255, 0.11);
+      --border-light: rgba(255, 255, 255, 0.06);
+      --text: #f1f5f9;
+      --text-dim: #94a3b8;
+      --text-muted: #8090a6;
+      --diff-time-bg: rgba(245, 158, 11, 0.12);
       --diff-time-text: #fbbf24;
-      --diff-text-bg: rgba(56, 189, 248, 0.12); /* Blue */
+      --diff-text-bg: rgba(56, 189, 248, 0.12);
       --diff-text-text: #38bdf8;
-      --diff-style-bg: rgba(168, 85, 247, 0.12); /* Purple */
+      --diff-style-bg: rgba(168, 85, 247, 0.12);
       --diff-style-text: #c084fc;
-      --missing-bg: #12161d;
+      --missing-bg: #10141c;
     }
     * { box-sizing: border-box; }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: var(--bg); }
+    ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border: 2px solid transparent; background-clip: padding-box; border-radius: 6px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.25); }
     body {
       margin: 0; height: 100vh; min-height: 100vh; overflow: hidden;
-      border: 2px solid #64748b;
       background: var(--bg); color: var(--text);
-      font-family: "Geist", "Satoshi", "Inter", system-ui, sans-serif;
+      font-family: "更紗黑體", "Segoe UI Variable", "Noto Sans TC", "Segoe UI", "Microsoft JhengHei", system-ui, sans-serif;
       display: flex; flex-direction: column;
       -webkit-font-smoothing: antialiased;
       color-scheme: dark;
     }
     
     .header {
-      display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: center; gap: 18px; padding: 10px 18px;
+      display: grid; grid-template-columns: minmax(0,1fr) auto minmax(0,1fr); align-items: center; gap: 14px; padding: 8px 16px;
       background: var(--surface);
       border-bottom: 1px solid var(--border);
       position: relative; z-index: 10;
     }
-    .track-select-group { flex: 0 1 240px; display: grid; gap: 6px; min-width: 0; }
-    label { color: var(--text-dim); font-size: 12px; font-weight: 500; }
+    .track-select-group { flex: 0 1 240px; display: grid; gap: 4px; min-width: 0; }
+    label { color: var(--text-dim); font-size: 11.5px; font-weight: 600; }
     
     /* Selectors */
     select {
-      appearance: none; width: 100%; border: 1px solid var(--border); border-radius: 8px;
-      background: rgba(24, 24, 27, 0.5) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%23a1a1aa'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='1.5' d='M8 9l4-4 4 4m0 6l-4 4-4-4'/%3E%3C/svg%3E") no-repeat right 12px center/14px;
-      color: var(--text); padding: 6px 32px 6px 10px; font: inherit; cursor: pointer; min-width: 0; text-overflow: ellipsis;
-      font-size: 13px; font-weight: 500;
-      transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.02);
+      appearance: none; width: 100%; min-height: 32px; border: 1px solid var(--border); border-radius: 6px;
+      background: var(--bg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 24 24' stroke='%2394a3b8'%3E%3Cpath stroke-linecap='round' stroke-linejoin='round' stroke-width='1.8' d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 10px center/14px;
+      color: var(--text); padding: 4px 30px 4px 9px; font: inherit; cursor: pointer; min-width: 0; text-overflow: ellipsis;
+      font-size: 12.5px; font-weight: 500;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
     }
     select:hover { border-color: rgba(255,255,255,0.2); background-color: rgba(24, 24, 27, 0.8); }
     select:focus-visible { border-color: var(--diff-text-text); }
@@ -246,7 +248,7 @@
       <select id="selB" disabled></select>
     </div>
   </header>
-  <div class="comparison-summary" id="comparisonStatus" role="status">選擇左右字幕軌，檢視時間、內容與樣式差異。</div>
+  <div class="comparison-summary" id="comparisonStatus" role="status">載入中…</div>
 
   <main class="scroll-container" id="container">
     <div id="emptyState">載入中…</div>
@@ -345,14 +347,14 @@
       closeContextMenu();
       const status = document.getElementById('comparisonStatus');
       if (!plan || !plan.selection) {
-        status.textContent = '目前沒有可比對的字幕軌。';
-        emptyState('尚無字幕軌', '回到主視窗新增或匯入字幕軌後，即可在這裡比對。');
+        status.textContent = '尚無可比對的字幕軌';
+        emptyState('尚無字幕軌', '請於主視窗新增或匯入字幕軌。');
         if (focusedCueId) document.getElementById('emptyState').focus();
         return;
       }
       if (!plan.rows.length) {
-        status.textContent = '目前兩側皆無可比對的字幕。';
-        emptyState('兩個軌道皆無字幕', '請切換字幕軌，或回到主視窗匯入字幕。');
+        status.textContent = '兩側皆無字幕';
+        emptyState('兩軌皆無字幕', '請切換字幕軌或匯入字幕。');
         if (focusedCueId) selA.focus();
         return;
       }
@@ -386,10 +388,10 @@
         html += '</div>';
       }
       const differences = plan.rows.filter(row => row.active.any).length;
-      status.textContent = `顯示 ${shown} / ${plan.rows.length} 組 · ${differences} 組差異。點選字幕可前往時間軸。`;
+      status.textContent = `顯示 ${shown} / ${plan.rows.length} 組 · ${differences} 組差異`;
       if (html) container.innerHTML = html;
-      else if (!Object.values(checks).some(Boolean)) emptyState('已關閉所有比對項目', '啟用時間、內容或樣式，或取消「隱藏無差異字幕」。');
-      else emptyState('沒有符合目前條件的差異', '取消「隱藏無差異字幕」，即可查看全部字幕。');
+      else if (!Object.values(checks).some(Boolean)) emptyState('已關閉所有比對項目', '請啟用時間、內容或樣式，或取消「隱藏無差異字幕」。');
+      else emptyState('無符合差異', '取消「隱藏無差異字幕」可查看全部。');
       if (focusedCueId) {
         const next = [...container.querySelectorAll('.cell[data-cue-id]')].find(cell => cell.dataset.cueId === focusedCueId);
         (next || selA).focus({ preventScroll: true });

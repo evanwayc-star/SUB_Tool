@@ -158,6 +158,143 @@ function planClipGesturePreview({
   return Object.freeze(result);
 }
 
+/**
+ * 純規則：單選／多選影片片段群組移動，支援「僅移動選取項目」與「同軌後面片段一起前後移動（ripple）」。
+ * 不接觸 State 或 DOM；回傳所有 selected 與 followers 的目標位置（非 ripple 時 followers 保持原位）。
+ */
+function planClipGroupGesturePreview({
+  selected = [],
+  followers = [],
+  deltaTime = 0,
+  targetTrackDelta = 0,
+  videoTrackCount = 1,
+  lockedTracks = [],
+  ripple = false,
+  rippleMinDelta = -Infinity,
+  rippleMaxDelta = Infinity,
+  snaps = [],
+  snapThreshold = 0,
+  snapFrame,
+  frameStep,
+} = {}) {
+  const frame = frameSnapper(snapFrame);
+  const normalize = (list, isFollower) => (Array.isArray(list) ? list : []).map(item => {
+    const offset = Number(item.offset) || 0;
+    const inPoint = Number(item.in) || 0;
+    const outPoint = Number(item.out) || 0;
+    const speed = Number(item.speed) > 0 ? Number(item.speed) : 1;
+    const len = Number.isFinite(Number(item.length)) ? Math.max(0, Number(item.length)) : Math.max(0, (outPoint - inPoint) / speed);
+    return {
+      id: item.id,
+      offset,
+      len,
+      vtrack: Number(item.vtrack) || 0,
+      isFollower,
+    };
+  });
+
+  const selList = normalize(selected, false);
+  const folList = normalize(followers, true);
+  if (!selList.length) {
+    return Object.freeze({ items: Object.freeze([]), snapTarget: null, trackDelta: 0, ripple: !!ripple });
+  }
+
+  const activeList = ripple ? [...selList, ...folList] : selList;
+  const minZeroDelta = -Math.min(...activeList.map(item => item.offset));
+  let minDelta = minZeroDelta;
+  let maxDelta = Infinity;
+  if (ripple) {
+    if (Number.isFinite(rippleMinDelta)) minDelta = Math.max(minDelta, rippleMinDelta);
+    if (Number.isFinite(rippleMaxDelta)) maxDelta = Math.min(maxDelta, rippleMaxDelta);
+  }
+  if (minDelta > maxDelta) {
+    minDelta = 0;
+    maxDelta = 0;
+  }
+
+  const groupStart = Math.min(...selList.map(item => item.offset));
+  const groupEnd = Math.max(...selList.map(item => item.offset + item.len));
+  let delta = clamp(Number(deltaTime) || 0, minDelta, maxDelta);
+  let snapTarget = null;
+
+  const eps = 1e-9;
+  const atStart = snapValue(groupStart + delta, snaps, snapThreshold);
+  const atEnd = snapValue(groupEnd + delta, snaps, snapThreshold);
+  if (atStart !== groupStart + delta) {
+    const snappedDelta = atStart - groupStart;
+    if (snappedDelta >= minDelta - eps && snappedDelta <= maxDelta + eps) {
+      delta = clamp(snappedDelta, minDelta, maxDelta);
+      snapTarget = atStart;
+    }
+  } else if (atEnd !== groupEnd + delta) {
+    const snappedDelta = atEnd - groupEnd;
+    if (snappedDelta >= minDelta - eps && snappedDelta <= maxDelta + eps) {
+      delta = clamp(snappedDelta, minDelta, maxDelta);
+      snapTarget = atEnd;
+    }
+  }
+
+  const snappedAnchor = snapFrameWithin(
+    groupStart + delta,
+    groupStart + minDelta,
+    groupStart + maxDelta,
+    frame,
+    frameStep,
+  );
+  const effectiveDelta = snappedAnchor == null ? 0 : (snappedAnchor - groupStart);
+
+  let trackDelta = 0;
+  if (!ripple && targetTrackDelta) {
+    const minTrack = Math.min(...selList.map(item => item.vtrack));
+    const maxTrack = Math.max(...selList.map(item => item.vtrack));
+    const maxTrackIdx = Math.max(0, (Number(videoTrackCount) || 1) - 1);
+    const requested = clamp(Math.trunc(targetTrackDelta), -minTrack, Math.max(0, maxTrackIdx - maxTrack));
+    const canChange = selList.every(item => {
+      const target = item.vtrack + requested;
+      return target >= 0 && target <= maxTrackIdx && !lockedTracks[target];
+    });
+    if (canChange) trackDelta = requested;
+  }
+
+  const items = [];
+  for (const item of selList) {
+    const nextOffset = snapFrameWithin(item.offset + effectiveDelta, 0, Infinity, frame, frameStep)
+      ?? Math.max(0, item.offset + effectiveDelta);
+    items.push(Object.freeze({
+      id: item.id,
+      offset: nextOffset,
+      vtrack: item.vtrack + trackDelta,
+      isFollower: false,
+    }));
+  }
+  for (const item of folList) {
+    if (ripple) {
+      const nextOffset = snapFrameWithin(item.offset + effectiveDelta, 0, Infinity, frame, frameStep)
+        ?? Math.max(0, item.offset + effectiveDelta);
+      items.push(Object.freeze({
+        id: item.id,
+        offset: nextOffset,
+        vtrack: item.vtrack,
+        isFollower: true,
+      }));
+    } else {
+      items.push(Object.freeze({
+        id: item.id,
+        offset: item.offset,
+        vtrack: item.vtrack,
+        isFollower: true,
+      }));
+    }
+  }
+
+  return Object.freeze({
+    items: Object.freeze(items),
+    snapTarget,
+    trackDelta,
+    ripple: !!ripple,
+  });
+}
+
 /** 純規則：外部音訊只產生 provisional placement，不重建 Audio graph。 */
 function planAudioGesturePreview({
   mode,
@@ -483,6 +620,7 @@ export {
   beginTimelineGestureLifecycle,
   planCueGesturePreview,
   planClipGesturePreview,
+  planClipGroupGesturePreview,
   planAudioGesturePreview,
   ABSENT,
 };

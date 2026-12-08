@@ -299,10 +299,10 @@ describe('原生工具候選路徑', () => {
     ]);
     expect(deliveryVideoEncoderArgs('h264_videotoolbox', 8000)).toEqual([
       '-c:v', 'h264_videotoolbox',
+      '-profile:v', 'high',
       '-b:v', '8000k',
-      '-maxrate', '8000k',
+      '-maxrate', '12000k',
       '-bufsize', '16000k',
-      '-realtime', '1',
       '-allow_sw', '1',
     ]);
   });
@@ -314,7 +314,8 @@ describe('原生工具候選路徑', () => {
       '-b:v', '4000k', '-maxrate', '6000k', '-bufsize', '12000k',
     ]);
     expect(deliveryVideoEncoderArgs('h264_qsv', 6000)).toEqual([
-      '-c:v', 'h264_qsv', '-b:v', '6000k', '-maxrate', '6000k', '-bufsize', '12000k',
+      '-c:v', 'h264_qsv', '-preset', 'medium', '-profile:v', 'high',
+      '-b:v', '6000k', '-maxrate', '9000k', '-bufsize', '12000k',
     ]);
   });
 

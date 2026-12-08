@@ -1,6 +1,7 @@
-import { createDeliveryList, projectTagFrom } from './delivery-list.js';
-import { composeDeliveryAudioPlan } from './export-job-engine.js';
+import { createDeliveryList, formatSplitDeliveryName, projectTagFrom } from './delivery-list.js';
+import { composeDeliveryAudioPlan, planExportSegments, sliceFrozenSubmission } from './export-job-engine.js';
 import { renderASS } from './formats.js';
+import { ASS_PLAY_RES, assPlayResX } from './substyle.js';
 import { getExactFps, secToEncore, snapTimeToFrame, SUBTITLE_FRAME_TOLERANCE_SEC } from './time.js';
 import { normalizeDeliveryChapters } from '../shared/delivery-chapters.cjs';
 
@@ -98,11 +99,12 @@ function burnSubtitlesForRate(cues, submission, fps) {
   const assText = renderASS(events, {
     fps: submission?.fps, tracks: submission?.tracks,
     dropFrame: submission?.dropFrame, backgroundLayouts: submission?.backgroundLayouts,
+    vww: assPlayResX(submission?.canvasW, submission?.canvasH), vwh: ASS_PLAY_RES.y,
   });
   return /\nDialogue:/.test(assText) ? assText : null;
 }
 
-function buildExportJobs(submission, list) {
+function buildSingleSubmissionJobs(submission, list, { outputNameForRow = null } = {}) {
   const expIn = submission.timelineStart != null ? submission.timelineStart : 0;
   const cues = subtitleCuesForSubmission(submission);
   const jobs = list.toJobs({
@@ -113,6 +115,7 @@ function buildExportJobs(submission, list) {
     timecodeForFps: fps => secToEncore(expIn, fps, submission.dropFrame),
     composeAudioPlan: composeDeliveryAudioPlan, compiledAudioPlan: submission.audioPlan,
     chaptersForRow: row => chaptersForSubmission(submission, row),
+    ...(outputNameForRow ? { outputNameForRow } : {}),
   });
   const subtitlesByFps = new Map();
   for (const job of jobs) {
@@ -121,6 +124,31 @@ function buildExportJobs(submission, list) {
     if (job.assText) job.assTiming = 'output-fields';
   }
   return jobs;
+}
+
+function buildExportJobEntries(submission, list) {
+  const mode = typeof list.splitMode === 'function' ? list.splitMode() : 'full';
+  if (mode === 'full') {
+    return buildSingleSubmissionJobs(submission, list).map((job, rowIndex) => ({
+      job, rowIndex, segmentIndex: 0, segmentCount: 1,
+    }));
+  }
+  const segments = planExportSegments(submission, mode);
+  const perSegmentJobs = segments.map((seg, segIndex) => {
+    const segSub = sliceFrozenSubmission(submission, seg);
+    return buildSingleSubmissionJobs(segSub, list, {
+      outputNameForRow: r => formatSplitDeliveryName(r.customName, segIndex + 1, segments.length),
+    });
+  });
+  const entries = [];
+  const rowCount = list.count();
+  for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+    for (let segIndex = 0; segIndex < segments.length; segIndex++) {
+      const job = perSegmentJobs[segIndex]?.[rowIndex];
+      if (job) entries.push({ job, rowIndex, segmentIndex: segIndex, segmentCount: segments.length });
+    }
+  }
+  return entries;
 }
 
 export function createDeliverySubmission({
@@ -139,6 +167,7 @@ export function createDeliverySubmission({
   let conflictGeneration = 0;
   let cancelled = false;
   let activeRequest = null;
+  const sentSplitSegments = new Map();
 
   function cancel() {
     if (cancelled) return;
@@ -157,18 +186,21 @@ export function createDeliverySubmission({
     warning = next;
     publish();
   };
-  const frozenList = (project, rows) => createDeliveryList({
-    projectTag: projectTagFrom(project.mediaName), fps: project.fps || 25,
-    canvasW: project.canvasW || 1920, canvasH: project.canvasH || 1080,
-    audioOnly: !!project.audioOnly, defaultAudioLayout: project.defaultAudioLayout || {},
-    desktop: true, initial: rows,
-  });
+  const frozenList = (project, rows, splitMode = 'full') => {
+    const segCount = splitMode === 'full' ? 1 : planExportSegments(project, splitMode).length;
+    return createDeliveryList({
+      projectTag: projectTagFrom(project.mediaName), fps: project.fps || 25,
+      canvasW: project.canvasW || 1920, canvasH: project.canvasH || 1080,
+      audioOnly: !!project.audioOnly, defaultAudioLayout: project.defaultAudioLayout || {},
+      desktop: true, initial: rows, splitMode, segmentCount: segCount,
+    });
+  };
 
-  async function conflicts(candidate, owns) {
+  async function conflicts(candidate, owns, filterPath = null) {
     const blocking = candidate.problems().find(problem => problem.kind === 'blocking');
     if (blocking) return blocking;
     // Freeze paths before the first directory read, even for a live preview.
-    const paths = candidate.outPaths();
+    const paths = filterPath ? candidate.outPaths().filter(filterPath) : candidate.outPaths();
     const names = [], outputPaths = [];
     for (const { dir, name, path } of paths) {
       if (!dir) continue;
@@ -238,8 +270,14 @@ export function createDeliverySubmission({
       } else if (!receipt.rows.length) reason = '清單不能為空';
       if (reason) return { status: 'invalid', reason, accepted };
       if (!owns()) return { status: 'cancelled', accepted };
-      const candidate = frozenList(project, receipt.rows);
-      let issue = await conflicts(candidate, owns);
+      const splitMode = typeof list.splitMode === 'function' ? list.splitMode() : 'full';
+      const rowKeyFor = idx => `${splitMode}:${JSON.stringify(receipt.rows[idx])}`;
+      const isPendingItem = item => {
+        if (splitMode === 'full' || item.rowIndex == null) return true;
+        return !sentSplitSegments.get(rowKeyFor(item.rowIndex))?.has(item.segmentIndex);
+      };
+      const candidate = frozenList(project, receipt.rows, splitMode);
+      let issue = await conflicts(candidate, owns, isPendingItem);
       if (!owns()) return { status: 'cancelled', accepted };
       if (issue?.kind === 'blocking') {
         setWarning(issue, generation);
@@ -253,7 +291,7 @@ export function createDeliverySubmission({
         if (typeof requestTicket !== 'string' || !requestTicket) throw new Error('無法建立交付確認工作');
         activeRequest.ticket = requestTicket;
         if (!owns()) return { status:'cancelled', accepted };
-        targetReceipt = await desktop.prepareDeliveryTargets(candidate.outPaths().map(item => item.path), requestId, requestTicket);
+        targetReceipt = await desktop.prepareDeliveryTargets(candidate.outPaths().filter(isPendingItem).map(item => item.path), requestId, requestTicket);
         if (!targetReceipt || typeof targetReceipt.id !== 'string' || !Array.isArray(targetReceipt.existing)) throw new Error('無法確認交付目標，請重新送出');
         if (!owns()) return { status: 'cancelled', accepted };
         const names = targetReceipt.existing.map(file => String(file).replaceAll('\\','/').split('/').pop());
@@ -265,16 +303,28 @@ export function createDeliverySubmission({
         const approved = await confirmOverwrite(issue.paths.slice());
         if (!approved || !owns()) return { status: 'cancelled', accepted };
       }
-      const jobs = buildExportJobs(project, candidate);
-      for (let index = 0; index < jobs.length; index++) {
+      const entries = buildExportJobEntries(project, candidate);
+      for (const entry of entries) {
+        const { job, rowIndex, segmentIndex, segmentCount } = entry;
         if (!owns()) return { status: 'cancelled', accepted };
-        if (!receipt.matches(index)) continue;
-        const job = jobs[index];
+        if (!receipt.matches(rowIndex)) continue;
+        if (segmentCount > 1 && sentSplitSegments.get(rowKeyFor(rowIndex))?.has(segmentIndex)) continue;
         const jobId = await desktop.exportVideo(targetReceipt ? { ...job, deliveryReceipt: targetReceipt.id, deliveryRequestId: requestId, deliveryRequestTicket:requestTicket } : job);
         if (!jobId) return { status: 'cancelled', accepted };
         accepted++;
         if (!owns()) return { status: 'cancelled', accepted };
-        receipt.removeAccepted(index);
+        if (segmentCount <= 1) {
+          receipt.removeAccepted(rowIndex);
+        } else {
+          const rKey = rowKeyFor(rowIndex);
+          let doneSet = sentSplitSegments.get(rKey);
+          if (!doneSet) { doneSet = new Set(); sentSplitSegments.set(rKey, doneSet); }
+          doneSet.add(segmentIndex);
+          if (doneSet.size >= segmentCount) {
+            receipt.removeAccepted(rowIndex);
+            sentSplitSegments.delete(rKey);
+          }
+        }
         publish({ jobId, name: job.defaultName });
       }
       return { status: 'submitted', accepted, complete: list.count() === 0 };

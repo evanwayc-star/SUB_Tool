@@ -28,7 +28,6 @@
         <!-- 最近開啟：清單由主程序持有，這裡只顯示與送索引（見 electron/main.js project:recentList）。
              .menu 的開合由 app.js 既有的通用邏輯處理，不必另外接線。 -->
         <div class="menu" id="recentMenu"><button class="icon" id="recentBtn" tabindex="-1" title="最近開啟的專案"><span data-ui-icon="history" aria-hidden="true"></span> <span class="lbl">最近開啟</span></button><div class="items" id="recentItems"></div></div>
-        <button type="button" class="icon" id="browserDrafts" tabindex="-1" style="display:none" title="還原本機專案備份"><span data-ui-icon="history" aria-hidden="true"></span> <span class="lbl">還原備份</span></button>
         <button class="icon" data-act="save-project" tabindex="-1" title="儲存專案 (Ctrl+S)"><span data-ui-icon="save" aria-hidden="true"></span> <span class="lbl">儲存專案</span></button>
         <button class="icon" data-act="save-as-project" tabindex="-1" title="另存新檔"><span data-ui-icon="save-as" aria-hidden="true"></span> <span class="lbl">另存新檔</span></button>
       </div>
@@ -104,7 +103,6 @@
           <div class="vsublayer" id="videoSub"></div>
           <div class="no-video" id="noVideo">
             <h2>尚未載入影音</h2>
-            <p>將影片或音訊拖到這裡，開始製作字幕。</p>
             <div class="no-video-actions">
               <button type="button" class="primary" data-act="open-media">開啟影音</button>
               <button type="button" data-act="open-project">開啟專案</button>
@@ -191,16 +189,15 @@
           <div class="ts-line ts-editbar" id="tsEditBar" data-enter-scope tabindex="-1" hidden>
             <span class="ts-title">✎ 編輯常用樣式</span>
             <span id="tsEditName" class="ts-editname"></span>
-            <span class="ts-editnote">面板改動會存回這組樣式，並同步所有套用它的字幕</span>
-            <textarea id="tsEditPreviewText" style="font-size:12px; padding:4px 6px; border-radius:3px; border:1px solid var(--line,#3a4150); background:var(--panel2); color:var(--text); margin-left:10px; width:220px; height:48px; resize:vertical; vertical-align:middle; line-height:1.2;" title="在播放器上預覽的測試文字">田這是一段|範例字幕田
+            <textarea id="tsEditPreviewText" class="ts-edit-preview" title="播放器預覽測試文字">田這是一段|範例字幕田
 田 ABC123|321CBA 田</textarea>
-            <span style="flex:1"></span>
+            <span class="spacer"></span>
             <button class="ts-preset" id="tsEditDone" data-enter-default aria-keyshortcuts="Enter">完成</button>
             <button class="ts-preset" id="tsEditCancel">取消</button>
           </div>
           <!-- 欄位順序（使用者指定）：
                行1 大小｜粗體 斜體｜上下對齊 左右對齊｜直書｜字色｜字型
-               行2 座標｜角度｜字距 行距｜框線＋框色 陰影｜底色
+               行2 座標｜旋轉｜字距 行距｜框線＋框色 陰影｜底色
                直書自成一格（前面有分隔線），排在對齊之後（v4.34.3）；陰影未列入指定順序，
                跟著框線走（同為「描邊」）。 -->
           <div class="ts-line">
@@ -241,6 +238,8 @@
                   style="background:#ff3333"></button>
                 <button class="ts-clr" data-color="#ffee00" title="黃" aria-label="字幕顏色：黃"
                   style="background:#ffee00"></button>
+                <button class="ts-clr" data-color="#3399ff" title="藍" aria-label="字幕顏色：藍"
+                  style="background:#3399ff"></button>
               </div>
             </div>
             <div class="ts-group">
@@ -257,7 +256,7 @@
               <span class="ts-unit">Y</span><input type="number" id="tsPosY" step="0.1" title="垂直座標 Y（百分比）"><span class="ts-unit">%</span>
             </div>
             <div class="ts-group">
-              <span class="ts-label">角度</span>
+              <span class="ts-label">旋轉</span>
               <input type="number" id="tsAngle" min="-180" max="180" step="1" title="旋轉角度（度，順時針為正；繞錨點）">
             </div>
             <div class="ts-group">
@@ -343,6 +342,7 @@
           <button class="icon" data-act="split-clip" title="在播放點切割選取素材；未選取音檔時切割影片段 (Ctrl+K)"><span data-ui-icon="scissors" aria-hidden="true"></span> <span class="lbl">切割</span></button>
           <div class="sep"></div>
           <button class="icon" data-act="unlink-clip-audio" title="將選取影片的原音解除連結，成為可獨立剪輯的音訊素材"><span data-ui-icon="unlink" aria-hidden="true"></span> <span class="lbl">影音分離</span></button>
+          <button type="button" class="icon" id="clipRippleBtn" data-act="toggle-clip-ripple" aria-pressed="false" title="切換影片移動模式（拖曳與 Backspace 皆適用）：僅移選取＝只移動選取的片段；連鎖移動＝後面同軌片段一起前後移動（按住 Shift 可臨時切換）"><span data-ui-icon="ripple" aria-hidden="true"></span> <span class="lbl">僅移選取</span></button>
           <div class="sep"></div>
           <button type="button" class="icon" id="sceneCutToolbarBtn" data-act="scene-cuts" aria-controls="sceneCutPanel" aria-expanded="false"
             title="鏡頭切換偵測、時間軸吸附與快速跳轉（Alt+← / Alt+→）"><span data-ui-icon="scene-cut" aria-hidden="true"></span> <span class="lbl">切鏡</span><span class="scene-cut-badge" id="sceneCutCountBadge" hidden></span></button>
@@ -415,7 +415,7 @@
   <!-- 浮動搜尋視窗 -->
   <div class="search-dialog" id="searchDialog" role="dialog" aria-labelledby="searchDialogTitle" data-enter-scope tabindex="-1" style="display:none">
     <div class="sd-head" id="searchDialogHead">
-      <div style="display:flex;align-items:center;gap:6px;flex:1;min-width:0">
+      <div class="sd-head-title">
         <span id="searchDialogTitle">搜尋 / 取代</span>
         <span id="searchDialogTrackBadge" class="sd-track-badge" title="目前搜尋作用的字幕軌道">[軌道 1]</span>
       </div>
@@ -423,11 +423,11 @@
     </div>
     <div class="sr-row"><input type="text" id="searchInput" aria-label="搜尋文字" placeholder="搜尋文字"><button class="mini"
         data-act="search-clear" title="清除搜尋"><span data-ui-icon="close" aria-hidden="true"></span></button><button class="mini" data-act="search-prev"
-        title="上一個"><span data-ui-icon="arrow-up" aria-hidden="true"></span></button><button class="mini" data-act="search-next" data-enter-default aria-keyshortcuts="Enter" title="下一個（Enter）"><span data-ui-icon="arrow-down" aria-hidden="true"></span></button><button class="mini"
+        title="上一個 (Shift+Enter)"><span data-ui-icon="arrow-up" aria-hidden="true"></span></button><button class="mini" data-act="search-next" data-enter-default aria-keyshortcuts="Enter" title="下一個 (Enter)"><span data-ui-icon="arrow-down" aria-hidden="true"></span></button><button class="mini"
         data-act="search-select-all" title="全選所有符合的字幕">全選</button><span id="searchCount" role="status"></span></div>
     <div class="sr-row"><input type="text" id="replaceInput" aria-label="取代文字" placeholder="取代為…"><button class="mini"
         data-act="replace-one">取代</button><button class="mini" data-act="replace-all">全取代</button></div>
-    <p class="sd-help" id="searchFeedback">多關鍵字用 || 分隔。Enter 下一個，Shift+Enter 上一個。</p>
+    <p class="sd-help" id="searchFeedback">多詞以 || 分隔</p>
   </div>
 
   <!-- hidden inputs -->
@@ -481,7 +481,7 @@
       <div class="cp-row" id="cpTwo"><span class="cp-label">　字幕２行</span><span class="cp-nums"></span></div>
       <div class="cp-row" id="cpConsecutiveIdentical"><span class="cp-label">　連續相同</span><span class="cp-nums"></span></div>
       <div class="cp-sep" role="separator"></div>
-      <div class="cp-row" style="justify-content:center;margin:8px 0;"><button class="mini" data-act="remove-srt-tags" title="清除所有字幕的 &lt;&gt; 與 {} 標籤"><span data-ui-icon="trash" aria-hidden="true"></span> 清除所有 SRT 標籤</button></div>
+      <div class="cp-row cp-clear-tags-row"><button class="mini" data-act="remove-srt-tags" title="清除所有字幕的 &lt;&gt; 與 {} 標籤"><span data-ui-icon="trash" aria-hidden="true"></span> 清除 SRT 標籤</button></div>
       <div class="cp-row" id="cpSrtB"><span class="cp-label">　粗體 &lt;b&gt;</span><span class="cp-nums"></span></div>
       <div class="cp-row" id="cpSrtI"><span class="cp-label">　斜體 &lt;i&gt;</span><span class="cp-nums"></span></div>
       <div class="cp-row" id="cpSrtU"><span class="cp-label">　底線 &lt;u&gt;</span><span class="cp-nums"></span></div>
@@ -530,13 +530,13 @@
     <div class="fp-body shift-body">
       <label for="tcShiftSel" class="shift-label">套用範圍</label>
       <select id="tcShiftSel">
-        <option value="track">當前軌道－所有字幕</option>
-        <option value="sel">當前軌道－已選擇的字幕</option>
-        <option value="all">所有軌道－所有字幕</option>
+        <option value="track">當前軌道（全部）</option>
+        <option value="sel">當前軌道（已選取）</option>
+        <option value="all">所有軌道</option>
       </select>
       <div class="shift-tabs" role="group" aria-label="調整方式">
-        <button class="shift-tab active" aria-pressed="true" data-tab="tc">時間碼位移</button>
-        <button class="shift-tab" aria-pressed="false" data-tab="dur">調整持續時間</button>
+        <button class="shift-tab active" aria-pressed="true" data-tab="tc">時間位移</button>
+        <button class="shift-tab" aria-pressed="false" data-tab="dur">持續時間</button>
         <button class="shift-tab" aria-pressed="false" data-tab="speech">語音對齊</button>
       </div>
       <div class="shift-page" id="shiftPageTc">
@@ -568,7 +568,7 @@
           <label>前留<input type="number" id="speechLeadInInput" min="0" max="8" value="2" aria-label="開口前預留格數">格</label>
           <label>後延<input type="number" id="speechTailOutInput" min="0" max="12" value="4" aria-label="收尾後延格數">格</label>
         </div>
-        <label class="scene-cut-check speech-io-check"><input type="checkbox" id="speechIoSnapChk"> <span>按 I／O 打點時自動吸附說話起訖</span></label>
+        <label class="scene-cut-check speech-io-check"><input type="checkbox" id="speechIoSnapChk"> <span>I／O 打點吸附說話起訖</span></label>
         <div class="shift-row speech-align-act-row">
           <button type="button" class="primary mini speech-align-btn" data-act="speech-align-cues" title="依時間軸音訊波形能量自動對齊套用範圍內字幕的說話起音與收尾（支援 Ctrl+Z 復原）">套用語音對齊</button>
         </div>
@@ -593,25 +593,48 @@
         <button type="button" class="icon scene-cut-nav-btn" id="sceneCutPrevBtn" data-act="scene-cut-prev" title="跳至上一個切鏡點（預設 Alt+←）">◀ 上一切鏡</button>
         <button type="button" class="icon scene-cut-nav-btn" id="sceneCutNextBtn" data-act="scene-cut-next" title="跳至下一個切鏡點（預設 Alt+→）">下一切鏡 ▶</button>
       </div>
+      <div class="scene-cut-nav-row" role="group" aria-label="手動切點管理">
+        <button type="button" class="icon scene-cut-nav-btn" id="sceneCutAddBtn" data-act="scene-cut-add" title="在播放點新增鏡頭切點">＋ 新增切點</button>
+        <button type="button" class="icon scene-cut-nav-btn" id="sceneCutRemoveBtn" data-act="scene-cut-remove" title="刪除播放點附近的鏡頭切點">－ 刪除切點</button>
+      </div>
+      <button type="button" class="icon scene-cut-split-btn" id="sceneCutSplitBtn" data-act="scene-cut-split-clips" title="依鏡頭切點一鍵將影片切分為獨立段落">✂ 依切點切分片段</button>
       <div class="scene-cut-field">
-        <label for="sceneCutSensitivitySel" class="shift-label">偵測靈敏度</label>
+        <label for="sceneCutSensitivitySel" class="shift-label">靈敏度</label>
         <select id="sceneCutSensitivitySel">
-          <option value="high">高靈敏度（含柔和轉場與大動作）</option>
-          <option value="medium" selected>標準（一般硬切鏡頭）</option>
-          <option value="low">嚴格（僅明顯場景切換）</option>
+          <option value="high">高（含柔和轉場）</option>
+          <option value="medium" selected>標準（一般硬切）</option>
+          <option value="low">嚴格（明顯換場）</option>
         </select>
       </div>
-      <label class="scene-cut-check"><input type="checkbox" id="sceneCutGuidesChk" checked> <span>在時間尺與視訊片段顯示切鏡標記線</span></label>
-      <label class="scene-cut-check"><input type="checkbox" id="sceneCutSnapChk" checked> <span>時間軸拖曳與滑鼠定位吸附切鏡格（按住 Alt 暫停）</span></label>
+      <label class="scene-cut-check"><input type="checkbox" id="sceneCutGuidesChk" checked> <span>顯示切鏡標記線</span></label>
+      <label class="scene-cut-check"><input type="checkbox" id="sceneCutSnapChk" checked> <span>拖曳與定位吸附切鏡（Alt 暫停）</span></label>
       <div class="scene-cut-field">
-        <label for="sceneCutIoSnapSel" class="shift-label">按 I／O 打點時自動貼齊鄰近切鏡</label>
+        <label for="sceneCutIoSnapSel" class="shift-label">I／O 打點貼齊切鏡</label>
         <select id="sceneCutIoSnapSel">
-          <option value="0">關閉（依按鍵當下影格）</option>
-          <option value="1">±1 格內自動貼齊切鏡</option>
-          <option value="2">±2 格內自動貼齊切鏡（推薦）</option>
-          <option value="3">±3 格內自動貼齊切鏡</option>
-          <option value="4">±4 格內自動貼齊切鏡</option>
+          <option value="0">關閉</option>
+          <option value="1">±1 格</option>
+          <option value="2">±2 格（推薦）</option>
+          <option value="3">±3 格</option>
+          <option value="4">±4 格</option>
         </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- 切點懸停雙格比對預覽（左藍框＝切點前一格，右紅框＝切點當格） -->
+  <div class="scene-cut-hover-preview" id="sceneCutHoverPreview" role="tooltip" aria-hidden="true" hidden>
+    <div class="sc-hover-card is-prev">
+      <div class="sc-hover-stage">
+        <img class="sc-hover-img" id="sceneCutHoverPrevImg" alt="" hidden>
+        <span class="sc-hover-placeholder" id="sceneCutHoverPrevEmpty">載入中…</span>
+        <span class="sc-hover-tag is-prev"><span class="sc-hover-role">前一格</span><span class="sc-hover-tc" id="sceneCutHoverPrevTc">00:00:00:00</span></span>
+      </div>
+    </div>
+    <div class="sc-hover-card is-curr">
+      <div class="sc-hover-stage">
+        <img class="sc-hover-img" id="sceneCutHoverCurrImg" alt="" hidden>
+        <span class="sc-hover-placeholder" id="sceneCutHoverCurrEmpty">載入中…</span>
+        <span class="sc-hover-tag is-curr"><span class="sc-hover-role">切點格</span><span class="sc-hover-tc" id="sceneCutHoverCurrTc">00:00:00:00</span></span>
       </div>
     </div>
   </div>

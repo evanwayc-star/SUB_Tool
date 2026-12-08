@@ -469,8 +469,10 @@ const State = {
   activeTrackKind: 'sub', // 目前焦點軌道類型：'sub' | 'video' | 'audio'
   activeSubTrack: 0,      // 目前選取的字幕軌道（用於上下鍵導航）
   clips: [],            // 影片序列（時間軸上的影片區塊，含 vtrack 視訊轨）：見 sequence.js
-  selectedClipId: null, // 目前選取的影片段（點選後可用上下鍵切換、Del 刪除）
+  selectedClipId: null, // 目前選取的主影片段（點選後可用上下鍵切換、Del 刪除；多選時為錨點）
+  selectedClipIds: [],  // 多選的影片段 ID 集合
   selectedAudioClipId: null, // 目前選取的外部音訊素材（與影片／字幕選取互斥）
+  clipRippleMove: false, // 影片移動模式：false＝僅移動選取項目；true＝同軌後面片段一起前後移動（拖曳時按 Shift 臨時切換）
   videoTracks: [{name:'視訊軌 1',visible:true,locked:false}], // 視訊軌（獨立成列，比照字幕軌 tracks[]；索引越大越上層＝越優先覆蓋）
   vtracksCollapsed: false, // 是否收合視訊軌區塊
   audioExpanded: {},    // 音訊軌（每音源一列）是否展開成各聲道控制列：{ srcId: true }
@@ -528,6 +530,7 @@ function applyConfig(conf) {
   if (typeof conf.pointerSeekPauses === 'boolean') State.pointerSeekPauses = conf.pointerSeekPauses;
   if (typeof conf.overwriteMode === 'boolean') State.overwriteMode = conf.overwriteMode;
   if (typeof conf.overwriteKeep === 'boolean') State.overwriteKeep = conf.overwriteKeep;
+  if (typeof conf.clipRippleMove === 'boolean') State.clipRippleMove = conf.clipRippleMove;
   if (typeof conf.safeFrame === 'boolean') State.safeFrame = conf.safeFrame;
   if (conf.previewGuides && typeof conf.previewGuides === 'object') {
     State.previewGuides = normalizePreviewGuides({ ...State.previewGuides, ...conf.previewGuides });
@@ -573,6 +576,7 @@ function saveConfig() {
     pointerSeekPauses: State.pointerSeekPauses,
     overwriteMode: State.overwriteMode,
     overwriteKeep: State.overwriteKeep,
+    clipRippleMove: State.clipRippleMove,
     safeFrame: State.safeFrame,
     previewGuides: normalizePreviewGuides(State.previewGuides),
     timecodeWatermark: State.timecodeWatermark,
@@ -711,6 +715,7 @@ function saveKeys(keymap = State.keymap) {
 }
 
 function isSel(id){ return State.selectedIds.includes(id); }
+function isClipSel(id){ return State.selectedClipIds.includes(id) || State.selectedClipId === id; }
 
 /* 選取狀態的單一入口。這裡守兩條【真的不變量】，以前它們散在約 97 個裸賦值裡
    由各處自行維持：
@@ -732,11 +737,17 @@ export const FOCUS_INDEX_FIELD = { sub: 'listTrack', video: 'activeVtrack', audi
 
 export function applySelection(state, { kind = null, ids = [], primary } = {}) {
   const k = SELECTION_KINDS.has(kind) ? kind : null;
-  const list = Array.isArray(ids) ? ids.filter(v => v != null) : (ids == null ? [] : [ids]);
+  const rawList = Array.isArray(ids) ? ids.filter(v => v != null) : (ids == null ? [] : [ids]);
+  const list = [...new Set(rawList)];
 
   state.selectedIds = k === 'sub' ? list : [];
   state.selectedId = k === 'sub' ? (primary !== undefined ? primary : (list.length ? list[list.length - 1] : null)) : null;
-  state.selectedClipId = k === 'video' ? (list.length ? list[0] : null) : null;
+  state.selectedClipIds = k === 'video' ? list : [];
+  state.selectedClipId = k === 'video'
+    ? (primary !== undefined && (primary === null || list.includes(primary))
+      ? primary
+      : (list.length ? list[list.length - 1] : null))
+    : null;
   state.selectedAudioClipId = k === 'audio' ? (list.length ? list[0] : null) : null;
 
   if (k) state.activeTrackKind = k;
@@ -759,9 +770,23 @@ export function deselectItem(state, kind, id) {
     return state;
   }
 
-  const field = kind === 'video' ? 'selectedClipId' : 'selectedAudioClipId';
-  if (id == null || state[field] === id) {
-    state[field] = null;
+  if (kind === 'video') {
+    if (id == null) {
+      state.selectedClipIds = [];
+      state.selectedClipId = null;
+      return state;
+    }
+    const prevIds = Array.isArray(state.selectedClipIds) ? state.selectedClipIds : [];
+    if (!prevIds.includes(id) && state.selectedClipId !== id) return state;
+    state.selectedClipIds = prevIds.filter(x => x !== id);
+    if (state.selectedClipId === id) {
+      state.selectedClipId = state.selectedClipIds[state.selectedClipIds.length - 1] ?? null;
+    }
+    return state;
+  }
+
+  if (id == null || state.selectedAudioClipId === id) {
+    state.selectedAudioClipId = null;
   }
   return state;
 }
@@ -773,9 +798,13 @@ export function pruneSelections(state) {
   state.selectedIds = ids;
   state.selectedId = aliveCues.has(state.selectedId) ? state.selectedId : (ids[0] ?? null);
 
-  if (state.selectedClipId && !state.clips?.some(c => c?.id === state.selectedClipId)) {
-    state.selectedClipId = null;
-  }
+  const aliveClips = new Set((state.clips || []).map(c => c?.id).filter(Boolean));
+  const rawClipIds = Array.isArray(state.selectedClipIds) && state.selectedClipIds.length
+    ? state.selectedClipIds
+    : (state.selectedClipId ? [state.selectedClipId] : []);
+  const clipIds = [...new Set(rawClipIds.filter(id => aliveClips.has(id)))];
+  state.selectedClipIds = clipIds;
+  state.selectedClipId = aliveClips.has(state.selectedClipId) ? state.selectedClipId : (clipIds[clipIds.length - 1] ?? null);
   return state;
 }
 
@@ -824,6 +853,6 @@ function cueSuffix(c){
 export { State, newTrack, syncTrackCount, newVideoTrack, ensureVideoTrackCount, videoTrackVisible, resetVideoTracks,
   newAudioBus, normalizeAudioProject, resetAudioProject, ensureAudioBusCount, ensureAudioExportDefaults,
   ensureAudioSourceMap, registerAudioSource, routeForChannel, pruneRemovedAudioBuses,
-  FPS_SET, snapFps, applyFps, setFps, getFpsRevision, ensureTrackCount, trackVisible, newId, DESK, IS_DESKTOP, isSel,
+  FPS_SET, snapFps, applyFps, setFps, getFpsRevision, ensureTrackCount, trackVisible, newId, DESK, IS_DESKTOP, isSel, isClipSel,
   setSelection, clearSelection, deselect, pruneSelection, focusTrackKind, cueSuffix,
   loadConfig, saveConfig, loadKeys, saveKeys };

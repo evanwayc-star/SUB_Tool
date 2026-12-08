@@ -199,7 +199,7 @@ export function setClipFreeze(c,time,preview=null){
   if(time!=null){
     if(!Number.isFinite(time)||time<0||time>=c.dur||!preview?.url) return false;
     c.freezeTime=time;c.freezeWeb={...preview,time};
-    if(preview.width>0&&preview.height>0){c.natW=preview.width;c.natH=preview.height;}
+    if(!(c.natW>0&&c.natH>0)&&preview.width>0&&preview.height>0){c.natW=preview.width;c.natH=preview.height;}
   }else{delete c.freezeTime;delete c.freezeWeb;}
   const position=Math.min(Media.displayTime(),State.duration||0);
   recordHistory((time==null?'解除固定畫面：':'固定畫面：')+(c.name||''));
@@ -294,51 +294,130 @@ function crossfadeWithPrev(c, T, expectedPrevious=null){
 }
 
 
-/* ===== 影片段選取（點選高亮、上下鍵切換、Del 刪除；行為比照字幕列） ===== */
+function _selectedClipList(){
+  const ids = Array.isArray(State.selectedClipIds) && State.selectedClipIds.length
+    ? State.selectedClipIds
+    : (State.selectedClipId ? [State.selectedClipId] : []);
+  return ids.map(id => Seq.byId(id)).filter(Boolean);
+}
+
+function _clipSelectionLabel(ids){
+  if(!ids.length) return '';
+  if(ids.length === 1){
+    const c = Seq.byId(ids[0]);
+    return c ? ('已選影片段：' + c.name) : '';
+  }
+  return '已選 ' + ids.length + ' 個影片段';
+}
+
+function selectClips(ids, opts={}){
+  const raw = Array.isArray(ids) ? ids : (ids == null ? [] : [ids]);
+  const valid = [];
+  const seen = new Set();
+  for(const id of raw){
+    if(seen.has(id)) continue;
+    const c = Seq.byId(id);
+    if(!c) continue;
+    if(!opts.force && (c.locked || State.videoTracks[c.vtrack||0]?.locked)) continue;
+    seen.add(id);
+    valid.push(id);
+  }
+  if(!valid.length){
+    if(opts.clearOnEmpty !== false) clearClipSelection();
+    return;
+  }
+  const primary = opts.primary !== undefined && valid.includes(opts.primary)
+    ? opts.primary
+    : valid[valid.length - 1];
+  const primaryClip = Seq.byId(primary);
+  setSelection({ kind:'video', ids:valid, primary });
+  if(primaryClip) focusTrackKind('video', primaryClip.vtrack || 0);
+  refreshSelectionUI();
+  const st = $('stSel'); if(st) st.textContent = _clipSelectionLabel(valid);
+  refreshTrackGutterActive();
+  if(opts.seek && primaryClip){ Media.seek(primaryClip.offset); emit('playhead:ensure'); emit('render:videoSub'); }
+  emit('clip:blocksChanged');
+}
+
+/* ===== 影片段選取（點選高亮、Ctrl 加減選、Shift 同軌範圍選、Del 刪除；行為比照字幕列） ===== */
 function selectClip(id, opts={}){
   const c=Seq.byId(id); if(!c) return;
   if(!opts.force && (c.locked || State.videoTracks[c.vtrack||0]?.locked)) return; // 素材與軌道鎖定都保護選取。
-  setSelection({ kind:'video', ids:id }); // 互斥（避免 Del/上下鍵語意衝突）由 setSelection 保證
-  focusTrackKind('video', c.vtrack || 0);  // 焦點類別＋哪一軌是同一條不變量
-  refreshSelectionUI(); // 清除字幕列高亮
-  $('stSel').textContent='已選影片段：'+c.name;
-  refreshTrackGutterActive();
-  if(opts.seek){ Media.seek(c.offset); emit('playhead:ensure'); emit('render:videoSub'); }
-  emit('clip:blocksChanged');
+  if(opts.range && State.selectedClipId){
+    const anchor = Seq.byId(State.selectedClipId);
+    if(anchor && (anchor.vtrack || 0) === (c.vtrack || 0)){
+      const list = Seq.trackClips(c.vtrack || 0)
+        .filter(item => opts.force || (!item.locked && !State.videoTracks[item.vtrack||0]?.locked))
+        .sort((a,b) => a.offset - b.offset);
+      const ai = list.findIndex(item => item.id === anchor.id);
+      const bi = list.findIndex(item => item.id === c.id);
+      if(ai >= 0 && bi >= 0){
+        const lo = Math.min(ai, bi), hi = Math.max(ai, bi);
+        selectClips(list.slice(lo, hi + 1).map(item => item.id), { ...opts, primary: anchor.id });
+        return;
+      }
+    }
+  }
+  if(opts.additive){
+    const cur = Array.isArray(State.selectedClipIds) && State.selectedClipIds.length
+      ? [...State.selectedClipIds]
+      : (State.selectedClipId ? [State.selectedClipId] : []);
+    if(cur.includes(id)){
+      const next = cur.filter(x => x !== id);
+      if(next.length) selectClips(next, { ...opts, primary: State.selectedClipId === id ? next[next.length - 1] : State.selectedClipId });
+      else clearClipSelection();
+      return;
+    }
+    selectClips([...cur, id], { ...opts, primary: id });
+    return;
+  }
+  selectClips([id], { ...opts, primary: id });
 }
 function clearClipSelection(){
-  if(State.selectedClipId==null) return;
+  if(State.selectedClipId==null && !(State.selectedClipIds&&State.selectedClipIds.length)) return;
   deselect('video');
-  $('stSel').textContent='';
+  const st = $('stSel'); if(st) st.textContent='';
   emit('clip:blocksChanged');
 }
 /* 影片段的上/下鍵導航曾經住在這裡（navigateClip）。v4.37 起上下鍵統一交給
    keyboard.js 的「媒體片段邊界」快捷鍵處理，讓已選取影片時也能跳到音訊片段邊界，
    這個函式就再也沒有呼叫端了；接縫收窄時一併移除，避免看起來還有兩套導航。 */
-/* 關閉選取影片段「前方」的空白：把它往左移到緊貼前一段結尾；前面沒有素材則移到 00:00:00:00 */
-function closeClipGapLeft(){
-  const id=State.selectedClipId; if(id==null) return;
-  const c=Seq.byId(id); if(!clipEditable(c)) return;
-  const sorted=Seq.trackClips(c.vtrack||0).sort((a,b)=>a.offset-b.offset); // 同一視訊軌內
-  const idx=sorted.findIndex(x=>x.id===id);
-  const target = idx>0 ? Seq.clipEnd(sorted[idx-1]) : 0; // 前一段（同軌）結尾，或軌道開頭
-  if(Math.abs(c.offset - target) < 1e-4) return; // 已無空白
-  c.offset = target;
-  Seq.sort(); Seq.recomputeDuration();
-  recordHistory('關閉前方空白：'+c.name);
+/* 關閉選取影片段「前方」的空白：把它往左移到緊貼前一段結尾；前面沒有素材則移到 00:00:00:00。
+   依 State.clipRippleMove（按住 Shift 可臨時反轉）決定僅移動選取項目或連同後面同軌片段一起往前移。 */
+function closeClipGapLeft(opts={}){
+  const selected = _selectedClipList();
+  if(!selected.length) return;
+  if(selected.some(c => !clipEditable(c))) return;
+  const ripple = typeof opts.ripple === 'boolean'
+    ? opts.ripple
+    : (Boolean(State.clipRippleMove) !== Boolean(opts.shiftKey));
+  if(!Seq.closeGapLeft(selected, { ripple })) return;
+  const prefix = ripple ? '連鎖關閉前方空白' : '關閉前方空白';
+  recordHistory(selected.length > 1 ? `${prefix}（${selected.length} 段）` : `${prefix}：${selected[0].name}`);
   Media.seek(Math.min(Media.displayTime(), State.duration||0)); // 幾何變了→重新解析映射
   emit('media:timeline'); emit('render:videoSub'); emit('mpv:refreshSubs');
 }
-/* 刪除選取的影片段，並選取可編輯的相鄰段方便連續刪除。 */
+/* 刪除選取的影片段（支援多選），並選取可編輯的相鄰段方便連續刪除。 */
 function deleteSelectedClip(){
-  const id=State.selectedClipId; if(id==null) return;
+  const selected = _selectedClipList();
+  if(!selected.length) return;
+  if(selected.some(c => !clipEditable(c))) return;
   const sorted=[...State.clips].sort((a,b)=>a.offset-b.offset);
-  const idx=sorted.findIndex(c=>c.id===id);
-  const c=Seq.byId(id);
-  if(!clipEditable(c)) return;
-  if(Media.removeClip(id)){
-    recordHistory('刪除影片段：'+(c?c.name:''));
+  const firstIdx=sorted.findIndex(c=>selected.includes(c));
+  const idsToRemove = selected.map(c => c.id);
+  let removedCount = 0;
+  let lastName = '';
+  for(const id of idsToRemove){
+    const c = Seq.byId(id);
+    if(Media.removeClip(id)){
+      removedCount++;
+      lastName = c ? c.name : '';
+    }
+  }
+  if(removedCount > 0){
+    recordHistory(removedCount > 1 ? ('刪除 ' + removedCount + ' 個影片段') : ('刪除影片段：' + lastName));
     const rest=[...State.clips].sort((a,b)=>a.offset-b.offset);
+    const idx = Math.max(0, firstIdx);
     const next=[...rest.slice(idx),...rest.slice(0,idx).reverse()]
       .find(clip=>!clip.locked && !State.videoTracks[clip.vtrack||0]?.locked);
     if(next) selectClip(next.id);
@@ -348,5 +427,5 @@ function deleteSelectedClip(){
 }
 
 
-export { selectClip, clearClipSelection, deleteSelectedClip, closeClipGapLeft,
+export { selectClip, selectClips, clearClipSelection, deleteSelectedClip, closeClipGapLeft,
   fitClipToStage, crossfadeWithPrev };

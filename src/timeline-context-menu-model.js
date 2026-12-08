@@ -93,6 +93,9 @@ export function buildVideoClipMenu(context, actions = {}) {
     canReveal = false,
     canRecognizeScreenText = false,
     canDetectSceneCuts = false,
+    canAddSceneCutAtPlayhead = false,
+    hasSceneCutAtPlayhead = false,
+    sceneCutSplitCount = 0,
     canSplit = false,
     trimmed = false,
     audioDetached = false,
@@ -116,12 +119,20 @@ export function buildVideoClipMenu(context, actions = {}) {
     canDetectSceneCuts && !isImage && !frozen
       ? action('detect_scene_cuts', '🎞 偵測鏡頭切換', actions.detectSceneCuts)
       : null,
+    !isImage && !frozen && hasSceneCutAtPlayhead
+      ? action('remove_scene_cut_at_playhead', '－ 刪除播放點鏡頭切點', actions.removeSceneCutAtPlayhead)
+      : (!isImage && !frozen && canAddSceneCutAtPlayhead
+          ? action('add_scene_cut_at_playhead', '＋ 在播放點新增鏡頭切點', actions.addSceneCutAtPlayhead)
+          : null),
   ], { separator: false });
 
   if (locked) return items;
 
   appendGroup(items, [
     canSplit ? action('split_at_playhead', '✂ 在播放點切割（Ctrl+K）', actions.splitAtPlayhead) : null,
+    sceneCutSplitCount > 0 && !isImage && !frozen
+      ? action('split_at_scene_cuts', `✂ 依切點切分片段（${sceneCutSplitCount} 處）`, actions.splitAtSceneCuts)
+      : null,
     action('edit_duration', '⏳ 修改持續時間…', actions.editDuration),
     !isImage ? action('edit_speed', '⏩ 修改速度／反轉影片…', actions.editSpeed) : null,
     !isImage ? action('freeze_clip', '🧊 固定畫面…', actions.freezeClip,{checked:frozen}) : null,

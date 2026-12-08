@@ -458,4 +458,132 @@ describe('NAS 原片連續播放緩衝恢復與 mpv 網路串流佇列診斷', (
 
     host.quit();
   });
+
+  it('MXF 原片改用 128KiB stream buffer 避免 partition 隨機讀取放大，並在換片與網芳冷開逾時正確切換', async () => {
+    class FakeWindow {
+      constructor() {
+        this.destroyed = false;
+        this.webContents = { executeJavaScript: vi.fn().mockResolvedValue(undefined) };
+        this.loadURL = vi.fn().mockResolvedValue(undefined);
+        this.setBounds = vi.fn();
+        this.setIgnoreMouseEvents = vi.fn();
+        this.setShape = vi.fn();
+        this.show = vi.fn();
+        this.showInactive = vi.fn();
+        this.hide = vi.fn();
+        this.moveTop = vi.fn();
+        this.destroy = vi.fn(() => { this.destroyed = true; });
+      }
+      isDestroyed() { return this.destroyed; }
+      getNativeWindowHandle() { return Buffer.from([0x34, 0x12, 0, 0, 0, 0, 0, 0]); }
+    }
+
+    const spawnedArgs = [];
+    const ipcCommands = [];
+    const timerDelays = [];
+    let entryId = 0;
+    let loadedPath = null;
+    let tempId = 0;
+
+    const host = createMpvHost({
+      BrowserWindow: FakeWindow,
+      getMainWindow: () => ({ isDestroyed: () => false, getContentBounds: () => ({ x: 0, y: 0 }) }),
+      supported: () => true,
+      findExecutable: () => 'C:/bundle/mpv.exe',
+      fontsDir: () => 'C:/fonts',
+      ensureTmp: vi.fn(),
+      tmpDir: 'C:/tmp',
+      tempFiles: new Set(),
+      guideHtml: '<!doctype html>',
+      temporaryFiles: {
+        create: ext => ({ file: `C:/tmp/subtool-${++tempId}.${ext}` }),
+        write: vi.fn(),
+        stream: () => null,
+        remove: vi.fn(),
+      },
+      fs: { writeFileSync: vi.fn(), createWriteStream: () => null },
+      path: { join: (...parts) => parts.join('/') },
+      url: { pathToFileURL: filePath => ({ href: 'file:///' + filePath }) },
+      log: vi.fn(),
+      delay: async () => {},
+      setTimer: (_cb, ms) => { timerDelays.push(ms); return timerDelays.length; },
+      clearTimer: vi.fn(),
+      describeSource: async () => ({ duration: 6861, video: { fps: 29.97 }, audio: [{}] }),
+      spawn: (_exe, args) => {
+        spawnedArgs.push(args);
+        const child = new EventEmitter();
+        child.pid = 4322;
+        child.kill = vi.fn(() => child.emit('close', 0));
+        return child;
+      },
+      createConnection: () => {
+        const socket = new EventEmitter();
+        socket.destroy = vi.fn(() => socket.emit('close'));
+        socket.write = vi.fn(raw => {
+          const msg = JSON.parse(raw);
+          ipcCommands.push(msg.command);
+          if (msg.command?.[0] === 'loadfile') {
+            loadedPath = msg.command[1];
+            entryId++;
+            queueMicrotask(() => socket.emit('data', Buffer.from(
+              JSON.stringify({ event: 'start-file', playlist_entry_id: entryId }) + '\n' +
+              '{"event":"file-loaded"}\n{"event":"playback-restart"}\n',
+            )));
+          }
+          if (typeof msg.request_id !== 'number') return;
+          const data = msg.command?.[0] === 'loadfile' ? { playlist_entry_id: entryId }
+            : msg.command?.[1] === 'track-list' ? []
+            : msg.command?.[1] === 'path' ? loadedPath
+            : msg.command?.[1] === 'time-pos' ? 0
+            : 6861;
+          queueMicrotask(() => socket.emit('data', Buffer.from(JSON.stringify({ request_id: msg.request_id, data, error: 'success' }) + '\n')));
+        });
+        queueMicrotask(() => socket.emit('connect'));
+        return socket;
+      },
+    });
+
+    // 1. 直接啟動網芳大檔 MXF：stream-buffer-size 必為 128KiB，demuxer cache 仍維持 512MiB，逾時放寬至 30 秒
+    await host.launch({ src: '\\\\Storage\\252\\feature_50GB.mxf', bounds: { x: 0, y: 0, w: 640, h: 360 } });
+    expect(spawnedArgs[0]).toEqual(expect.arrayContaining([
+      '--stream-buffer-size=128KiB',
+      '--demuxer-max-bytes=512MiB',
+      '--demuxer-readahead-secs=30',
+      '--cache-pause-wait=0.35',
+    ]));
+    expect(spawnedArgs[0]).not.toContain('--stream-buffer-size=4MiB');
+    expect(timerDelays).toContain(30000);
+
+    // 2. 切到本機 Proxy MP4，再切回網芳 MXF：loadFile 必須在 loadfile 前動態切換 stream-buffer-size 與 demuxer-max-bytes
+    ipcCommands.length = 0;
+    timerDelays.length = 0;
+    await host.loadFile('C:\\cache\\proxy.mp4');
+    const mp4BufIdx = ipcCommands.findIndex(c => c[0] === 'set_property' && c[1] === 'stream-buffer-size' && c[2] === '4MiB');
+    const mp4MaxIdx = ipcCommands.findIndex(c => c[0] === 'set_property' && c[1] === 'demuxer-max-bytes' && c[2] === '256MiB');
+    const mp4LoadIdx = ipcCommands.findIndex(c => c[0] === 'loadfile');
+    expect(mp4BufIdx).toBeGreaterThanOrEqual(0);
+    expect(mp4MaxIdx).toBeGreaterThanOrEqual(0);
+    expect(mp4BufIdx).toBeLessThan(mp4LoadIdx);
+    expect(mp4MaxIdx).toBeLessThan(mp4LoadIdx);
+    expect(timerDelays).toContain(8000);
+
+    ipcCommands.length = 0;
+    timerDelays.length = 0;
+    await host.loadFile('\\\\Storage\\252\\feature_50GB.MXF');
+    const mxfBufIdx = ipcCommands.findIndex(c => c[0] === 'set_property' && c[1] === 'stream-buffer-size' && c[2] === '128KiB');
+    const mxfMaxIdx = ipcCommands.findIndex(c => c[0] === 'set_property' && c[1] === 'demuxer-max-bytes' && c[2] === '512MiB');
+    const mxfLoadIdx = ipcCommands.findIndex(c => c[0] === 'loadfile');
+    expect(mxfBufIdx).toBeGreaterThanOrEqual(0);
+    expect(mxfMaxIdx).toBeGreaterThanOrEqual(0);
+    expect(mxfBufIdx).toBeLessThan(mxfLoadIdx);
+    expect(mxfMaxIdx).toBeLessThan(mxfLoadIdx);
+    expect(timerDelays).toContain(30000);
+
+    // 3. 對應網路磁碟機或本機 MXF 啟動時同樣套用 128KiB（避免磁碟機代號掛載 NAS 仍放大讀取）
+    await host.launch({ src: 'Z:\\252\\feature_50GB.mxf', bounds: { x: 0, y: 0, w: 640, h: 360 } });
+    expect(spawnedArgs[1]).toContain('--stream-buffer-size=128KiB');
+    expect(spawnedArgs[1]).not.toContain('--stream-buffer-size=4MiB');
+
+    host.quit();
+  });
 });

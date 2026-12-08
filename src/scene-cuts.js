@@ -10,11 +10,11 @@
    ============================================================================== */
 
 import { State, IS_DESKTOP, DESK } from './state.js';
-import { timelineTime } from './sequence-time.js';
+import { sourceTime, timelineTime } from './sequence-time.js';
 import { getExactFps, snapTimeToFrame } from './time.js';
 import { emit } from './events.js';
 import { audioMotherPath } from '../shared/audio-loudness.cjs';
-import { isStillClip } from '../shared/clip-visual.cjs';
+import { fixedFrameTime, isStillClip } from '../shared/clip-visual.cjs';
 
 export const SCENE_SENSITIVITY_THRESHOLDS = Object.freeze({
   high: 0.22,
@@ -102,20 +102,13 @@ export function clipSceneCutSourceKey(clip, state = State) {
   return null;
 }
 
-function resolveRawCutsForClip(clip, sourceCuts, state = State) {
-  if (!clip || isStillClip(clip)) return null;
-  if (sourceCuts instanceof Map) {
-    const key = clipSceneCutSourceKey(clip, state);
-    return key ? (sourceCuts.get(key) || null) : null;
-  }
-  const records = Array.isArray(sourceCuts) ? sourceCuts : [];
-  if (!records.length) return null;
-
+function findSceneCutRecordIndexForClip(clip, records, state = State) {
+  if (!clip || isStillClip(clip) || !Array.isArray(records) || !records.length) return -1;
   const mother = cleanFilePath(audioMotherPath(clip) || (clip.primary ? state?.mediaPath : null));
   if (mother) {
     const normMother = normalizePathKey(mother);
-    const exactMatch = records.find(rec => rec?.path && normalizePathKey(rec.path) === normMother);
-    if (exactMatch) return exactMatch.cuts || [];
+    const exactIdx = records.findIndex(rec => rec?.path && normalizePathKey(rec.path) === normMother);
+    if (exactIdx >= 0) return exactIdx;
   }
 
   const clipName = extractBaseName(clip.name)
@@ -123,13 +116,24 @@ function resolveRawCutsForClip(clip, sourceCuts, state = State) {
     || (clip.primary ? extractBaseName(state?.mediaName) : '');
   if (clipName) {
     const lowerName = clipName.toLowerCase();
-    const nameMatch = records.find(rec => {
+    const nameIdx = records.findIndex(rec => {
       const recName = extractBaseName(rec?.name) || extractBaseName(rec?.path);
       return recName && recName.toLowerCase() === lowerName;
     });
-    if (nameMatch) return nameMatch.cuts || [];
+    if (nameIdx >= 0) return nameIdx;
   }
-  return null;
+  return -1;
+}
+
+function resolveRawCutsForClip(clip, sourceCuts, state = State) {
+  if (!clip || isStillClip(clip)) return null;
+  if (sourceCuts instanceof Map) {
+    const key = clipSceneCutSourceKey(clip, state);
+    return key ? (sourceCuts.get(key) || null) : null;
+  }
+  const records = Array.isArray(sourceCuts) ? sourceCuts : [];
+  const idx = findSceneCutRecordIndexForClip(clip, records, state);
+  return idx >= 0 ? (records[idx].cuts || []) : null;
 }
 
 /**
@@ -149,12 +153,39 @@ export function projectSceneCutsToTimeline({
   if (!list.length) return [];
   const threshold = thresholdForSensitivity(sensitivity);
   const exactFps = getExactFps(fps || 24);
-  const byFrame = new Map();
-
+  const visibleClips = [];
   for (const clip of list) {
     if (!clip || clip.timelineVisible === false || isStillClip(clip)) continue;
     const vt = clip.vtrack || 0;
     if (videoTracks?.[vt] && videoTracks[vt].visible === false) continue;
+    visibleClips.push(clip);
+  }
+  if (!visibleClips.length) return [];
+
+  // 若已依切點將一段影片切分為相接的多段，兩段接縫處仍應保留切鏡刻度、導航與跨鏡檢查；
+  // 單一片段的外側修剪頭尾則不計入。
+  const seamFrames = new Set();
+  if (visibleClips.length > 1) {
+    const startFrames = new Set();
+    const endFrames = new Set();
+    for (const clip of visibleClips) {
+      const inSec = Number(clip.in) || 0;
+      const outSec = Number(clip.out) || 0;
+      const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
+      if (outSec <= inSec) continue;
+      const startSec = Number(clip.offset) || 0;
+      const endSec = startSec + (outSec - inSec) / speed;
+      startFrames.add(Math.round(snapTimeToFrame(startSec, fps, dropFrame) * exactFps));
+      endFrames.add(Math.round(snapTimeToFrame(endSec, fps, dropFrame) * exactFps));
+    }
+    for (const frame of startFrames) {
+      if (endFrames.has(frame)) seamFrames.add(frame);
+    }
+  }
+
+  const byFrame = new Map();
+
+  for (const clip of visibleClips) {
     const rawCuts = resolveRawCutsForClip(clip, sourceCuts, state);
     if (!Array.isArray(rawCuts) || !rawCuts.length) continue;
 
@@ -162,15 +193,21 @@ export function projectSceneCutsToTimeline({
     const outSec = Number(clip.out) || 0;
     const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
     const edgeMargin = (0.6 / exactFps) * speed;
-    if (outSec <= inSec + edgeMargin * 2) continue;
+    if (outSec <= inSec) continue;
+    const allowInterior = outSec > inSec + edgeMargin * 2;
+    if (!allowInterior && !seamFrames.size) continue;
 
     for (const item of rawCuts) {
       if (!item || item.s < threshold) continue;
-      if (item.t <= inSec + edgeMargin || item.t >= outSec - edgeMargin) continue;
+      const isInterior = allowInterior && item.t > inSec + edgeMargin && item.t < outSec - edgeMargin;
+      if (!isInterior) {
+        if (!seamFrames.size || item.t < inSec - edgeMargin || item.t > outSec + edgeMargin) continue;
+      }
       const rawTimeline = timelineTime(item.t, clip);
       if (!Number.isFinite(rawTimeline) || rawTimeline < 0) continue;
       const snapped = snapTimeToFrame(rawTimeline, fps, dropFrame);
       const frame = Math.round(snapped * exactFps);
+      if (!isInterior && !seamFrames.has(frame)) continue;
       const existing = byFrame.get(frame);
       if (!existing || item.s > existing.score) {
         byFrame.set(frame, {
@@ -731,6 +768,284 @@ export function clearDetectedSceneCuts({ record = true } = {}) {
   if (record) emit('history:record', '清除鏡頭切換標記');
   emit('scenecuts:changed');
   return true;
+}
+
+/* ===== 手動新增／刪除鏡頭切點與一鍵切分片段規劃 ============================ */
+
+function isDynamicVisibleClip(clip, state = State) {
+  if (!clip || clip.timelineVisible === false || isStillClip(clip) || fixedFrameTime(clip) != null) return false;
+  const vt = clip.vtrack || 0;
+  if (state?.videoTracks?.[vt] && state.videoTracks[vt].visible === false) return false;
+  return true;
+}
+
+function classifyClipCutPosition(clip, snappedTime, exactFps) {
+  const inSec = Number(clip.in) || 0;
+  const outSec = Number(clip.out) || 0;
+  const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
+  if (outSec <= inSec) return null;
+  const startSec = Number(clip.offset) || 0;
+  const endSec = startSec + (outSec - inSec) / speed;
+  const eps = 0.05 / exactFps;
+  if (snappedTime < startSec - eps || snappedTime > endSec + eps) return null;
+  const edgeMargin = (0.6 / exactFps) * speed;
+  const srcT = sourceTime(snappedTime, clip);
+  if (srcT <= inSec + edgeMargin || srcT >= outSec - edgeMargin) {
+    return { status: 'near-edge', clip, sourceTime: srcT };
+  }
+  return { status: 'inside', clip, sourceTime: srcT };
+}
+
+export function resolveSceneCutClipAtTimelineTime(timelineSec, { targetClip = null, state = State } = {}) {
+  if (!Number.isFinite(timelineSec) || timelineSec < 0) return { status: 'no-clip', clip: null };
+  const fps = state?.fps || 24;
+  const dropFrame = Boolean(state?.dropFrame);
+  const exactFps = getExactFps(fps);
+  const snapped = snapTimeToFrame(timelineSec, fps, dropFrame);
+
+  if (targetClip) {
+    if (!isDynamicVisibleClip(targetClip, state)) return { status: 'no-clip', clip: null, time: snapped };
+    const hit = classifyClipCutPosition(targetClip, snapped, exactFps);
+    return hit ? { ...hit, time: snapped } : { status: 'no-clip', clip: null, time: snapped };
+  }
+
+  const clips = Array.isArray(state?.clips) ? state.clips : [];
+  const selectedIds = new Set(
+    Array.isArray(state?.selectedClipIds) && state.selectedClipIds.length
+      ? state.selectedClipIds
+      : (state?.selectedClipId ? [state.selectedClipId] : []),
+  );
+
+  let edgeFallback = null;
+  // 優先檢查已選取的動態影片片段
+  for (const clip of clips) {
+    if (!selectedIds.has(clip?.id) || !isDynamicVisibleClip(clip, state)) continue;
+    const hit = classifyClipCutPosition(clip, snapped, exactFps);
+    if (hit?.status === 'inside') return { ...hit, time: snapped };
+    if (hit && !edgeFallback) edgeFallback = { ...hit, time: snapped };
+  }
+
+  // 再依視訊軌由上而下找涵蓋該時間點的可見動態片段
+  const ordered = clips
+    .filter(clip => isDynamicVisibleClip(clip, state))
+    .sort((a, b) => ((b.vtrack || 0) - (a.vtrack || 0)) || ((a.offset || 0) - (b.offset || 0)));
+  for (const clip of ordered) {
+    const hit = classifyClipCutPosition(clip, snapped, exactFps);
+    if (hit?.status === 'inside') return { ...hit, time: snapped };
+    if (hit && !edgeFallback) edgeFallback = { ...hit, time: snapped };
+  }
+
+  return edgeFallback || { status: 'no-clip', clip: null, time: snapped };
+}
+
+export function addManualSceneCutAtTimelineTime(timelineSec, { targetClip = null, record = true } = {}) {
+  if (!Number.isFinite(timelineSec) || timelineSec < 0) {
+    return { ok: false, status: 'no-clip' };
+  }
+  const fps = State.fps || 24;
+  const dropFrame = Boolean(State.dropFrame);
+  const exactFps = getExactFps(fps);
+  const snapped = snapTimeToFrame(timelineSec, fps, dropFrame);
+  const targetFrame = Math.round(snapped * exactFps);
+
+  // 先檢查該格是否已存在生效中的切鏡點
+  const activeProjected = targetClip
+    ? projectSceneCutsToTimeline({ clips: [targetClip], videoTracks: [] })
+    : projectSceneCutsToTimeline();
+  if (activeProjected.some(item => item.frame === targetFrame)) {
+    return { ok: false, status: 'already-exists', time: snapped, frame: targetFrame };
+  }
+
+  const resolved = resolveSceneCutClipAtTimelineTime(snapped, { targetClip, state: State });
+  if (resolved.status !== 'inside' || !resolved.clip) {
+    return { ok: false, status: resolved.status || 'no-clip', time: snapped, clip: resolved.clip || null };
+  }
+
+  const clip = resolved.clip;
+  const motherPath = cleanFilePath(audioMotherPath(clip) || (clip.primary ? State.mediaPath : null));
+  const name = extractBaseName(clip.name)
+    || extractBaseName(motherPath)
+    || (clip.primary ? extractBaseName(State.mediaName) : '')
+    || 'video';
+  const size = clip.primary && State.mediaSize > 0 ? State.mediaSize : 0;
+  const srcT = Math.round(resolved.sourceTime * 1e6) / 1e6;
+
+  const records = normalizeProjectSceneCuts(State.sceneCuts, { keepPaths: true });
+  const recIdx = findSceneCutRecordIndexForClip(clip, records, State);
+  const existingCuts = recIdx >= 0 ? (records[recIdx].cuts || []) : [];
+
+  const inSec = Number(clip.in) || 0;
+  const outSec = Number(clip.out) || 0;
+  const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
+  const edgeMargin = (0.6 / exactFps) * speed;
+
+  // 若該格原本有低於目前靈敏度門檻的微弱切點，直接升級為手動切點 (s: 1)
+  const keptCuts = existingCuts.filter(item => {
+    if (!item || item.t <= inSec + edgeMargin || item.t >= outSec - edgeMargin) return true;
+    const f = Math.round(snapTimeToFrame(timelineTime(item.t, clip), fps, dropFrame) * exactFps);
+    return f !== targetFrame;
+  });
+  keptCuts.push({ t: srcT, s: 1 });
+
+  let nextRecords;
+  if (recIdx >= 0) {
+    nextRecords = records.slice();
+    nextRecords[recIdx] = {
+      ...records[recIdx],
+      cuts: normalizeSceneCutEntries(keptCuts),
+    };
+  } else {
+    nextRecords = upsertSceneCutRecord(records, {
+      path: motherPath || null,
+      name,
+      size,
+      cuts: keptCuts,
+    });
+  }
+
+  State.sceneCuts = nextRecords;
+  if (!State.sceneCutGuides) {
+    State.sceneCutGuides = true;
+  }
+  if (record) emit('history:record', '新增鏡頭切點');
+  emit('scenecuts:changed');
+  return { ok: true, status: 'added', time: snapped, frame: targetFrame, sourceTime: srcT, clip };
+}
+
+export function findRemovableSceneCutAt(timelineSec, { maxFrames = 2, targetClip = null } = {}) {
+  if (!Number.isFinite(timelineSec) || timelineSec < 0) return null;
+  const projected = targetClip
+    ? projectSceneCutsToTimeline({ clips: [targetClip], videoTracks: [] })
+    : projectSceneCutsToTimeline();
+  if (!projected.length) return null;
+  const exactFps = getExactFps(State.fps || 24);
+  const frames = Math.max(0, Math.floor(Number(maxFrames) || 0));
+  const maxDelta = (frames + 0.45) / exactFps;
+  let best = null;
+  let bestDist = maxDelta;
+  for (const item of projected) {
+    const dist = Math.abs(item.time - timelineSec);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      best = item;
+    }
+  }
+  return best;
+}
+
+export function removeSceneCutAtTimelineTime(timelineSec, { maxFrames = 2, targetClip = null, record = true } = {}) {
+  const hit = findRemovableSceneCutAt(timelineSec, { maxFrames, targetClip });
+  if (!hit) {
+    return { ok: false, status: 'no-cut' };
+  }
+  const fps = State.fps || 24;
+  const dropFrame = Boolean(State.dropFrame);
+  const exactFps = getExactFps(fps);
+  const targetFrame = hit.frame;
+
+  const records = normalizeProjectSceneCuts(State.sceneCuts, { keepPaths: true });
+  if (!records.length) return { ok: false, status: 'no-cut' };
+
+  const candidateClips = targetClip
+    ? [targetClip]
+    : (Array.isArray(State.clips) ? State.clips : []).filter(clip => isDynamicVisibleClip(clip, State));
+
+  let removedCount = 0;
+  for (const clip of candidateClips) {
+    const recIdx = findSceneCutRecordIndexForClip(clip, records, State);
+    if (recIdx < 0) continue;
+    const inSec = Number(clip.in) || 0;
+    const outSec = Number(clip.out) || 0;
+    const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
+    const edgeMargin = (0.6 / exactFps) * speed;
+    const beforeLen = records[recIdx].cuts.length;
+    records[recIdx] = {
+      ...records[recIdx],
+      cuts: records[recIdx].cuts.filter(item => {
+        if (!item || item.t < inSec - edgeMargin || item.t > outSec + edgeMargin) return true;
+        const f = Math.round(snapTimeToFrame(timelineTime(item.t, clip), fps, dropFrame) * exactFps);
+        return f !== targetFrame;
+      }),
+    };
+    removedCount += beforeLen - records[recIdx].cuts.length;
+  }
+
+  if (!removedCount) {
+    return { ok: false, status: 'no-cut' };
+  }
+
+  State.sceneCuts = records.filter(rec => Array.isArray(rec.cuts) && rec.cuts.length > 0);
+  if (record) emit('history:record', '刪除鏡頭切點');
+  emit('scenecuts:changed');
+  return { ok: true, status: 'removed', time: hit.time, frame: targetFrame, removedCount };
+}
+
+function validSceneCutSplitTimesForClip(clip, state = State) {
+  if (!isDynamicVisibleClip(clip, state)) return [];
+  if (clip.locked || state?.videoTracks?.[clip.vtrack || 0]?.locked) return [];
+  const fps = state?.fps || 24;
+  const dropFrame = Boolean(state?.dropFrame);
+  const exactFps = getExactFps(fps);
+  const minSeg = 0.6 / exactFps;
+  const inSec = Number(clip.in) || 0;
+  const outSec = Number(clip.out) || 0;
+  const speed = Number(clip.speed) > 0 ? Number(clip.speed) : 1;
+  if (outSec <= inSec) return [];
+  const clipStart = Number(clip.offset) || 0;
+  const clipEnd = clipStart + (outSec - inSec) / speed;
+
+  const rawTimes = clipTimelineSceneCuts(clip, {
+    sourceCuts: state?.sceneCuts,
+    sensitivity: state?.sceneCutSensitivity,
+    fps,
+    dropFrame,
+    state,
+  });
+  if (!rawTimes.length) return [];
+
+  const accepted = [];
+  let prevEdge = clipStart;
+  for (const rawT of rawTimes) {
+    const t = snapTimeToFrame(rawT, fps, dropFrame);
+    if (t - prevEdge < minSeg || clipEnd - t < minSeg) continue;
+    accepted.push(t);
+    prevEdge = t;
+  }
+  return accepted;
+}
+
+export function planSceneCutClipSplits({ targetClips = null, state = State } = {}) {
+  const allClips = Array.isArray(state?.clips) ? state.clips : [];
+  if (Array.isArray(targetClips) && targetClips.length) {
+    const plans = targetClips
+      .filter(clip => clip && allClips.includes(clip))
+      .map(clip => ({ clip, cutTimes: validSceneCutSplitTimesForClip(clip, state) }))
+      .filter(plan => plan.cutTimes.length > 0);
+    const cutCount = plans.reduce((sum, p) => sum + p.cutTimes.length, 0);
+    return { scope: 'explicit', plans, cutCount, clipCount: plans.length };
+  }
+
+  const selectedIds = new Set(
+    Array.isArray(state?.selectedClipIds) && state.selectedClipIds.length
+      ? state.selectedClipIds
+      : (state?.selectedClipId ? [state.selectedClipId] : []),
+  );
+  if (selectedIds.size > 0) {
+    const selectedPlans = allClips
+      .filter(clip => clip && selectedIds.has(clip.id))
+      .map(clip => ({ clip, cutTimes: validSceneCutSplitTimesForClip(clip, state) }))
+      .filter(plan => plan.cutTimes.length > 0);
+    if (selectedPlans.length > 0) {
+      const cutCount = selectedPlans.reduce((sum, p) => sum + p.cutTimes.length, 0);
+      return { scope: 'selected', plans: selectedPlans, cutCount, clipCount: selectedPlans.length };
+    }
+  }
+
+  const allPlans = allClips
+    .map(clip => ({ clip, cutTimes: validSceneCutSplitTimesForClip(clip, state) }))
+    .filter(plan => plan.cutTimes.length > 0);
+  const cutCount = allPlans.reduce((sum, p) => sum + p.cutTimes.length, 0);
+  return { scope: 'all', plans: allPlans, cutCount, clipCount: allPlans.length };
 }
 
 export async function runSceneCutDetection({ targetClip = null, force = false, ownsWorkspace = () => true } = {}) {

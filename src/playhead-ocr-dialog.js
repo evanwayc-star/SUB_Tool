@@ -51,7 +51,7 @@ export async function openPlayheadOcr() {
     <p id="playheadOcrStatus" role="status">正在擷取播放點畫格…</p>
     <div id="playheadOcrOptions" hidden>
       <details class="playhead-ocr-languages"><summary id="playheadOcrLanguageSummary">辨識語言</summary>
-        <fieldset class="playhead-ocr-language-list"><legend>可複選，留空自動辨識</legend>${languages}</fieldset>
+        <fieldset class="playhead-ocr-language-list"><legend>留空自動辨識</legend>${languages}</fieldset>
       </details>
       <label><input type="checkbox" id="playheadOcrWhite"${lastWhiteSubtitles ? ' checked' : ''}>白字字幕增強</label>
     </div>
@@ -88,8 +88,8 @@ export async function openPlayheadOcr() {
     selection = value;
     start.disabled = selection?.length === 0;
     if (phase === 'select') {
-      status.textContent = value === null ? '目前範圍：整張畫格' :
-        (start.disabled ? '目前沒有選取範圍。拖曳選取，或雙擊畫面選取整張。' : '目前範圍：已框選的區域');
+      status.textContent = value === null ? '範圍：整張畫格' :
+        (start.disabled ? '拖曳框選區域，或雙擊選取整張畫格' : '範圍：已框選區域');
     }
   }
   function choose(message) {

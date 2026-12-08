@@ -136,19 +136,19 @@ export function openRecognitionReview(kind) {
     field('Usage').textContent=review.usage?.()||'';
     field('Usage').parentElement.hidden=!review.usage;
   }
-  const html = `<div class="asr-workspace recognition-review"><div id="recognitionReviewMoved" hidden><p>辨識後來源位置已變更。請選擇字幕位置。</p>
-    <select id="recognitionReviewPosition" aria-label="字幕位置"><option value="">選擇位置…</option><option value="original">保留開始辨識時的位置</option>
-    ${review.rebase ? '<option value="current">按目前來源位置重新對位</option>' : ''}</select></div>
-    <label>顯示 <select id="recognitionReviewFilter"><option value="all">全部候選</option><option value="issues">待核對</option></select></label>
+  const html = `<div class="asr-workspace recognition-review"><div id="recognitionReviewMoved" hidden><p class="dlg-hint">來源位置已變更，請選擇對位方式：</p>
+    <select id="recognitionReviewPosition" aria-label="字幕位置"><option value="">選擇位置…</option><option value="original">保留原辨識位置</option>
+    ${review.rebase ? '<option value="current">依目前來源重新對位</option>' : ''}</select></div>
+    <div class="dlg-row" style="justify-content:space-between"><label class="dlg-row">顯示 <select id="recognitionReviewFilter"><option value="all">全部候選</option><option value="issues">待核對</option></select></label><label class="dlg-check"><input type="checkbox" id="recognitionReviewKeep"> <span>加入這則字幕</span></label></div>
     <div class="review-paging"><button id="recognitionReviewBack" type="button">上一則</button><output id="recognitionReviewIndex"></output><button id="recognitionReviewNext" type="button">下一則</button></div>
     <p class="review-timing"><strong id="recognitionReviewReason"></strong><span id="recognitionReviewTime"></span></p>
     <label>字幕文字<textarea id="recognitionReviewText" rows="3" dir="auto"></textarea></label>
-    <div class="review-transport"><button type="button" id="recognitionReviewBefore">起點前一格</button><button type="button" id="recognitionReviewIn">定位起點</button><button type="button" id="recognitionReviewOut">定位末格</button><button type="button" id="recognitionReviewAfter">定位 Out 點</button><button type="button" id="recognitionReviewPlay">播放這句</button></div>
-    <details><summary>原始文字、時間依據與專案詞</summary><p id="recognitionReviewOriginal" dir="auto"></p><p id="recognitionReviewEvidence"></p><p id="recognitionReviewWords"></p></details>
-    <details hidden><summary>同時段的${kind==='speech'?'畫面對白':'語音／文本匹配'}</summary><p id="recognitionReviewCompare"></p></details>
-    <details hidden><summary>本次辨識用量</summary><p id="recognitionReviewUsage"></p></details>
-    <button type="button" id="recognitionReviewRerun">僅重跑這段</button><div id="recognitionReviewSuggestion" hidden><p id="recognitionReviewSuggestedText"></p><button type="button" id="recognitionReviewUseSuggestion">採用這次建議</button></div>
-    <label><input type="checkbox" id="recognitionReviewKeep"> 加入這則字幕</label><p id="recognitionReviewStatus" role="status"></p></div>`;
+    <div class="review-transport"><button type="button" id="recognitionReviewBefore">起點前格</button><button type="button" id="recognitionReviewIn">起點</button><button type="button" id="recognitionReviewOut">末格</button><button type="button" id="recognitionReviewAfter">Out 點</button><button type="button" id="recognitionReviewPlay">播放這句</button></div>
+    <details><summary>原文與時間依據</summary><p id="recognitionReviewOriginal" dir="auto"></p><p id="recognitionReviewEvidence"></p><p id="recognitionReviewWords"></p></details>
+    <details hidden><summary>同時段${kind==='speech'?'畫面對白':'語音／文本'}</summary><p id="recognitionReviewCompare"></p></details>
+    <details hidden><summary>辨識用量</summary><p id="recognitionReviewUsage"></p></details>
+    <button type="button" id="recognitionReviewRerun">僅重跑這段</button><div id="recognitionReviewSuggestion" hidden><p id="recognitionReviewSuggestedText"></p><button type="button" id="recognitionReviewUseSuggestion">採用建議</button></div>
+    <p id="recognitionReviewStatus" role="status"></p></div>`;
   let playing=false, timer=null, alive=true, job=null, transportGeneration=0;
   const stop = () => { transportGeneration++;clearTimeout(timer); if (playing) Media.pause(); playing=false; };
   const close = () => { alive=false; stop(); job?.abort();review.dismiss=null; };

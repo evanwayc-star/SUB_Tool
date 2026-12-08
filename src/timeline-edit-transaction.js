@@ -138,18 +138,23 @@ function beginTimelineTrackEdit({ kind, index, id, field, label = null, target: 
       return false;
     }
     let selectionChanged = false;
-    let clearedClipId = null;
+    let clearedClipIds = [];
     if (kind === 'video' && field === 'locked' && latest === true) {
-      const selected = State.clips?.find(clip => clip?.id === State.selectedClipId);
-      if (selected && (selected.vtrack || 0) === index) {
-        deselect('video', selected.id);
-        selectionChanged = true;
-        clearedClipId = selected.id;
+      const selectedIds = Array.isArray(State.selectedClipIds) && State.selectedClipIds.length
+        ? [...State.selectedClipIds]
+        : (State.selectedClipId ? [State.selectedClipId] : []);
+      for (const sid of selectedIds) {
+        const selected = State.clips?.find(clip => clip?.id === sid);
+        if (selected && (selected.vtrack || 0) === index) {
+          deselect('video', selected.id);
+          selectionChanged = true;
+          clearedClipIds.push(selected.id);
+        }
       }
     }
     active = false;
     endPreview?.();
-    if (clearedClipId) emit('selection:clipCleared', { id: clearedClipId, reason: 'track-locked' });
+    for (const clearedClipId of clearedClipIds) emit('selection:clipCleared', { id: clearedClipId, reason: 'track-locked' });
     notify(kind, index ?? id, field, 'commit', selectionChanged);
     emit('history:record', label || defaultLabel({ kind, field, before, after: latest, target }));
     return true;

@@ -85,160 +85,104 @@ export function openHardLimiterDialog(audioSource) {
   `).join('');
 
   const html = `
-    <div class="hard-limiter-panel" style="color:#d4d4d8;font-family:system-ui,-apple-system,sans-serif;padding:2px 4px;user-select:none;box-sizing:border-box;">
+    <div class="hard-limiter-panel hl-dialog">
       <style>
-        .hl-card { background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
-        .hl-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
-        .hl-row:last-child { margin-bottom: 0; }
-        .hl-title { font-size: 12px; font-weight: 700; color: var(--text-dim); }
-        .hl-label { font-size: 13px; color: var(--text-dim); flex: 0 0 135px; }
-        .hl-status-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
-        #hlStatusBadge { flex:none; white-space:nowrap; }
-        .hl-metrics { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px; }
-        .hl-metrics>div { background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:6px;text-align:center; }
-        .hl-metric-label { color:var(--text-dim);font-size:12px;margin-bottom:2px; }
-        .hl-peak-mode { display:flex;align-items:center;flex-wrap:wrap;gap:4px 14px; }
-        @media(max-width:500px){
-          .hl-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
-          .hl-row:has(.hl-ctrl),.hl-row:has(.hl-peak-mode) { display:grid;gap:4px; }
-          .hl-peak-mode .hl-chk-label { min-height:28px; }
-        }
-        .hl-ctrl { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; }
         .hl-slider { --hl-progress: 0%; -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; cursor: pointer; height: 24px; margin: 0; padding: 0; border: 0;
-          background: linear-gradient(to right, #3b82f6 0 var(--hl-progress), #3f3f46 var(--hl-progress) 100%) center / calc(100% - 14px) 4px no-repeat; }
+          background: linear-gradient(to right, var(--accent) 0 var(--hl-progress), #333a48 var(--hl-progress) 100%) center / calc(100% - 14px) 4px no-repeat; }
         .hl-slider:focus { border: 0; box-shadow: none; }
         .hl-slider::-webkit-slider-runnable-track { height: 4px; background: transparent; border: 0; }
-        .hl-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: #3b82f6; }
+        .hl-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--accent); }
         .hl-slider::-moz-range-track { height: 4px; background: transparent; border: 0; }
-        .hl-slider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: #3b82f6; }
-        .hl-slider:focus-visible::-webkit-slider-thumb { outline: 2px solid #bae6fd; outline-offset: 2px; }
-        .hl-slider:focus-visible::-moz-range-thumb { outline: 2px solid #bae6fd; outline-offset: 2px; }
-        .hl-input-num { flex: 0 0 64px; width: 64px; height: 24px; background: #09090b; border: 1px solid #3f3f46; border-radius: 4px; color: #38bdf8; font-size: 12px; font-weight: 600; text-align: right; padding: 1px 4px; font-family: monospace; outline: none; }
-        .hl-input-num:focus { border-color: #38bdf8; }
-        .hl-unit { font-size: 12px; color: var(--text-dim); flex: 0 0 34px; white-space: nowrap; }
-        .hl-select { background: #18181b; color: #fafafa; border: 1px solid #3f3f46; border-radius: 5px; padding: 3px 8px; font-size: 12px; width: 100%; outline: none; }
-        .hl-select:focus { border-color: #38bdf8; }
-        .hl-chk-label { font-size: 12px; color: #e4e4e7; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+        .hl-slider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--accent); }
+        .hl-slider:focus-visible::-webkit-slider-thumb { outline: 2px solid #fde68a; outline-offset: 2px; }
+        .hl-slider:focus-visible::-moz-range-thumb { outline: 2px solid #fde68a; outline-offset: 2px; }
+        .hl-ctrl-row { display: grid; grid-template-columns: 7.5em minmax(0,1fr) 68px 38px; align-items: center; gap: 8px; }
+        @media(max-width:480px){
+          .hl-meter-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+          .hl-ctrl-row { grid-template-columns: minmax(0,1fr) 68px 38px; }
+          .hl-ctrl-row > .hl-label { grid-column: 1 / -1; }
+        }
+        .hl-input-num { width: 68px; min-height: 28px; background: var(--panel); border: 1px solid var(--border2); border-radius: 5px; color: var(--text); font-size: 12px; font-weight: 600; text-align: right; padding: 2px 6px; font-family: "JetBrains Mono","Cascadia Mono",Consolas,monospace; font-variant-numeric: tabular-nums; }
+        .hl-unit { font-size: 11.5px; color: var(--text-dim); white-space: nowrap; }
+        .hl-analysis-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(59,130,246,0.3); color: #93c5fd; background: rgba(59,130,246,0.1); font-variant-numeric: tabular-nums; }
       </style>
 
-      <!-- 濾鏡當前狀態指示區（醒目膠囊） -->
-      <div class="hl-card" id="hlStatusBanner" style="background:${hasApplied ? 'rgba(34,197,94,0.08)' : 'rgba(255,255,255,0.03)'};border-color:${hasApplied ? 'rgba(34,197,94,0.35)' : 'rgba(255,255,255,0.08)'};">
-        <div class="hl-status-row">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span id="hlStatusIcon" style="font-size:16px;">${hasApplied ? '🟢' : '⚪'}</span>
-            <div>
-              <div id="hlStatusTitle" style="font-size:13px;font-weight:700;color:${hasApplied ? '#4ade80' : '#e4e4e7'};">
-                ${hasApplied ? '濾鏡目前狀態：已開啟' : '濾鏡目前狀態：未開啟（原音）'}
-              </div>
-              <div id="hlStatusDesc" style="font-size:11px;color:#a1a1aa;margin-top:2px;">
-                ${hasApplied ? '當前音訊正在使用強限制器平衡化處理。' : '目前音訊使用原始無失真波形與音質。'}
-              </div>
-            </div>
+      <div class="hl-status-banner ${hasApplied ? 'is-on' : 'is-off'}" id="hlStatusBanner">
+        <div class="hl-status-main">
+          <span id="hlStatusIcon" class="hl-status-dot" aria-hidden="true"></span>
+          <div class="hl-status-text">
+            <div id="hlStatusTitle" class="hl-status-title">${hasApplied ? '已開啟' : '未啟用（原音）'}</div>
+            <div id="hlStatusDesc" class="hl-status-desc">${hasApplied ? '已套用強限制器平衡' : '維持原始音質'}</div>
           </div>
-          <div id="hlStatusBadge" style="font-size:11px;padding:2px 8px;border-radius:12px;font-weight:600;background:${hasApplied ? 'rgba(34,197,94,0.18)' : 'rgba(113,113,122,0.2)'};color:${hasApplied ? '#86efac' : '#a1a1aa'};border:1px solid ${hasApplied ? 'rgba(34,197,94,0.35)' : 'rgba(113,113,122,0.3)'};">
-            ${hasApplied ? '已生效' : '未啟用'}
+        </div>
+        <div id="hlStatusBadge" class="hl-badge ${hasApplied ? 'on' : 'off'}">${hasApplied ? '已生效' : '未啟用'}</div>
+      </div>
+
+      <div class="hl-topbar">
+        <label class="dlg-check">
+          <input type="checkbox" id="hlToggleEnable" ${isFilterEnabled ? 'checked' : ''}>
+          <span>啟用音訊平衡</span>
+        </label>
+        <label class="hl-preset-wrap">
+          <span>預設</span>
+          <select id="hlPresetSelect">
+            <option value="custom">自訂</option>
+            ${presetOptionsHtml}
+          </select>
+        </label>
+      </div>
+
+      <div class="hl-meter-card">
+        <div class="hl-meter-head">
+          <span style="font-weight:600;color:var(--text)">聲量分析</span>
+          <span id="hlAnalysisStatus" class="hl-analysis-pill">${initialAnalysis && initialAnalysis.maxDb > -90 ? '快速預覽' : '量測中…'}</span>
+        </div>
+        <div class="hl-meter-grid">
+          <div class="hl-meter-cell">
+            <div class="hl-meter-lbl">最大</div>
+            <div id="hlAnalyzedMax" class="hl-meter-val" style="color:#f87171">${initialAnalysis && initialAnalysis.maxDb > -90 ? initialAnalysis.maxDb + ' dB' : '-- dB'}</div>
+          </div>
+          <div class="hl-meter-cell">
+            <div class="hl-meter-lbl">平均</div>
+            <div id="hlAnalyzedMean" class="hl-meter-val" style="color:#38bdf8">${initialAnalysis && initialAnalysis.meanDb > -90 ? initialAnalysis.meanDb + ' dB' : '-- dB'}</div>
+          </div>
+          <div class="hl-meter-cell">
+            <div class="hl-meter-lbl">最小</div>
+            <div id="hlAnalyzedMin" class="hl-meter-val" style="color:#34d399">${initialAnalysis && initialAnalysis.minDb > -90 ? initialAnalysis.minDb + ' dB' : '-- dB'}</div>
+          </div>
+          <div class="hl-meter-cell">
+            <div class="hl-meter-lbl">動態範圍</div>
+            <div id="hlAnalyzedDR" class="hl-meter-val" style="color:#c084fc">${initialAnalysis ? initialAnalysis.dynamicRangeDb + ' dB' : '-- dB'}</div>
           </div>
         </div>
       </div>
 
-      <!-- 濾鏡開關與預設集 -->
-      <div class="hl-card">
-        <div class="hl-row" style="margin-bottom:8px;">
-          <label class="hl-chk-label" style="font-weight:600;color:#38bdf8;">
-            <input type="checkbox" id="hlToggleEnable" ${isFilterEnabled ? 'checked' : ''}>
-            開啟音訊平衡化濾鏡
+      <div class="hl-section" id="hlControlsCard">
+        <div class="hl-mode-tabs">
+          <label class="hl-mode-opt">
+            <input type="radio" name="hlPeakMode" id="hlTruePeakRadio" value="true_peak" ${currentOptions.isTruePeak ? 'checked' : ''}> 真實峰值 (ITU 1770)
           </label>
-          <span style="font-size:12px;color:var(--text-dim);">未啟用時還原原音</span>
+          <label class="hl-mode-opt">
+            <input type="radio" name="hlPeakMode" id="hlPeakRadio" value="peak" ${currentOptions.isTruePeak ? '' : 'checked'}> 一般峰值 (Peak)
+          </label>
         </div>
-        <div class="hl-row">
-          <span class="hl-title">預設集：</span>
-          <div style="flex:1;">
-            <select id="hlPresetSelect" class="hl-select">
-              <option value="custom">自訂</option>
-              ${presetOptionsHtml}
-            </select>
-          </div>
+
+        <div class="hl-ctrl-row">
+          <span class="hl-label" style="font-size:12.5px;color:var(--text-dim)">峰值上限：</span>
+          <input type="range" id="hlMaxAmp" class="hl-slider" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.maximumAmplitude}" aria-label="最大聲音上限">
+          <input type="number" id="hlMaxAmpNum" class="hl-input-num" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.maximumAmplitude}" aria-label="最大聲音上限數值">
+          <span id="hlPeakUnit" class="hl-unit">dBTP</span>
         </div>
+
+        <div class="hl-ctrl-row">
+          <span id="hlTargetLabel" class="hl-label" style="font-size:12.5px;color:var(--text-dim)">目標整體響度：</span>
+          <input type="range" id="hlMinAmp" class="hl-slider" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.targetLoudness}" aria-label="最小聲音目標">
+          <input type="number" id="hlMinAmpNum" class="hl-input-num" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.targetLoudness}" aria-label="最小聲音目標數值">
+          <span id="hlTargetUnit" class="hl-unit">LUFS</span>
+        </div>
+
+        <p id="hlModeHelp" class="dlg-hint"></p>
       </div>
-
-      <!-- 目前音訊聲量分析 -->
-      <div class="hl-card" style="background:rgba(24,24,27,0.7);border-color:rgba(59,130,246,0.3);position:relative;">
-        <div class="hl-row" style="margin-bottom:8px;">
-          <div style="display:flex;align-items:center;gap:6px;">
-            <span class="hl-title" style="color:#60a5fa;display:flex;align-items:center;gap:4px;">
-              📊 目前音訊聲量分析
-            </span>
-            <span id="hlAnalysisStatus" style="font-size:10px;padding:1px 6px;border-radius:10px;border:1px solid rgba(59,130,246,0.3);color:#93c5fd;background:rgba(59,130,246,0.1);">
-              ${initialAnalysis && initialAnalysis.maxDb > -90 ? '⚡ 快速預覽' : '⏳ 量測中…'}
-            </span>
-          </div>
-        </div>
-
-        <div class="hl-metrics">
-          <div>
-            <div class="hl-metric-label">最大聲量</div>
-            <div id="hlAnalyzedMax" style="font-size:13px;font-weight:700;color:#f87171;font-family:monospace;">
-              ${initialAnalysis && initialAnalysis.maxDb > -90 ? initialAnalysis.maxDb + ' dB' : '-- dB'}
-            </div>
-          </div>
-          <div>
-            <div class="hl-metric-label">平均聲量</div>
-            <div id="hlAnalyzedMean" style="font-size:13px;font-weight:700;color:#38bdf8;font-family:monospace;">
-              ${initialAnalysis && initialAnalysis.meanDb > -90 ? initialAnalysis.meanDb + ' dB' : '-- dB'}
-            </div>
-          </div>
-          <div>
-            <div class="hl-metric-label">最小聲量</div>
-            <div id="hlAnalyzedMin" style="font-size:13px;font-weight:700;color:#34d399;font-family:monospace;">
-              ${initialAnalysis && initialAnalysis.minDb > -90 ? initialAnalysis.minDb + ' dB' : '-- dB'}
-            </div>
-          </div>
-          <div>
-            <div class="hl-metric-label">動態範圍</div>
-            <div id="hlAnalyzedDR" style="font-size:13px;font-weight:700;color:#c084fc;font-family:monospace;">
-              ${initialAnalysis ? initialAnalysis.dynamicRangeDb + ' dB' : '-- dB'}
-            </div>
-          </div>
-        </div>
-
-      </div>
-
-      <!-- 核心聲音設定：最大與最小 dB -->
-      <div class="hl-card">
-        <div class="hl-row" style="margin-bottom:10px;">
-          <span class="hl-title">聲音範圍與目標</span>
-          <div class="hl-peak-mode">
-            <label class="hl-chk-label">
-              <input type="radio" name="hlPeakMode" id="hlTruePeakRadio" value="true_peak" ${currentOptions.isTruePeak ? 'checked' : ''}> 真實峰值 (ITU 1770)
-            </label>
-            <label class="hl-chk-label">
-              <input type="radio" name="hlPeakMode" id="hlPeakRadio" value="peak" ${currentOptions.isTruePeak ? '' : 'checked'}> 一般峰值 (Peak)
-            </label>
-          </div>
-        </div>
-
-        <!-- 最大聲音 -->
-        <div class="hl-row">
-          <span class="hl-label">峰值上限：</span>
-          <div class="hl-ctrl">
-            <input type="range" id="hlMaxAmp" class="hl-slider" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.maximumAmplitude}" aria-label="最大聲音上限">
-            <input type="number" id="hlMaxAmpNum" class="hl-input-num" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.maximumAmplitude}" aria-label="最大聲音上限數值">
-            <span id="hlPeakUnit" class="hl-unit">dBTP</span>
-          </div>
-        </div>
-
-        <!-- 最小聲音 -->
-        <div class="hl-row">
-          <span id="hlTargetLabel" class="hl-label">目標整體響度：</span>
-          <div class="hl-ctrl">
-            <input type="range" id="hlMinAmp" class="hl-slider" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.targetLoudness}" aria-label="最小聲音目標">
-            <input type="number" id="hlMinAmpNum" class="hl-input-num" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.targetLoudness}" aria-label="最小聲音目標數值">
-            <span id="hlTargetUnit" class="hl-unit">LUFS</span>
-          </div>
-        </div>
-        <p id="hlModeHelp" style="font-size:11px;line-height:1.5;color:var(--text-dim);margin:8px 0 0;"></p>
-      </div>
-
     </div>
   `;
 
@@ -300,8 +244,8 @@ export function openHardLimiterDialog(audioSource) {
     },
   });
 
-  const session = openModal(`音訊效果 · ${sourceName} — 強限制器／平衡化 (ITU 1770)`, html, buttons, {
-    width: '560px', onDismiss:leavePanel, onReplaced:leavePanel,
+  const session = openModal(`音訊平衡 · ${sourceName}`, html, buttons, {
+    width: '500px', onDismiss:leavePanel, onReplaced:leavePanel,
   });
   const analysisPanel = document.getElementById('hlAnalysisStatus')?.closest('.hard-limiter-panel');
 
@@ -324,57 +268,45 @@ export function openHardLimiterDialog(audioSource) {
 
   function updateStatusBanner() {
     if (!statusBanner) return;
+    const controlsCard = document.getElementById('hlControlsCard');
+    if (controlsCard) controlsCard.classList.toggle('is-disabled', !isFilterEnabled);
     const working=targets.find(t=>t.audioNormalizing);
     if(working){
-      statusBanner.style.background='rgba(56,189,248,.08)';
-      statusBanner.style.borderColor='rgba(56,189,248,.4)';
-      statusIcon.textContent='⏳';
-      statusTitle.style.color='#93c5fd';
-      statusTitle.textContent='音訊平衡處理中';
-      statusDesc.textContent=working.audioNormalizeLabel||'準備音訊';
-      statusBadge.style.color='#bae6fd';
-      statusBadge.style.background='#16425a';
-      statusBadge.style.borderColor='#32668a';
-      statusBadge.textContent=Number.isFinite(working.audioNormalizeProgress)?Math.round(working.audioNormalizeProgress)+'%':'處理中';
+      statusBanner.className = 'hl-status-banner is-pending';
+      if (statusIcon) statusIcon.textContent = '';
+      if (statusTitle) statusTitle.textContent = '音訊平衡處理中';
+      if (statusDesc) statusDesc.textContent = working.audioNormalizeLabel || '準備音訊';
+      if (statusBadge) {
+        statusBadge.className = 'hl-badge pending';
+        statusBadge.textContent = Number.isFinite(working.audioNormalizeProgress) ? Math.round(working.audioNormalizeProgress) + '%' : '處理中';
+      }
       return;
     }
     if (!isFilterEnabled) {
-      statusBanner.style.background = 'rgba(234, 179, 8, 0.08)';
-      statusBanner.style.borderColor = 'rgba(234, 179, 8, 0.35)';
-      if (statusIcon) statusIcon.textContent = '⚪';
-      if (statusTitle) {
-        statusTitle.textContent = hasApplied ? '濾鏡目前狀態：準備關閉（套用後還原原音）' : '濾鏡目前狀態：未開啟（原音）';
-        statusTitle.style.color = '#fbbf24';
-      }
-      if (statusDesc) {
-        statusDesc.textContent = hasApplied ? '點擊「套用」將還原為原始無失真音訊。' : '目前音訊維持原始音質。';
-      }
+      statusBanner.className = hasApplied ? 'hl-status-banner is-pending' : 'hl-status-banner is-off';
+      if (statusIcon) statusIcon.textContent = '';
+      if (statusTitle) statusTitle.textContent = hasApplied ? '準備關閉（套用後還原原音）' : '未啟用（原音）';
+      if (statusDesc) statusDesc.textContent = hasApplied ? '點擊「套用」還原原始音訊' : '維持原始音質';
       if (statusBadge) {
+        statusBadge.className = hasApplied ? 'hl-badge pending' : 'hl-badge off';
         statusBadge.textContent = hasApplied ? '準備關閉' : '未啟用';
-        statusBadge.style.color = '#fde047';
-        statusBadge.style.background = 'rgba(234, 179, 8, 0.15)';
-        statusBadge.style.borderColor = 'rgba(234, 179, 8, 0.3)';
       }
     } else {
       const changed=appliedOptions&&!sameLimiterOptions(currentOptions,appliedOptions);
-      statusBanner.style.background = 'rgba(34, 197, 94, 0.08)';
-      statusBanner.style.borderColor = 'rgba(34, 197, 94, 0.35)';
-      if (statusIcon) statusIcon.textContent = '🟢';
+      statusBanner.className = changed ? 'hl-status-banner is-pending' : 'hl-status-banner is-on';
+      if (statusIcon) statusIcon.textContent = '';
       if (statusTitle) {
-        statusTitle.textContent = `濾鏡目前狀態：${changed ? '待套用變更' : hasApplied ? '已開啟' : '準備開啟'} (${currentOptions.maximumAmplitude} ${currentOptions.isTruePeak ? 'dBTP' : 'dBFS'})`;
-        statusTitle.style.color = '#4ade80';
+        statusTitle.textContent = `${changed ? '待套用變更' : hasApplied ? '已開啟' : '準備開啟'} (${currentOptions.maximumAmplitude} ${currentOptions.isTruePeak ? 'dBTP' : 'dBFS'})`;
       }
       if (statusDesc) {
         const description = currentOptions.isTruePeak
-          ? `峰值上限 ${currentOptions.maximumAmplitude} dBTP，目標整體響度 ${currentOptions.targetLoudness} LUFS。`
-          : `峰值上限 ${currentOptions.maximumAmplitude} dBFS，輸入增益 ${currentOptions.inputBoost >= 0 ? '+' : ''}${currentOptions.inputBoost} dB。`;
+          ? `峰值上限 ${currentOptions.maximumAmplitude} dBTP · 目標響度 ${currentOptions.targetLoudness} LUFS`
+          : `峰值上限 ${currentOptions.maximumAmplitude} dBFS · 輸入增益 ${currentOptions.inputBoost >= 0 ? '+' : ''}${currentOptions.inputBoost} dB`;
         statusDesc.textContent=(changed?'套用後：':'')+description;
       }
       if (statusBadge) {
+        statusBadge.className = changed ? 'hl-badge pending' : 'hl-badge on';
         statusBadge.textContent = changed ? '未套用' : hasApplied ? '已生效' : '準備開啟';
-        statusBadge.style.color = '#86efac';
-        statusBadge.style.background = 'rgba(34, 197, 94, 0.18)';
-        statusBadge.style.borderColor = 'rgba(34, 197, 94, 0.35)';
       }
     }
   }
@@ -412,8 +344,8 @@ export function openHardLimiterDialog(audioSource) {
     minAmpSlider.setAttribute('aria-describedby','hlModeHelp');
     minAmpNum.setAttribute('aria-describedby','hlModeHelp');
     document.getElementById('hlModeHelp').textContent=truePeak
-      ? '調整整段音訊的響度，不代表每一處小聲都會提高至此數值；無法同時達成時優先遵守峰值上限。'
-      : '一般峰值模式不進行響度標準化。調整峰值上限或此基準後，以兩數差值設定輸入增益；目前增益顯示於上方。';
+      ? '調整整段響度，衝突時優先遵守峰值上限。'
+      : '一般峰值模式不進行響度標準化，以峰值與基準差值計算輸入增益。';
     updateStatusBanner();
   }
 
@@ -508,7 +440,7 @@ export function openHardLimiterDialog(audioSource) {
       if (minEl) minEl.textContent = `${res.minDb > -90 ? res.minDb : '極小'} dB`;
       if (drEl) drEl.textContent = `${res.dynamicRangeDb} dB`;
       if (tagEl) {
-        tagEl.textContent = res.meanSource === 'volumedetect' ? '🎯 平均聲量（RMS）' : '🎯 精準量測 (ITU 1770)';
+        tagEl.textContent = res.meanSource === 'volumedetect' ? '平均聲量（RMS）' : '精準量測 (ITU 1770)';
         tagEl.style.color = '#34d399';
         tagEl.style.borderColor = 'rgba(52,211,153,0.4)';
         tagEl.style.background = 'rgba(52,211,153,0.1)';

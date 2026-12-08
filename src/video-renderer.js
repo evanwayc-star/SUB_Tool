@@ -6,7 +6,7 @@ import { Seq } from './sequence.js';
 import { mpvSubtitleTiming } from './sequence-time.js';
 import { emit, on } from './events.js';
 import { getExactFps, secToASS, secToEncore } from './time.js';
-import { effStyle, styleToCss, ASS_PLAY_RES, anchorPct, subtitleFontRevision } from './substyle.js';
+import { effStyle, styleToCss, ASS_PLAY_RES, assPlayResX, anchorPct, subtitleFontRevision } from './substyle.js';
 import { escapeHTML } from './util.js';
 import { getPlayerAdapter, getNativePreviewRuntime } from './media-player-adapter.js';
 import { toASSFromState } from './subio.js';
@@ -61,10 +61,14 @@ export function refreshMpvSubs(revealAfter=false, live=false){
         const draftCue = { id: 'draft_preview', start: 0, end: State.duration || 36000, text: previewText, track: 0, timed: true, style: {} };
         const tempTracks = [State.presetEdit.draft];
         const previewCues = [draftCue];
+        const canvas = projectCanvasSize();
+        const vww = assPlayResX(canvas.width, canvas.height);
         assStr = renderASS(previewCues, {
           fps: State.fps,
           tracks: tempTracks,
-          backgroundLayouts: measureSubtitleBackgroundLayouts(previewCues, tempTracks),
+          vww,
+          vwh: ASS_PLAY_RES.y,
+          backgroundLayouts: measureSubtitleBackgroundLayouts(previewCues, tempTracks, { vww, vwh: ASS_PLAY_RES.y }),
         });
       } else if (live) {
         assStr = toASSFromState(cs);

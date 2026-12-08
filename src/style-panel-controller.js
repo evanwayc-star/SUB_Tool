@@ -414,11 +414,11 @@ let _tsSetTarget = null;
         const groupOpts = groups.map(g => `<option value="${escapeHTML(g)}">`).join('');
         
         const session = openModal('存為常用樣式',
-          `<div style="font-size:13px;color:var(--text-dim);margin-bottom:4px">資料夾 (選填)</div>`+
-          `<input type="text" id="__presetGroup" list="__presetGroupList" value="${escapeHTML(defGroup)}" style="width:100%;margin-bottom:12px;padding:7px;background:var(--panel2);color:var(--text);border:1px solid var(--border2);border-radius:4px;">`+
+          `<div class="dlg-stack">`+
+          `<div class="dlg-field"><label for="__presetGroup">資料夾（選填）</label><input type="text" id="__presetGroup" list="__presetGroupList" value="${escapeHTML(defGroup)}"></div>`+
           `<datalist id="__presetGroupList">${groupOpts}</datalist>`+
-          `<div style="font-size:13px;color:var(--text-dim);margin-bottom:4px">樣式名稱</div>`+
-          `<input type="text" id="__presetName" value="${escapeHTML(defName)}" style="width:100%;margin-bottom:12px;padding:7px;background:var(--panel2);color:var(--text);border:1px solid var(--border2);border-radius:4px;">`,
+          `<div class="dlg-field"><label for="__presetName">樣式名稱</label><input type="text" id="__presetName" value="${escapeHTML(defName)}"></div>`+
+          `</div>`,
           [
             { label: '儲存', primary: true, enterDefault: true, act: () => {
               if(!session.isCurrent() || saving) return;
@@ -431,9 +431,9 @@ let _tsSetTarget = null;
               const style=styleSnapshot(curSt);
               if(existing) {
                 const update=capturePresetUpdate(existing);
-                const confirmSession=openModal('名稱已存在', `<div style="padding:6px 2px">「${escapeHTML(nm)}」已經存在此資料夾中，您要覆蓋現有的樣式，還是換別的名字？</div>`, [
+                const confirmSession=openModal('名稱已存在', `<div>此資料夾已有「${escapeHTML(nm)}」，是否覆蓋？</div>`, [
                   {label:'覆蓋',primary:true,enterDefault:true,act:()=>doSave(confirmSession,()=>update({style}),nm)},
-                  {label:'換別的名字',act:()=>{if(confirmSession.isCurrent() && !saving) promptSaveModal(grp,nm);}},
+                  {label:'更改名稱',act:()=>{if(confirmSession.isCurrent() && !saving) promptSaveModal(grp,nm);}},
                   {label:'取消',act:()=>confirmSession.close()},
                 ]);
               } else {
@@ -476,10 +476,10 @@ let _tsSetTarget = null;
     const idx=cue ? State.cues.filter(c=>(c.track||0)===i).indexOf(cue)+1 : 0;
     const 來源 = cue ? `第 ${idx} 句` : '目前';
     if(!others.length){ showToast('本軌只有這一句'); return; }
-    const session=openModal('全軌套用', `<div style="font-size:13px;line-height:1.7">`+
-      `把<b style="color:var(--accent)">${來源}的樣式</b>套用到「${escapeHTML(trk.name)}」的<b>全部 ${others.length+ (cue?1:0)} 句</b>。<br>`+
-      (ovs ? `其中 <b style="color:var(--accent)">${ovs}</b> 句原本設過自己的樣式，會一併被覆蓋。<br>` : '')+
-      `<span style="color:var(--text-faint)">位置與角度也會一起套用（可 <b>Ctrl+Z</b> 復原）。</span></div>`,
+    const session=openModal('全軌套用', `<div class="dlg-stack">`+
+      `<p>將 <b style="color:var(--accent)">${來源}樣式</b>（含座標與角度）套用至「${escapeHTML(trk.name)}」共 <b>${others.length+(cue?1:0)} 句</b>。</p>`+
+      (ovs ? `<div class="dlg-warn">將覆蓋其中 <b>${ovs}</b> 句的自訂樣式。</div>` : '')+
+      `</div>`,
        [{label:'取消',act:()=>session.close()},{label:`套用到全部 ${others.length+(cue?1:0)} 句`,primary:true,enterDefault:true,act:()=>{
          if(!session.isCurrent()) return;
          if(!confirmation.isCurrent()){
@@ -504,11 +504,10 @@ let _tsSetTarget = null;
     const idx=cue ? State.cues.filter(c=>(c.track||0)===i).indexOf(cue)+1 : 0;
     const 來源 = cue ? `第 ${idx} 句` : '目前';
     if(!others.length){ showToast('本軌只有這一句'); return; }
-    const session=openModal('全軌套用-排除座標', `<div style="font-size:13px;line-height:1.7">`+
-      `把<b style="color:var(--accent)">${來源}的樣式</b>套用到「${escapeHTML(trk.name)}」的<b>全部 ${others.length+ (cue?1:0)} 句</b>。<br>`+
-      `（將排除座標與角度的變更）<br>`+
-      (ovs ? `其中 <b style="color:var(--accent)">${ovs}</b> 句原本設過自己的樣式，會部分覆蓋。<br>` : '')+
-      `<span style="color:var(--text-faint)">位置與角度會保持各句原本的設定（可 <b>Ctrl+Z</b> 復原）。</span></div>`,
+    const session=openModal('全軌套用-排除座標', `<div class="dlg-stack">`+
+      `<p>將 <b style="color:var(--accent)">${來源}外觀樣式</b> 套用至「${escapeHTML(trk.name)}」共 <b>${others.length+(cue?1:0)} 句</b>（保留原座標與角度）。</p>`+
+      (ovs ? `<div class="dlg-warn">將更新其中 <b>${ovs}</b> 句的自訂外觀。</div>` : '')+
+      `</div>`,
        [{label:'取消',act:()=>session.close()},{label:`套用到全部 ${others.length+(cue?1:0)} 句`,primary:true,enterDefault:true,act:()=>{
          if(!session.isCurrent()) return;
          if(!confirmation.isCurrent()){

@@ -37,7 +37,7 @@ export function requestSubtitleRemoval({ targets, title = '移除字幕', detail
   let settled = false;
   const cancel = () => { if (!settled) { settled = true; onCancel(); } };
   const session = openModal(title,
-    `<p>${escapeHTML(detail || '這項操作會移除既有字幕。')}</p><p>將移除 <b>${removed.length}</b> 條既有字幕。確認後才會套用；取消保留原內容。</p>`,
+    `<div class="dlg-stack">${detail ? `<p>${escapeHTML(detail)}</p>` : ''}<p>確定移除 <b>${removed.length}</b> 條既有字幕？</p></div>`,
     [{ label: '取消', act: () => session.close() },
       { label: confirmLabel, primary: true, enterDefault: true, act: () => {
         if (settled || !session.isCurrent()) return false;

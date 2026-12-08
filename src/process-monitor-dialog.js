@@ -142,14 +142,14 @@ export async function openProcessMonitorDialog({ openModal, closeModal, showToas
     `<div class="proc-hw-grid" id="procHwGrid">${renderHardwareSummaryCards(null)}</div>` +
     `<div tabindex="0" role="region" aria-labelledby="procTableCaption" class="proc-table-wrap" id="procTableWrap">` +
     `<table class="proc-table">` +
-    `<caption id="procTableCaption" class="proc-table-caption">正在讀取處理程序與硬體效率資訊…</caption>` +
+    `<caption id="procTableCaption" class="proc-table-caption">讀取中…</caption>` +
     `<thead><tr>` +
-    `<th scope="col">名稱_處理項目</th>` +
+    `<th scope="col">程序_項目</th>` +
     `<th scope="col" class="proc-col-num">PID</th>` +
     `<th scope="col" class="proc-col-num">CPU</th>` +
     `<th scope="col" class="proc-col-num">GPU</th>` +
     `<th scope="col" class="proc-col-num">記憶體</th>` +
-    `<th scope="col">目前工作與轉檔效率</th>` +
+    `<th scope="col">狀態與效率</th>` +
     `</tr></thead>` +
     `<tbody id="procTableBody">` +
     `<tr><td colspan="6" class="proc-empty">讀取中…</td></tr>` +
@@ -170,7 +170,7 @@ export async function openProcessMonitorDialog({ openModal, closeModal, showToas
       if (hwGrid) hwGrid.innerHTML = renderHardwareSummaryCards(data);
       if (caption) {
         const count = Number.isInteger(data?.count) ? data.count : 0;
-        caption.textContent = `共 ${count} 個處理程序 · 總記憶體 ${formatProcessMemory(data?.totalMemoryBytes)} · 每 2 秒自動更新（轉檔倍速與硬體管線即時顯示於右側說明欄）`;
+        caption.textContent = `共 ${count} 個處理程序 · 總記憶體 ${formatProcessMemory(data?.totalMemoryBytes)} · 每 2 秒更新`;
       }
       if (tbody) tbody.innerHTML = renderProcessMonitorRows(data);
     } catch (error) {
@@ -183,7 +183,7 @@ export async function openProcessMonitorDialog({ openModal, closeModal, showToas
   };
 
   const session = openModal(
-    '內部處理程序與 CPU／GPU 轉檔效率監看（Shift+Esc）',
+    '處理程序監看（Shift+Esc）',
     html,
     [
       { label: '立即更新', id: 'procRefreshBtn', act: () => { void refresh(); } },

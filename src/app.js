@@ -756,6 +756,14 @@ function updateConfigUI() {
     btn.classList.toggle('del', !State.overwriteKeep);
   });
   renderPointerSeekControl();
+  const rippleBtn = $('clipRippleBtn');
+  if (rippleBtn) {
+    const on = !!State.clipRippleMove;
+    rippleBtn.classList.toggle('primary', on);
+    rippleBtn.setAttribute('aria-pressed', String(on));
+    const lbl = rippleBtn.querySelector('.lbl');
+    if (lbl) lbl.textContent = on ? '連鎖移動' : '僅移選取';
+  }
 }
 
 let _rafFrame = 0, _rafLastIdx = 0;
@@ -857,7 +865,6 @@ async function init(){
   if(IS_DESKTOP) initDesktop();
   else {
     setStatus('就緒 — 匯入影音或字幕開始','ok');
-    Project.initBrowserDrafts();
   }
 }
 async function initDesktop(){
@@ -882,7 +889,6 @@ async function initDesktop(){
     void handleStartupFile(desktopStatus.catch(() => {}).then(() => DESK.getStartupFile()));
   }
   if (DESK.onOpenFile) DESK.onOpenFile(file => handleStartupFile(file));
-  Project.initBrowserDrafts();
   bindScreenTextIndicator($('screenTextMonitorBtn'), getScreenTextSession(), onScreenTextSessionChange);
   const brand=document.querySelector('.brand');
   if(brand && !brand.querySelector('small')){ const sm=document.createElement('small'); sm.style.cssText='opacity:.55;font-size:11px;margin-left:6px;vertical-align:middle'; sm.textContent='桌面版'; brand.appendChild(sm); }
@@ -912,14 +918,9 @@ async function initDesktop(){
     if(s.ffmpeg && s.venc===null) void DESK.status(true).then(renderEngine).catch(()=>{});
     if(!s.ffmpeg){
       const isMac=s.platform==='darwin';
-      openModal('未偵測到 ffmpeg', isMac
-        ? `目前的 Apple Silicon App 套件缺少或無法啟動內建 <b>ffmpeg</b>。<br><br>`+
-          `請重新安裝 arm64 版 SUB Tool；開發測試版請回到專案執行 <code>npm ci</code> 與 <code>npm run dist:mac:test</code>。<br>`+
-          `也可透過 Homebrew 安裝 ffmpeg，或設定環境變數 <code>FFMPEG_PATH</code> 後重新開啟程式。<br><br>`+
-          `MXF、proxy、多音軌抽取與影片匯出在修復前無法使用。`
-        : `目前的桌面版缺少或無法啟動內建 <b>ffmpeg</b>。<br><br>`+
-          `請重新安裝 SUB Tool；也可把 ffmpeg 加入 PATH，或設定環境變數 <code>FFMPEG_PATH</code>。<br><br>`+
-          `MXF、proxy、多音軌抽取與影片匯出在修復前無法使用。`,
+      openModal('未偵測到 ffmpeg', `<div class="dlg-stack"><p>無法啟動內建 <b>ffmpeg</b>，MXF、Proxy、多音軌與影片匯出暫時停用。</p><p class="dlg-hint">${isMac
+        ? '請重新安裝 arm64 版 SUB Tool、以 Homebrew 安裝 ffmpeg，或設定 FFMPEG_PATH。'
+        : '請重新安裝 SUB Tool，或將 ffmpeg 加入 PATH／設定 FFMPEG_PATH。'}</p></div>`,
         [{label:'知道了', primary:true, enterDefault:true, act:closeModal}]);
     }
     setStatus(s.ffmpeg ? '就緒（桌面模式）— 可直接讀 MXF 與多音軌' : '桌面模式 — ffmpeg 無法使用',s.ffmpeg?'ok':'err');

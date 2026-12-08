@@ -145,6 +145,11 @@ export function pruneRedundantCueStyle(cue, track){
 /* ASS 虛擬畫布：專案固定基準解析度 (1920x1080)。所有 UI 上的字級、邊界百分比都相對於這個固定尺寸。
    - 確保不論影片片段是 2.35:1 寬銀幕還是 16:9，字幕在預覽與匯出時大小 100% 絕對固定。 */
 export const ASS_PLAY_RES = { x: 1920, y: 1080 };
+export function assPlayResX(canvasW = ASS_PLAY_RES.x, canvasH = ASS_PLAY_RES.y){
+  const w = Number(canvasW), h = Number(canvasH);
+  if(!(w > 0 && h > 0)) return ASS_PLAY_RES.x;
+  return Math.max(2, Math.round(ASS_PLAY_RES.y * (w / h)));
+}
 
 /* 文字塊的錨點（align/valign 決定塊的哪一側貼齊座標）。
    HTML 用它做兩件事：容器的 translate 補償、旋轉支點（transform-origin）。 */
@@ -296,7 +301,7 @@ export function styleToAssStyleLine(name, st, vwh){
            : va === 'top' ? Math.round(vwh * (st.posY / 100))            // 距頂
            : Math.round(vwh * ((100 - st.posY) / 100));                  // 距底
   const borderStyle = st.bgBox ? 3 : 1;
-  const backCol = st.bgBox ? hexToAssColor(st.bgColor, st.bgAlpha) : '&H00000000';
+  const backCol = st.bgBox ? hexToAssColor(st.bgColor, st.bgAlpha) : hexToAssColor('#000000', 0.85);
   const outlineV = assBackgroundOutline(st);
   const shadowV = assShadow(st);
   const outlineCol = st.bgBox ? backCol : hexToAssColor(st.outlineColor);
@@ -619,6 +624,7 @@ export function uiFontNameFromAss(name, fonts=getFonts()){
   });
   return found?.name || source;
 }
+export function fontsReady(){ return !_fontsLoading && _fonts !== null; }
 export async function loadFonts(force = false){
   // Concurrent callers await registration; synchronous ASS callers keep the
   // last complete family mapping until the replacement has finished loading.

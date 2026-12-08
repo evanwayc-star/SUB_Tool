@@ -12,7 +12,7 @@ import { xToTime } from './timeline-interaction-engine.js';
 import { selectClip, fitClipToStage, crossfadeWithPrev, captureClipEdit, setClipDuration, setClipSpeed, clipFreezeTarget, setClipFreeze, setClipFade, resetClipTrim } from './clip-model.js';
 import { Seq } from './sequence.js';
 import { showToast, promptModal, openModal, closeModal } from './ui.js';
-import { secToEncore, getExactFps } from './time.js';
+import { secToEncore, getExactFps, snapTimeToFrame } from './time.js';
 import { parseTimecodeInput, setupTimecodeInput } from './tcparse.js';
 import { History, recordHistory } from './history.js';
 import { Project } from './project.js';
@@ -30,7 +30,15 @@ import { screenTextSourcePath } from './screen-text-recognition.js';
 import { openHardLimiterDialog } from './audio-normalizer-dialog.js';
 import { requestPointerSeek } from './timeline-interaction-engine.js';
 import { ASPECT_GUIDE_PRESETS, normalizePreviewGuides } from './preview-guides.js';
-import { clipSceneCutSourceKey } from './scene-cuts.js';
+import {
+  clipSceneCutSourceKey,
+  getActiveTimelineSceneCutTimes,
+  resolveSceneCutClipAtTimelineTime,
+  addManualSceneCutAtTimelineTime,
+  findRemovableSceneCutAt,
+  removeSceneCutAtTimelineTime,
+  planSceneCutClipSplits,
+} from './scene-cuts.js';
 import { lastSourceFrameIndex } from '../shared/clip-visual.cjs';
 import {
   buildAudioClipMenu,
@@ -171,9 +179,9 @@ function setPlayerSpeed(rate){
 async function setCustomPlayerSpeed(){
   const raw=await promptModal(
     '自訂播放速度',
-    '輸入播放速度（0.1–16）',
+    '播放速度（0.1–16×）',
     String(State.monitorPlaybackRate),
-    { placeholder:'例如 0.75、1.25 或 2', okLabel:'套用' }
+    { placeholder:'如 0.75、1.25、2', okLabel:'套用' }
   );
   if(raw==null) return;
   const value=Number(String(raw).replace(/[x×\s]/gi,''));
@@ -189,10 +197,10 @@ function showPlayerMenu(x,y){
 async function setCustomSubtitleBaseline(){
   const current = normalizePreviewGuides(State.previewGuides).subtitleBaselineY;
   const raw = await promptModal(
-    '設定字幕基準線位置',
-    '輸入垂直位置百分比 Y（5–98%，例如 88 對齊底部字帶）',
+    '字幕基準線位置',
+    '垂直位置 Y（5–98%）',
     String(current),
-    { placeholder: '例如 85、88 或 90', okLabel: '套用' }
+    { placeholder: '如 85、88、90', okLabel: '套用' }
   );
   if (raw == null) return;
   const value = Number(String(raw).replace(/[%\s]/g, ''));
@@ -241,7 +249,7 @@ function confirmMerge(cue,dir){
   const index=list.indexOf(cue),other=list[index+dir];
   if(!other) return;
   return requestSubtitleRemoval({targets:[dir<0?cue:other],title:'合併字幕',
-    detail:'兩句的文字與時間會合併到一條字幕，原有其中一條字幕會移除。',confirmLabel:'確認合併',
+    detail:'合併兩句文字與時間碼，並移除其中一句。',confirmLabel:'確認合併',
     commit:()=>mergeAdjacentCues(cue.id,dir)});
 }
 
@@ -712,13 +720,26 @@ function tlContextMenuHandler(e){
     const resetTrim=()=>{
       if(resetClipTrim(c)) drawTimeline();
     };
+    const isFrozen = Seq.isFrozen(c);
+    const clipSplitPlan = !isImg && !isFrozen && !isLocked
+      ? planSceneCutClipSplits({ targetClips: [c] })
+      : { cutCount: 0 };
+    const playheadHitCut = !isImg && !isFrozen
+      ? findRemovableSceneCutAt(pt, { maxFrames: 2, targetClip: c })
+      : null;
+    const playheadCutPos = !isImg && !isFrozen && !playheadHitCut
+      ? resolveSceneCutClipAtTimelineTime(pt, { targetClip: c })
+      : null;
     const items=buildVideoClipMenu({
       name:c.name,
       isImage:isImg,
       locked:isLocked,
       canReveal:IS_DESKTOP&&!!filePath,
       canRecognizeScreenText:IS_DESKTOP&&!!recognitionPath,
-      canDetectSceneCuts:!isImg&&!Seq.isFrozen(c)&&!!clipSceneCutSourceKey(c,State),
+      canDetectSceneCuts:!isImg&&!isFrozen&&!!clipSceneCutSourceKey(c,State),
+      canAddSceneCutAtPlayhead:playheadCutPos?.status==='inside',
+      hasSceneCutAtPlayhead:!!playheadHitCut,
+      sceneCutSplitCount:clipSplitPlan.cutCount,
       canSplit:Seq.editClipAt(pt)===c,
       trimmed,
       audioDetached:!!c.audioDetached,
@@ -726,7 +747,7 @@ function tlContextMenuHandler(e){
       hasPrevious:idx>0,
       hasNext:idx>=0&&idx<sorted.length-1,
       hasFade:c.fadeIn>0||c.fadeOut>0,
-      frozen:Seq.isFrozen(c),
+      frozen:isFrozen,
       hasLimiter:Boolean(c.hasAudioLimiter),
       limiterLabel:c.audioLimiterLabel||'',
     },{
@@ -735,7 +756,18 @@ function tlContextMenuHandler(e){
       recognizeScreenText:()=>openScreenTextRecognitionDialog(c,
         ()=>owns.isCurrent() && !Seq.isStill(c) && screenTextSourcePath(c)===recognitionPath, ownsWorkspace),
       detectSceneCuts:()=>{ if(ownsWorkspace()) emit('sceneCuts:detectClip', c); },
+      addSceneCutAtPlayhead:()=>{
+        if(!ownsWorkspace() || Seq.byId(c.id)!==c) return;
+        const res = addManualSceneCutAtTimelineTime(Media.displayTime(), { targetClip: c });
+        if(res.ok) showToast(`已新增鏡頭切點 ${secToEncore(res.time, State.fps, State.dropFrame)}`);
+      },
+      removeSceneCutAtPlayhead:()=>{
+        if(!ownsWorkspace() || Seq.byId(c.id)!==c) return;
+        const res = removeSceneCutAtTimelineTime(Media.displayTime(), { maxFrames: 2, targetClip: c });
+        if(res.ok) showToast(`已刪除鏡頭切點 ${secToEncore(res.time, State.fps, State.dropFrame)}`);
+      },
       splitAtPlayhead:()=>{ if(owns() && Seq.editClipAt(pt)===c) Media.splitClipAt(pt); },
+      splitAtSceneCuts:()=>{ if(owns()) Media.splitClipsAtSceneCuts?.({ targetClips: [c] }); },
       editDuration:()=>showClipDuration(c),
       editSpeed:()=>showClipSpeed(c),
       freezeClip:()=>showClipFreeze(c),
@@ -768,6 +800,80 @@ function tlContextMenuHandler(e){
   const block=e.target.closest('.cue-block');
   const rect=tlLayer.getBoundingClientRect();
   const y=e.clientY-rect.top;
+  if(!block && e.target.closest?.('#rulerCanvas')){
+    const fps = State.fps || 24;
+    const dropFrame = Boolean(State.dropFrame);
+    const clickTime = Math.max(0, xToTime(e.clientX - rect.left));
+    const snappedTime = snapTimeToFrame(clickTime, fps, dropFrame);
+    const pxPerSec = Math.max(1, Number(State.pxPerSec) || 80);
+    const hitTol = 7 / pxPerSec;
+    const cutTimes = State.sceneCutGuides !== false ? getActiveTimelineSceneCutTimes() : [];
+    let hitCut = null;
+    let bestDist = hitTol;
+    for (const ct of cutTimes) {
+      const dist = Math.abs(ct - clickTime);
+      if (dist <= bestDist) { bestDist = dist; hitCut = ct; }
+    }
+    const ownsWorkspace = Project.captureWorkspaceOwnership();
+    const splitPlan = planSceneCutClipSplits();
+    if (hitCut != null) {
+      e.preventDefault();
+      const tc = secToEncore(hitCut, fps, dropFrame);
+      const editableAtCut = Seq.editClipAt(hitCut);
+      const minDur = 0.6 / getExactFps(fps);
+      const canSplitHere = !!editableAtCut
+        && !editableAtCut.locked
+        && !State.videoTracks?.[editableAtCut.vtrack || 0]?.locked
+        && !!Seq.planSplit(editableAtCut, hitCut, { minimum: minDur });
+      const rulerItems = [
+        { heading: true, label: `切鏡點 ${tc}` },
+        { id: 'ruler_seek_scene_cut', label: '⏱ 跳至此切點', act: () => {
+          if (!ownsWorkspace()) return;
+          requestPointerSeek(hitCut); emit('playhead:ensure');
+        }},
+      ];
+      if (canSplitHere) {
+        rulerItems.push({ id: 'ruler_split_at_scene_cut', label: '✂ 在此切點切割片段', act: () => {
+          if (!ownsWorkspace()) return;
+          Media.splitClipAt(hitCut);
+        }});
+      }
+      if (splitPlan.cutCount > 1) {
+        rulerItems.push({ id: 'ruler_split_all_scene_cuts', label: `✂ 依切點切分片段（${splitPlan.cutCount} 處）`, act: () => {
+          if (!ownsWorkspace()) return;
+          Media.splitClipsAtSceneCuts?.();
+        }});
+      }
+      rulerItems.push({ sep: true }, { id: 'ruler_remove_scene_cut', label: '🗑 刪除此鏡頭切點', act: () => {
+        if (!ownsWorkspace()) return;
+        const res = removeSceneCutAtTimelineTime(hitCut, { maxFrames: 0 });
+        if (res.ok) showToast(`已刪除鏡頭切點 ${tc}`);
+      }});
+      showCtx(e.clientX, e.clientY, rulerItems);
+      return;
+    }
+    const pos = resolveSceneCutClipAtTimelineTime(snappedTime);
+    const rulerItems = [];
+    if (pos.status === 'inside') {
+      const tc = secToEncore(snappedTime, fps, dropFrame);
+      rulerItems.push({ id: 'ruler_add_scene_cut', label: `＋ 在此新增鏡頭切點（${tc}）`, act: () => {
+        if (!ownsWorkspace()) return;
+        const res = addManualSceneCutAtTimelineTime(snappedTime);
+        if (res.ok) showToast(`已新增鏡頭切點 ${tc}`);
+      }});
+    }
+    if (splitPlan.cutCount > 0) {
+      rulerItems.push({ id: 'ruler_split_all_scene_cuts', label: `✂ 依切點切分片段（${splitPlan.cutCount} 處）`, act: () => {
+        if (!ownsWorkspace()) return;
+        Media.splitClipsAtSceneCuts?.();
+      }});
+    }
+    if (rulerItems.length) {
+      e.preventDefault();
+      showCtx(e.clientX, e.clientY, rulerItems);
+      return;
+    }
+  }
   if(!block){
     // 在軌道行點右鍵（y > tracksTop()）→ 生成空白字幕
     if(y<tracksTop())return;
@@ -808,8 +914,8 @@ export function showImageGeom(c){
   if(!canEdit()) return;
   const S=Math.round((c.scale??1)*100), X=Math.round((c.posX??0.5)*100), Y=Math.round((c.posY??0.5)*100);
   const row=(id,label,val,min,max,unit)=>
-    `<div><label for="ig${id}">${label}：</label><input type="range" id="ig${id}R" aria-label="${label}（${unit}）" min="${min}" max="${max}" step="1" value="${val}" style="width:180px;vertical-align:middle">`+
-    ` <input type="number" id="ig${id}" aria-label="${label}（${unit}）" min="${min}" max="${max}" step="1" value="${val}" style="width:64px">${unit}</div>`;
+    `<div class="dlg-control-row"><label for="ig${id}">${label}</label><input type="range" id="ig${id}R" aria-label="${label}（${unit}）" min="${min}" max="${max}" step="1" value="${val}">`+
+    `<span class="dlg-num-unit"><input type="number" id="ig${id}" aria-label="${label}（${unit}）" min="${min}" max="${max}" step="1" value="${val}"><span>${unit}</span></span></div>`;
   let edit;
   const current = () => session.isCurrent() && canEdit() && edit?.isCurrent();
   const restore=()=>{ if(edit?.cancel()){ emit('media:timeline'); emit('render:videoSub'); } };
@@ -818,13 +924,10 @@ export function showImageGeom(c){
     const set=(id,val)=>{ const r=$('ig'+id+'R'), n=$('ig'+id); if(r)r.value=val; if(n)n.value=val; };
     set('S',Math.round((c.scale??1)*100)); set('X',Math.round((c.posX??0.5)*100)); set('Y',Math.round((c.posY??0.5)*100));
   };
-  const session = openModal(`${c.type==='image'?'圖片':'影片'}大小與位置 — ${escapeHTML(c.name||'')}`,
-    `<div style="font-size:13px;line-height:2.2">`+
+  const session = openModal(`大小與位置 — ${escapeHTML(c.name||'')}`,
+    `<div class="dlg-stack">`+
     row('S','大小',S,2,800,'%')+row('X','水平位置',X,0,100,'%')+row('Y','垂直位置',Y,0,100,'%')+
-    `<div style="color:var(--text-faint);font-size:12px;margin-top:8px">`+
-    `大小＝素材框佔軌影格的比例（素材依原始比例縮入該框）；位置＝素材<b>中心</b>在影格上的座標。`+
-    `${c.natW>0?`原始尺寸 ${c.natW}×${c.natH}。`:''}預覽與匯出使用同一組數值。<br>`+
-    `<b>符合視窗</b>＝維持目前位置，等比例放大到上下左右最先碰到的那個邊界為止。</div>`+
+    (c.natW>0?`<div class="dlg-meta"><span>原始尺寸</span><strong>${c.natW} × ${c.natH}</strong></div>`:'')+
     `</div>`,
     [{label:'符合視窗',act:()=>{ if(!current()) return; edit.preview(()=>fitClipToStage(c)); syncInputs(); emit('render:videoSub'); }},
      {label:'重設',act:()=>{ if(!current()) return; commit('重設大小與位置：'+(c.name||''),{scale:1,posX:0.5,posY:0.5}); }},
@@ -874,11 +977,11 @@ export function showClipFade(c){
   const len=Math.max(0.1, Seq.len(c));
   const maxF=Math.max(0.1, +len.toFixed(1));
   const fi=Math.min(+(c.fadeIn||0), maxF), fo=Math.min(+(c.fadeOut||0), maxF);
-  const session=openModal(`淡入淡出（轉場）— ${escapeHTML(c.name||'')}`,
-    `<div style="font-size:13px;line-height:2.2">`+
-    `<div><label for="cfInV">淡入：</label><input type="range" id="cfIn" aria-label="淡入時間（秒）" min="0" max="${maxF}" step="0.001" value="${fi}" style="width:180px;vertical-align:middle"> <input type="text" id="cfInV" aria-label="淡入時間（時:分:秒:格）" value="${secToEncore(fi, State.fps, State.dropFrame)}" style="width:100px;background:var(--bg-b);color:var(--text);border:1px solid var(--border);padding:2px 4px;border-radius:3px;text-align:center"></div>`+
-    `<div><label for="cfOutV">淡出：</label><input type="range" id="cfOut" aria-label="淡出時間（秒）" min="0" max="${maxF}" step="0.001" value="${fo}" style="width:180px;vertical-align:middle"> <input type="text" id="cfOutV" aria-label="淡出時間（時:分:秒:格）" value="${secToEncore(fo, State.fps, State.dropFrame)}" style="width:100px;background:var(--bg-b);color:var(--text);border:1px solid var(--border);padding:2px 4px;border-radius:3px;text-align:center"></div>`+
-    `<div style="color:var(--text-faint);font-size:12px;margin-top:8px">淡入從透明漸顯、淡出漸隱到透明（露出下層／黑底），音訊同步淡變。<b>匯出時生效</b>。若此片段在上層視訊軌且與下層重疊，淡變即為<b>軌間溶接</b>。</div>`+
+  const session=openModal(`淡入淡出 — ${escapeHTML(c.name||'')}`,
+    `<div class="dlg-stack">`+
+    `<div class="dlg-control-row"><label for="cfInV">淡入</label><input type="range" id="cfIn" aria-label="淡入時間（秒）" min="0" max="${maxF}" step="0.001" value="${fi}"><input type="text" id="cfInV" class="dlg-tc-input" aria-label="淡入時間（時:分:秒:格）" value="${secToEncore(fi, State.fps, State.dropFrame)}"></div>`+
+    `<div class="dlg-control-row"><label for="cfOutV">淡出</label><input type="range" id="cfOut" aria-label="淡出時間（秒）" min="0" max="${maxF}" step="0.001" value="${fo}"><input type="text" id="cfOutV" class="dlg-tc-input" aria-label="淡出時間（時:分:秒:格）" value="${secToEncore(fo, State.fps, State.dropFrame)}"></div>`+
+    `<p class="dlg-hint">影音同步淡變（匯出時生效，上下軌重疊即為溶接）</p>`+
     `</div>`,
     [{label:'清除',act:()=>{ if(current() && setClipFade(c,0,0)) session.close({committed:true}); }},
      {label:'套用',primary:true,enterDefault:true,act:()=>{
@@ -915,12 +1018,14 @@ export function showClipSpeed(c){
   const currentRate=Number(c.speed)>0?Number(c.speed):1;
   const controller=new AbortController();
   let preparing=false;
-  const session=openModal(`修改速度／反轉影片 — ${escapeHTML(c.name||'')}`,
-    `<div style="font-size:13px;line-height:2.4">`+
-    `<label>速度：<input id="clipSpeedPercent" type="number" min="25" max="400" step="0.01" value="${+(currentRate*100).toFixed(3)}" style="width:90px"> %</label><br>`+
-    `<label>持續時間：<input id="clipSpeedDuration" type="text" value="${secToEncore(Seq.len(c),State.fps,State.dropFrame)}" style="width:125px"></label><br>`+
-    `<label><input id="clipSpeedReverse" type="checkbox" ${c.reverse?'checked':''}> 反轉影片</label>`+
-    `<div style="color:var(--text-faint);font-size:12px;line-height:1.6;margin-top:8px">速度與持續時間連動，範圍 25–400%。變長時同軌後續片段會往右移。反轉影片時，未分離的原音同步反向播放；固定畫面仍不播放原音。</div></div>`,
+  const session=openModal(`速度與反轉 — ${escapeHTML(c.name||'')}`,
+    `<div class="dlg-stack">`+
+    `<div class="dlg-grid">`+
+    `<div class="dlg-field"><label for="clipSpeedPercent">速度（25–400%）</label><input id="clipSpeedPercent" type="number" min="25" max="400" step="0.01" value="${+(currentRate*100).toFixed(3)}"></div>`+
+    `<div class="dlg-field"><label for="clipSpeedDuration">持續時間</label><input id="clipSpeedDuration" type="text" value="${secToEncore(Seq.len(c),State.fps,State.dropFrame)}"></div>`+
+    `</div>`+
+    `<label class="dlg-check"><input id="clipSpeedReverse" type="checkbox" ${c.reverse?'checked':''}> <span>反轉影片（未分離原音同步反向播放）</span></label>`+
+    `</div>`,
     [{label:'取消',act:()=>session.close()},
      {label:'套用',primary:true,enterDefault:true,act:async()=>{
        if(preparing||!session.isCurrent()||!owns()) return;
@@ -961,9 +1066,10 @@ export function showClipFreeze(c){
   const initial=Seq.isFrozen(c)?c.freezeTime:clipFreezeTarget(c,Media.displayTime());
   let preparing=false;
   const session=openModal(`固定畫面 — ${escapeHTML(c.name||'')}`,
-    `<label>來源影格：<input id="clipFreezeFrame" type="number" min="1" max="${maximum}" step="1" value="${Math.round(initial*fps)+1}" style="width:120px"> / ${maximum}</label>`+
-    `<div id="clipFreezeTime" style="margin-top:8px"></div>`+
-    `<p style="color:var(--text-faint);font-size:12px">預設使用目前播放點對應的影格。整段保持此畫面，片段長度與位置保留；原音會靜音。可從右鍵選單解除固定。</p>`,
+    `<div class="dlg-stack">`+
+    `<div class="dlg-field"><label for="clipFreezeFrame">來源影格（1 – ${maximum}）</label><input id="clipFreezeFrame" type="number" min="1" max="${maximum}" step="1" value="${Math.round(initial*fps)+1}"></div>`+
+    `<div id="clipFreezeTime" class="dlg-meta"></div>`+
+    `</div>`,
     [{label:'取消',act:()=>session.close()},
      {label:'固定畫面',primary:true,enterDefault:true,act:async()=>{
        if(preparing||!session.isCurrent()||!owns()) return;
@@ -998,13 +1104,10 @@ export function showClipDuration(c){
     ? '（受同軌下一段起點限制）'
     : (isImg ? '（圖片可自由延長）' : '（受來源素材長度限制）');
 
-  const session=openModal(`修改持續時間 — ${escapeHTML(c.name||'')}`,
-    `<div style="font-size:13px;line-height:2.2">`+
-    `<div><label for="cdVal">持續時間：</label><input type="text" id="cdVal" aria-label="片段持續時間（時:分:秒:格）" value="${secToEncore(cur, State.fps, State.dropFrame)}" `+
-    `style="width:120px;background:var(--bg-b);color:var(--text);border:1px solid var(--border);padding:3px 4px;border-radius:3px;text-align:center;font-family:'Cascadia Mono','JetBrains Mono',Consolas,monospace"></div>`+
-    `<div style="color:var(--text-faint);font-size:12px;margin-top:8px">`+
-    `最長 <b>${secToEncore(Math.min(maxLen, 359999.9), State.fps, State.dropFrame)}</b> ${limitNote}<br>`+
-    `可直接輸入時碼，或用上下方向鍵微調。起點不變，只調整這一段播多久。</div>`+
+  const session=openModal(`持續時間 — ${escapeHTML(c.name||'')}`,
+    `<div class="dlg-stack">`+
+    `<div class="dlg-row" style="justify-content:space-between"><label class="dlg-label" for="cdVal">持續時間</label><input type="text" id="cdVal" class="dlg-tc-input" aria-label="片段持續時間（時:分:秒:格）" value="${secToEncore(cur, State.fps, State.dropFrame)}"></div>`+
+    `<div class="dlg-meta"><span>可用上限 ${limitNote}</span><b>${secToEncore(Math.min(maxLen, 359999.9), State.fps, State.dropFrame)}</b></div>`+
     `</div>`,
     [{label:'取消',act:()=>session.close()},
      {label:'套用',primary:true,enterDefault:true,act:()=>{
@@ -1031,9 +1134,9 @@ export function showCrossfade(c){
   const minT=Math.min(0.001,maxT);
   const defT=Math.min(1, maxT);
   const session=openModal(`交叉溶接 — ${escapeHTML(prev.name||'')} → ${escapeHTML(c.name||'')}`,
-    `<div style="font-size:13px;line-height:2.1">`+
-    `<div><label for="xfTV">溶接時間：</label><input type="range" id="xfT" aria-label="影音溶接時間（秒）" min="${minT}" max="${maxT}" step="0.001" value="${defT}" style="width:180px;vertical-align:middle"> <input type="text" id="xfTV" aria-label="影音溶接時間（時:分:秒:格）" value="${secToEncore(defT, State.fps, State.dropFrame)}" style="width:100px;background:var(--bg-b);color:var(--text);border:1px solid var(--border);padding:2px 4px;border-radius:3px;text-align:center"></div>`+
-    `<div style="color:var(--text-faint);font-size:12px;margin-top:8px">會把此片段移到<b>上一層視訊軌</b>並提前與前一段尾端重疊，兩段在重疊處淡出／淡入＝交叉溶接（匯出時合成）。</div>`+
+    `<div class="dlg-stack">`+
+    `<div class="dlg-control-row"><label for="xfTV">溶接時間</label><input type="range" id="xfT" aria-label="影音溶接時間（秒）" min="${minT}" max="${maxT}" step="0.001" value="${defT}"><input type="text" id="xfTV" class="dlg-tc-input" aria-label="影音溶接時間（時:分:秒:格）" value="${secToEncore(defT, State.fps, State.dropFrame)}"></div>`+
+    `<p class="dlg-hint">移至上層視訊軌與前段重疊淡變（匯出時合成）</p>`+
     `</div>`,
     [{label:'取消',act:()=>session.close()},
      {label:'建立溶接',primary:true,enterDefault:true,act:()=>{

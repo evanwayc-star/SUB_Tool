@@ -178,7 +178,7 @@ function handleWorkspaceKey(e) {
   // 上下鍵統一交給「媒體片段邊界」快捷鍵，讓已選取影片時也能跳到音訊片段邊界。
   if (State.selectedClipId != null) {
     const k = e.key;
-    if (k === 'Backspace') { e.preventDefault(); closeClipGapLeft(); return; } // 移到前一段結尾／序列開頭
+    if (k === 'Backspace') { e.preventDefault(); closeClipGapLeft({ shiftKey: e.shiftKey }); return; } // 移到前一段結尾／序列開頭（依連鎖移動設定，Shift 臨時反轉）
     if (k === 'Delete') { e.preventDefault(); deleteSelectedClip(); return; }
     if (k === 'Escape') { e.preventDefault(); clearClipSelection(); return; }
   }

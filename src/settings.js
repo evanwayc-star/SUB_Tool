@@ -290,11 +290,10 @@ export function showSettingsModal() {
     <div class="settings-modal-content" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1">
       <h2 id="settingsTitle">快捷鍵設定</h2>
       <div class="settings-search-bar">
-        <label for="settingsSearch">尋找快捷鍵</label>
-        <div class="settings-search-controls"><input id="settingsSearch" type="search" placeholder="搜尋動作或按鍵，例如：播放、Ctrl+S" autocomplete="off" aria-controls="settingsTbody" aria-describedby="settingsResultCount"><button id="settingsSearchClear" class="btn" type="button" hidden>清除搜尋</button></div>
+        <div class="settings-search-controls"><input id="settingsSearch" type="search" aria-label="搜尋快捷鍵" placeholder="搜尋動作或按鍵（如：播放、Ctrl+S）" autocomplete="off" aria-controls="settingsTbody" aria-describedby="settingsResultCount"><button id="settingsSearchClear" class="btn" type="button" hidden>清除</button></div>
         <span id="settingsResultCount" role="status" aria-live="polite"></span>
       </div>
-      <p id="settingsKeyboardHelp" class="settings-keyboard-help">點選欄位後按下快捷鍵。Delete／Backspace 清除，Enter 或 Escape 結束錄製。「固定」項目無法修改。儲存後生效。</p>
+      <p id="settingsKeyboardHelp" class="settings-keyboard-help">點擊欄位按鍵錄製 · Delete／Backspace 清除 · Esc 結束 · 「固定」不可修改</p>
       <div class="settings-table-container">
         <table class="settings-table">
           <thead>
@@ -307,7 +306,7 @@ export function showSettingsModal() {
           </thead>
           <tbody id="settingsTbody"></tbody>
         </table>
-        <p id="settingsEmpty" class="settings-empty" hidden>找不到符合的快捷鍵。請換個關鍵字，或清除搜尋查看全部。</p>
+        <p id="settingsEmpty" class="settings-empty" hidden>無符合的快捷鍵</p>
       </div>
       <div id="settingsError" class="settings-error" role="alert" hidden></div>
       <div class="settings-footer">

@@ -29,7 +29,7 @@ const silentBugRules = {
    setSelection() 裡，違反時【不會報錯】，只會讓 Delete／Ctrl+K／↑↓
    作用在使用者以為沒選中的東西上。 */
 const selectionFence = {
-  selector: "AssignmentExpression[left.object.name='State'][left.property.name=/^(selectedId|selectedIds|selectedClipId|selectedAudioClipId|activeTrackKind)$/]",
+  selector: "AssignmentExpression[left.object.name='State'][left.property.name=/^(selectedId|selectedIds|selectedClipId|selectedClipIds|selectedAudioClipId|activeTrackKind)$/]",
   message: '選取狀態請改用 state.js 的 setSelection / deselect / pruneSelection / focusTrackKind，不要直接賦值（見 state.js setSelection 的不變量註解）。',
 };
 

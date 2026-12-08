@@ -167,7 +167,7 @@ function renderNotes(){
   if(!validIds.has(_activeNoteId)) _activeNoteId=null;
   if(!validIds.has(_lastSelectedNoteId)) _lastSelectedNoteId=null;
   const el=$('notesList'); if(!el)return;
-  if(!State.notes.length){ el.innerHTML='<div class="empty">尚無備註<br>將播放點移到要標記的位置，再按「新增」。</div>'; return; }
+  if(!State.notes.length){ el.innerHTML='<div class="empty">尚無備註</div>'; return; }
   const focused=document.activeElement;
   const candidate=focused?.closest?.('.note-item');
   const candidateOwner=candidate&&el.contains(candidate)?noteRowOwners.get(candidate):null;
@@ -387,8 +387,12 @@ function _batchEditNotes(owner){
   const edit=beginNoteEdit(owner.targets,'text');
   
   const session=openModal(`統一編輯 ${cnt} 條備註`, `
-    <div style="margin-bottom:10px;color:var(--text)">將這 ${cnt} 條備註的內容統一修改為：</div>
-    <textarea id="batchNoteInput" style="width:100%;height:100px;background:var(--bg);color:var(--text);border:1px solid var(--border);padding:8px;font-size:14px;resize:vertical;" placeholder="請輸入新的備註文字…">${escapeHTML(defText)}</textarea>
+    <div class="dlg-stack">
+      <div class="dlg-field">
+        <label for="batchNoteInput">統一備註文字</label>
+        <textarea id="batchNoteInput" style="height:96px;resize:vertical" placeholder="輸入備註文字…">${escapeHTML(defText)}</textarea>
+      </div>
+    </div>
   `,[
     {label:'取消', act: ()=>session.close()},
     {label:'儲存變更', primary:true,enterDefault:true, act: ()=>{
@@ -418,9 +422,9 @@ function exportNotes(){
     if(ownsWorkspace()) return true;
     session.close();showToast('專案已變更，請重新開啟匯出視窗');return false;
   };
-  const cb=(id,label,chk)=>`<label style="display:block;padding:3px 0;cursor:pointer"><input type="checkbox" id="${id}"${chk?' checked':''}> ${label}</label>`;
+  const cb=(id,label,chk)=>`<label class="dlg-check"><input type="checkbox" id="${id}"${chk?' checked':''}> <span>${label}</span></label>`;
   const session=openModal('匯出備註',
-    cb('expNoteEdius','Edius 格式',true)+cb('expNoteGeneral','一般格式',false),
+    `<div class="dlg-stack">${cb('expNoteEdius','Edius 格式',true)}${cb('expNoteGeneral','一般格式',false)}</div>`,
     [{label:'匯出',primary:true,enterDefault:true,act:async()=>{
       if(!current()) return;
       const e=document.getElementById('expNoteEdius')?.checked;
@@ -437,7 +441,7 @@ function exportNotes(){
       session.close();
       const result=await submission.write();
       if(result.message){setStatus(result.message,result.kind);showToast(result.toast);}
-    }},{label:'取消',act:()=>session.close()}],{width:'240px'});
+    }},{label:'取消',act:()=>session.close()}],{width:'280px'});
 }
 
 export { addNote, addNotesFromCues, renderNotes, exportNotes, setNoteActive, updateNoteActive, clearAllNotes };
