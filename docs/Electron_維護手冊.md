@@ -186,7 +186,7 @@ Renderer 透過 contextBridge 呼叫 main。`main.js` 組裝視窗與下列模�
 
 #### Proxy 的 GPU 路徑
 
-`previewPipelineCandidates()` 依同一來源的 probe 與 encoder 選候選，`buildIngestArgs()` 產生實際參數。新建 Proxy 最高 720p、4000 kb/s 目標、6000 kb/s 峰值、最快 preset、無 B 幀、短 GOP。保留來源 PTS 與縮放前的色彩解讀。
+`previewPipelineCandidates()` 依同一來源的 probe 與 encoder 選候選，`buildIngestArgs()` 產生實際參數。新建 Proxy 最高 720p、2000 kb/s 目標、3000 kb/s 峰值、最快 preset、無 B 幀、短 GOP。保留來源 PTS 與縮放前的色彩解讀。
 
 | 來源 | 路徑 |
 |---|---|

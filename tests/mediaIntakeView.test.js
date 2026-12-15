@@ -94,7 +94,7 @@ it.each([false,true])('實際 Proxy 轉檔和停止操作顯示於錯誤按鈕�
   const right=document.getElementById('stBackground');
   expect(right.nextElementSibling.id).toBe('stErrorsBtn');
   expect(right.querySelector('#stIntakeMsg').textContent).toContain('42%');
-  expect(right.querySelector('#stIntakeMsg').textContent).toContain('Proxy 約 1.80 GB');
+  expect(right.querySelector('#stIntakeMsg').textContent).toContain('Proxy 約 900.0 MB');
   expect(right.querySelector('#stProxy').hidden).toBe(true);
   expect(right.contains(document.getElementById('stProxyCancelBtn'))).toBe(true);
   expect(document.getElementById('stMsg').textContent).toBe('專案已儲存');

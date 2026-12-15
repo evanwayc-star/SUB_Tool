@@ -7,8 +7,8 @@ const {
   deliveryVideoEncoderArgs,
 } = require('../electron/ffmpeg-execution-engine.js');
 
-describe('Proxy 全 I 幀（All-Intra）轉檔契約', () => {
-  it('離線 Ingest（isStream: false）產生的 Proxy 參數必須包含 -g 1, -keyint_min 1, -bf 0, -flags +cgop', () => {
+describe('Proxy 極短閉合 GOP（2000k）轉檔契約', () => {
+  it('離線 Ingest（isStream: false）產生的 Proxy 參數必須包含 2000k 碼率與 -g 2, -keyint_min 2, -bf 0, -flags +cgop', () => {
     const args = buildIngestArgs({
       src: 'C:/media/source.mp4',
       needsProxy: true,
@@ -17,11 +17,14 @@ describe('Proxy 全 I 幀（All-Intra）轉檔契約', () => {
       isStream: false,
     });
 
-    // 必須包含全 I 幀（GOP=1、無 B 幀、閉合 GOP）核心參數
+    expect(args[args.indexOf('-b:v') + 1]).toBe('2000k');
+    expect(args[args.indexOf('-maxrate') + 1]).toBe('3000k');
+    expect(args[args.indexOf('-bufsize') + 1]).toBe('6000k');
+    // 必須包含極短閉合 GOP（GOP=2、無 B 幀、閉合 GOP）核心參數
     expect(args).toContain('-g');
-    expect(args[args.indexOf('-g') + 1]).toBe('1');
+    expect(args[args.indexOf('-g') + 1]).toBe('2');
     expect(args).toContain('-keyint_min');
-    expect(args[args.indexOf('-keyint_min') + 1]).toBe('1');
+    expect(args[args.indexOf('-keyint_min') + 1]).toBe('2');
     expect(args).toContain('-bf');
     expect(args[args.indexOf('-bf') + 1]).toBe('0');
     expect(args).toContain('-flags');
@@ -34,7 +37,7 @@ describe('Proxy 全 I 幀（All-Intra）轉檔契約', () => {
     expect(args).not.toContain('expr:gte(t,n_forced*0.5)');
   });
 
-  it('邊轉邊看串流 Ingest（isStream: true）亦維持極短 GOP/全 I 幀與 fragment 輸出', () => {
+  it('邊轉邊看串流 Ingest（isStream: true）亦維持極短閉合 GOP 與 fragment 輸出', () => {
     const args = buildIngestArgs({
       src: 'C:/media/source.mp4',
       needsProxy: true,
@@ -43,7 +46,10 @@ describe('Proxy 全 I 幀（All-Intra）轉檔契約', () => {
       isStream: true,
     });
 
-    // NVENC 遵循 SDK 規範設置 -g 2
+    expect(args[args.indexOf('-b:v') + 1]).toBe('2000k');
+    expect(args[args.indexOf('-maxrate') + 1]).toBe('3000k');
+    expect(args[args.indexOf('-bufsize') + 1]).toBe('6000k');
+    // 統一維持 -g 2 與無 B 幀閉合 GOP
     expect(args).toContain('-g');
     expect(args[args.indexOf('-g') + 1]).toBe('2');
     expect(args).toContain('-keyint_min');
@@ -56,7 +62,7 @@ describe('Proxy 全 I 幀（All-Intra）轉檔契約', () => {
     expect(args[args.indexOf('-movflags') + 1]).toBe('frag_keyframe+empty_moov+default_base_moof');
   });
 
-  it('硬體加速編碼器皆正確繼承極短 GOP / 全 I 幀結構（NVENC 為 2，其餘為 1）', () => {
+  it('所有硬體加速編碼器皆統一繼承 2000k 與極短閉合 GOP 結構（-g 2）', () => {
     for (const encoder of ['h264_nvenc', 'h264_videotoolbox', 'h264_qsv', 'h264_amf']) {
       const args = buildIngestArgs({
         src: 'C:/media/source.mp4',
@@ -66,11 +72,12 @@ describe('Proxy 全 I 幀（All-Intra）轉檔契約', () => {
         isStream: false,
       });
 
-      const expectedGop = encoder === 'h264_nvenc' ? '2' : '1';
+      expect(args[args.indexOf('-b:v') + 1]).toBe('2000k');
+      expect(args[args.indexOf('-maxrate') + 1]).toBe('3000k');
       expect(args).toContain('-g');
-      expect(args[args.indexOf('-g') + 1]).toBe(expectedGop);
+      expect(args[args.indexOf('-g') + 1]).toBe('2');
       expect(args).toContain('-keyint_min');
-      expect(args[args.indexOf('-keyint_min') + 1]).toBe(expectedGop);
+      expect(args[args.indexOf('-keyint_min') + 1]).toBe('2');
       expect(args).toContain('-bf');
       expect(args[args.indexOf('-bf') + 1]).toBe('0');
       expect(args).toContain('-flags');

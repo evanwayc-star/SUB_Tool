@@ -137,7 +137,7 @@ function videoEncoderCandidates(platform = process.platform) {
 }
 
 const { PREVIEW_PROXY_HEIGHT, PREVIEW_PROXY_KBPS, PREVIEW_PROXY_MAX_KBPS } = require('../shared/preview-proxy.cjs');
-const PREVIEW_PROXY_PROFILE = '720p-4000k-fast-v3';
+const PREVIEW_PROXY_PROFILE = '720p-2000k-fast-v4';
 // A source timecode tag otherwise makes the MP4 muxer create a tmcd sample
 // spanning the entire video. Preview uses video PTS as its clock.
 const PREVIEW_MP4_TIMECODE_ARGS = Object.freeze(['-write_tmcd', '0']);
@@ -601,11 +601,12 @@ function buildIngestArgs({
     } else args.push('-an');
     args.push('-vf', vf, ...vencArgs);
 
-    // 全 I 幀 (All-Intra / Ultra-Short GOP) 預覽規格：
-    // NVIDIA NVENC SDK 強制要求 gopLength > numBFrames + 1，在 -bf 0 條件下其硬體最小合法 GOP 為 2；
-    // 其他編碼器 (libx264, QSV, VideoToolbox) 則支援 GOP = 1。
-    // 兩者皆關閉 B 幀 (-bf 0) 並使用閉合 GOP (-flags +cgop)，減少隨機 seek 的解碼依賴；實際呈現延遲仍取決於 I/O 與播放器。
-    const gop = encoder === 'h264_nvenc' ? '2' : '1';
+    // 極短閉合 GOP (Ultra-Short Closed GOP) 預覽規格：
+    // 統一所有硬體／軟體編碼器使用 -g 2、-bf 0、-flags +cgop：
+    // 一方面符合 NVIDIA NVENC SDK 強制要求（gopLength > numBFrames + 1），
+    // 另一方面在 720p 2000k 碼率下可讓純 CPU libx264 退路與硬體編碼器同樣維持清晰畫質，
+    // 同時將隨機 seek 解碼依賴限制在最多 1 張前序 I 幀。
+    const gop = '2';
     args.push('-g', gop, '-keyint_min', gop, '-bf', '0', '-flags', '+cgop');
 
     const movFlags = isStream ? 'frag_keyframe+empty_moov+default_base_moof' : '+faststart';

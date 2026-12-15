@@ -140,9 +140,8 @@ function setRecordedProfile(shared, profile) {
   }
 }
 
-it('上版 480p Proxy 直接命中；補波形時保留來源規格',async()=>{
+it.each(['480p-1000k-fast-v1', '720p-4000k-fast-v2', '720p-4000k-fast-v3'])('舊版相容 Proxy (%s) 直接命中；補波形時保留來源規格',async(profile)=>{
   const f=await fixture({describeVideo:async()=>({codec:'h264',width:1920,height:1080})});
-  const profile='480p-1000k-fast-v1';
   setRecordedProfile(f.shared,profile);
   const runtime=createMediaIntakeRuntime(f.options);runtimes.push(runtime);f.execute.mockClear();
   const request={src:f.source,duration:1,audio,needsProxy:true};
@@ -167,7 +166,7 @@ it('舊 720p Proxy 規格只重建影片，保留已驗證聲道與波形',async
   expect(f.execute).toHaveBeenCalledOnce();
   const args=f.execute.mock.calls[0][0],outputs=args.filter(arg=>/\.(mp4|m4a|wav)$/.test(arg));
   expect(outputs).toEqual([result.proxy]);expect(args[args.indexOf('-vf')+1]).toContain("scale=-2:'clip(trunc(ih/2)*2,2,720)'");
-  expect(args[args.indexOf('-b:v')+1]).toBe('4000k');
+  expect(args[args.indexOf('-b:v')+1]).toBe('2000k');
   expect(fs.readFileSync(f.saved.proxy)).toEqual(oldProxy);
   expect(fs.existsSync(f.cacheRoot)).toBe(false);
 });

@@ -15,8 +15,8 @@ describe('Proxy GPU 管線與相容退路', () => {
     expect(value(args, '-hwaccel_output_format')).toBe('cuda');
     expect(value(args, '-vf')).toBe("setpts=PTS-STARTPTS,scale_cuda=-2:'clip(trunc(ih/2)*2,2,720)':format=yuv420p:interp_algo=bicubic");
     expect(value(args, '-preset')).toBe('p1');
-    expect(value(args, '-b:v')).toBe('4000k');
-    expect(value(args, '-maxrate')).toBe('6000k');
+    expect(value(args, '-b:v')).toBe('2000k');
+    expect(value(args, '-maxrate')).toBe('3000k');
     expect(args).not.toContain('-cq');
     expect(value(args, '-g')).toBe('2');
     expect(value(args, '-bf')).toBe('0');
@@ -50,7 +50,7 @@ describe('Proxy GPU 管線與相容退路', () => {
     const args = buildIngestArgs({ ...input, pipeline: attempts.at(-1) });
     expect(args).not.toContain('-hwaccel');
     expect(value(args, '-c:v')).toBe('libx264');
-    expect(value(args, '-g')).toBe('1');
+    expect(value(args, '-g')).toBe('2');
   });
 
   it.each([

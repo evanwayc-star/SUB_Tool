@@ -787,7 +787,7 @@ function createMediaIntakeRuntime(options = {}) {
       }
       const variants = resolved.map(({ meta, raw }) => {
         const inspected = inspectMeta(meta, sizes);
-        const supportedProfile = [PREVIEW_PROXY_PROFILE, '720p-4000k-fast-v2', '480p-1000k-fast-v1'].includes(raw.proxyProfileVersion);
+        const supportedProfile = [PREVIEW_PROXY_PROFILE, '720p-4000k-fast-v3', '720p-4000k-fast-v2', '480p-1000k-fast-v1'].includes(raw.proxyProfileVersion);
         if (options.describeVideo && (raw.proxyColorVersion !== 1 || !supportedProfile)) inspected.meta.proxy = null;
         inspected.proxyProfileVersion = raw.proxyProfileVersion;
         // Even a previously versioned entry can be a proxy-only publication
