@@ -139,4 +139,28 @@ describe('command registry dispatch', () => {
     await Commands.run('cache-manage');
     expect(document.getElementById('toast').textContent).toBe('快取管理僅在桌面版可用');
   });
+
+  it('scroll-playhead 指令與工具列「定位」按鈕將時間軸視野對齊目前播放點且不移動播放點', async () => {
+    const { Media } = await import('../src/media.js');
+    const tlScroll = document.getElementById('tlScroll');
+    const displaySpy = vi.spyOn(Media, 'displayTime').mockReturnValue(20);
+    const seekSpy = vi.spyOn(Media, 'seek');
+    Object.defineProperty(tlScroll, 'clientWidth', { configurable: true, value: 1000 });
+    try {
+      State.pxPerSec = 50;
+      tlScroll.scrollLeft = 0;
+      const btn = document.getElementById('scrollPlayheadBtn');
+      expect(btn?.dataset.act).toBe('scroll-playhead');
+      expect(btn?.textContent.trim()).toBe('定位');
+
+      Commands.run(btn.dataset.act);
+
+      expect(tlScroll.scrollLeft).toBe(850);
+      expect(State.viewStart).toBe(17);
+      expect(seekSpy).not.toHaveBeenCalled();
+    } finally {
+      displaySpy.mockRestore();
+      seekSpy.mockRestore();
+    }
+  });
 });

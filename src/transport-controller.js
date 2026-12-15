@@ -602,9 +602,11 @@ function jumpToAdjacentCue(dir) {
   } else {
     selectCueSingle(target.id, false);
   }
-  Media.seek(target.start);
-  updatePlayhead();
-  emit('playhead:ensure');
+  if (target.timed !== false) {
+    Media.seek(target.start);
+    updatePlayhead();
+    emit('playhead:ensure');
+  }
 }
 
 function jumpToCueInMinusFrames(dir, frames) {
@@ -620,9 +622,11 @@ function jumpToCueInMinusFrames(dir, frames) {
   });
   if (!result) return;
   selectCueSingle(result.targetCue.id, false);
-  Media.seek(result.targetTime);
-  updatePlayhead();
-  emit('playhead:ensure');
+  if (result.targetCue.timed !== false) {
+    Media.seek(result.targetTime);
+    updatePlayhead();
+    emit('playhead:ensure');
+  }
 }
 
 function stepBoundary(dir) {

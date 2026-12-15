@@ -519,11 +519,11 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
   .tl-toolbar #zoomBar{width:80px!important}
 }
 @media(1100px < width <= 1560px){
-  .tl-toolbar :is([data-act="audio-project-settings"],[data-act="history"],[data-act="unlink-clip-audio"]) .lbl{display:none}
+  .tl-toolbar :is([data-act="audio-project-settings"],[data-act="history"],[data-act="unlink-clip-audio"],[data-act="add-track"],[data-act="notes"],[data-act="split-clip"]) .lbl{display:none}
   .tl-toolbar #zoomBar{width:80px!important}
 }
 @media(min-width:960px){
-  .tl-toolbar{display:grid;grid-template-columns:auto auto minmax(0,max-content) minmax(0,1fr)}
+  .tl-toolbar{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto}
   .tl-toolbar>.spacer{display:none}
   .tl-toolbar .zoom{justify-self:end}
   .tl-toolbar:has(.tl-toolbar-options[hidden]){grid-template-columns:auto auto minmax(0,1fr)}
@@ -840,12 +840,12 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .ts-edit-preview{font-size:12px;padding:4px 6px;border-radius:4px;border:1px solid var(--border2);background:var(--panel2);color:var(--text);margin-left:8px;width:210px;height:44px;resize:vertical;vertical-align:middle;line-height:1.25}
 /* v4.25.6 字幕列表右側：樣式摘要（分組膠囊）＋ 常用樣式名稱徽章。
    密而有序：數字等寬對齊、顏色用圓點、開關用膠囊（填色＝開），組間以留白分隔而非框線。 */
-/* 摘要吃掉文字右側原本的大片空白：body 寬度固定＝時間碼那行的寬度（不隨字幕長短伸縮），
-   摘要緊接其後。body 太窄會讓中文字幕逐字換行成直排（v4.32.2 曾誤犯），故給足固定寬。 */
-.sub-row .body{flex:0 0 275px;min-width:0;max-width:275px}
+/* 摘要吃掉文字右側原本的大片空白：body 寬度固定（不隨字幕長短伸縮）且足以單行顯示 20 個全形字元（17px×20＋內距邊框），
+   摘要緊接其後。body 太窄會讓中文字幕提早折行（v4.32.2 曾誤犯），故給足固定寬。 */
+.sub-row .body{flex:0 0 368px;min-width:0;max-width:368px}
 .sub-row .sub-sty{
   display:flex;flex-direction:column;align-items:flex-start;align-self:center;gap:4px;
-  flex:0 0 auto;margin-left:40px;  /* v4.33：往右挪，右側本來就有空間（v4.32.2 曾縮到 10px 太貼文字） */
+  flex:0 0 auto;margin-left:16px;
   font-size:11px;line-height:1.6;
   font-variant-numeric:tabular-nums;letter-spacing:.01em;
 }
@@ -884,7 +884,7 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 }
 .sub-row .sub-sty .tg.on{background:var(--accent);border-color:var(--accent);color:#0d0d0d}
 .sub-row .sub-sty .tg.it{font-style:italic}  /* 斜體鈕自己就長得斜——不必再標「斜體」二字 */
-.sub-row .sub-styname{flex:1 1 140px;min-width:120px;align-self:center;overflow:hidden;text-align:left;padding-left:4px}
+.sub-row .sub-styname{flex:1 1 120px;min-width:96px;align-self:center;overflow:hidden;text-align:left;padding-left:4px}
 .sub-row .sub-styname .nm{
   display:inline-block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   font-size:11px;font-weight:500;letter-spacing:.01em;line-height:1.8;padding:1px 9px;border-radius:10px;

@@ -1089,13 +1089,12 @@ sublist?.addEventListener?.('focusout', e => {
 sublist?.addEventListener?.('keydown', e => {
   if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
   const txt = e.target.closest('.txt');
+  if (!txt || txt.contentEditable !== 'true') return;
   if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
     // 多行文字由瀏覽器移動游標；仍阻止事件冒泡到播放／字幕導航快捷鍵。
-    if (txt?.contentEditable === 'true') e.stopPropagation();
-    else e.preventDefault();
+    e.stopPropagation();
     return;
   }
-  if (!txt || txt.contentEditable !== 'true') return;
   const row = txt.closest('.sub-row');
   if (!row) return;
   const c = State.cues.find(x => x.id === row.dataset.id);

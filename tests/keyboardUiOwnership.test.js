@@ -371,3 +371,79 @@ it('對話框內的時碼右鍵選單接住 Enter 與 Escape，換窗同步移�
   expect(menu.hasAttribute('data-owner-id')).toBe(false);
   expect(apply).not.toHaveBeenCalled();
 });
+
+it('選取並聚焦字幕列表列時，上下鍵、Ctrl+上下鍵、Shift+上下鍵與 Ctrl+Shift+上下鍵皆正常觸發，且不干擾文字編輯游標', async () => {
+  const { renderSubList } = await import('../src/subtitles.js');
+  State.fps = 25;
+  State.dropFrame = false;
+  State.duration = 30;
+  State.listTrack = 0;
+  State.tracks = [{ name: 'CH', visible: true, locked: false }];
+  State.cues = [
+    { id: 'c1', start: 2, end: 4, text: '第一句', track: 0, timed: true },
+    { id: 'c2', start: 6, end: 9, text: '第二句\n換行', track: 0, timed: true },
+    { id: 'c3', start: 0, end: 0, text: '無時間碼句', track: 0, timed: false },
+    { id: 'c4', start: 12, end: 15, text: '第四句', track: 0, timed: true },
+  ];
+  let currentTime = 6;
+  const displaySpy = vi.spyOn(Media, 'displayTime').mockImplementation(() => currentTime);
+  const seekSpy = vi.spyOn(Media, 'seek').mockImplementation(t => { currentTime = t; });
+  try {
+    setSelection({ kind: 'sub', ids: ['c2'], primary: 'c2' });
+    renderSubList();
+    const row = document.querySelector('#sublist .sub-row[data-id="c2"]');
+    expect(row).toBeTruthy();
+    row.focus();
+    expect(document.activeElement).toBe(row);
+
+    // 上下鍵：在字幕邊界間移動播放點
+    expect(key(row, 'ArrowDown').defaultPrevented).toBe(true);
+    expect(currentTime).toBe(9);
+    expect(key(row, 'ArrowUp').defaultPrevented).toBe(true);
+    expect(currentTime).toBe(6);
+
+    // Shift + 上下鍵：跳至片尾 / 片頭
+    expect(key(row, 'ArrowDown', { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(currentTime).toBe(30);
+    expect(key(row, 'ArrowUp', { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(currentTime).toBe(0);
+
+    // Ctrl + Shift + 上下鍵：跳至末句 / 首句
+    expect(key(row, 'ArrowDown', { ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(true);
+    expect(State.selectedId).toBe('c4');
+    expect(currentTime).toBe(12);
+    expect(key(row, 'ArrowUp', { ctrlKey: true, shiftKey: true }).defaultPrevented).toBe(true);
+    expect(State.selectedId).toBe('c1');
+    expect(currentTime).toBe(2);
+
+    // Ctrl + 上下鍵：切換上／下一句；切至無時間碼句時保留目前播放點不跳回 0
+    expect(key(row, 'ArrowDown', { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(State.selectedId).toBe('c2');
+    expect(currentTime).toBe(6);
+    expect(key(row, 'ArrowDown', { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(State.selectedId).toBe('c3');
+    expect(currentTime).toBe(6);
+    expect(key(row, 'ArrowDown', { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(State.selectedId).toBe('c4');
+    expect(currentTime).toBe(12);
+    expect(key(row, 'ArrowUp', { ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(State.selectedId).toBe('c3');
+    expect(currentTime).toBe(12);
+
+    // 雙擊進入多行文字編輯時，上下鍵保留瀏覽器原生游標移動，不觸發工作區導航
+    const txt = row.querySelector('.txt');
+    txt.contentEditable = 'true';
+    txt.focus();
+    seekSpy.mockClear();
+    const editDown = key(txt, 'ArrowDown');
+    const editCtrlDown = key(txt, 'ArrowDown', { ctrlKey: true });
+    expect(editDown.defaultPrevented).toBe(false);
+    expect(editCtrlDown.defaultPrevented).toBe(false);
+    expect(seekSpy).not.toHaveBeenCalled();
+    expect(State.selectedId).toBe('c3');
+    txt.contentEditable = 'false';
+  } finally {
+    displaySpy.mockRestore();
+    seekSpy.mockRestore();
+  }
+});

@@ -120,6 +120,11 @@ describe('Mac 工具列 responsive 版面', () => {
     expect(html.match(/class="ts-group"/g)?.length).toBeGreaterThanOrEqual(10);
   });
 
+  it('時間軸「定位」按鈕位於「上字幕」與「In」之間，且字幕列表寬欄模式足以單行容納 20 個全形字元', () => {
+    expect(html).toMatch(/id="subModeBtn"[\s\S]*id="scrollPlayheadBtn"[^>]*data-act="scroll-playhead"[^>]*>[\s\S]*data-ui-icon="locate-playhead"[\s\S]*class="lbl">定位<\/span><\/button>[\s\S]*data-act="set-in"/);
+    expect(css).toContain('.sub-row .body{flex:0 0 368px;min-width:0;max-width:368px}');
+  });
+
   it('全軌套用與保留座標使用兩種可區分的功能圖示', () => {
     expect(html).toMatch(/id="tsUnify"[^>]*>[\s\S]*class="ts-unify-icon ts-unify-icon--all"[^>]*aria-hidden="true"[\s\S]*<span>全軌套用<\/span>/);
     expect(html).toMatch(/id="tsUnifyExclude"[^>]*>[\s\S]*class="ts-unify-icon ts-unify-icon--preserve-position"[^>]*aria-hidden="true"[\s\S]*<span>全軌套用-排除座標<\/span>/);
