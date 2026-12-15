@@ -768,8 +768,8 @@ pub fn build_adaptive_sample_plan(
     if !start.is_finite() || start < 0.0 {
         return Err("起始秒數不可為負值。".to_string());
     }
-    if !(0.1..=10.0).contains(&sample_fps) {
-        return Err("取樣 FPS 必須介於 0.1 與 10.0 之間。".to_string());
+    if !(0.1..=120.0).contains(&sample_fps) {
+        return Err("取樣 FPS 必須介於 0.1 與 120.0 之間。".to_string());
     }
     let clip_end = match duration {
         Some(d) if d > 0.0 => (start + d).min(video.duration),

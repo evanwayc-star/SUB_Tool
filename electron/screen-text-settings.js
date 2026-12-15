@@ -5,7 +5,8 @@ const path = require('node:path');
 const { createSettingsFile } = require('./settings-file');
 const { SCREEN_TEXT_MODELS, SCREEN_TEXT_CLOUD_PROVIDERS = ['openai', 'gemini'],
   SCREEN_TEXT_DEFAULT_MODELS: DEFAULT_MODELS,
-  SCREEN_TEXT_DEFAULTS: DEFAULTS } = require('../shared/screen-text-options.cjs');
+  SCREEN_TEXT_DEFAULTS: DEFAULTS,
+  SCREEN_TEXT_MAX_SAMPLE_FPS = 120 } = require('../shared/screen-text-options.cjs');
 
 const QUALITY_DEFAULTS_VERSION = 2;
 const retiredGemini = new Map([['gemini-2.5-flash', 'gemini-3.5-flash-lite'], ['gemini-2.5-pro', 'gemini-3.8-flash']]);
@@ -17,7 +18,9 @@ function validateScreenTextOptions(input = {}) {
   const model = input.model ?? DEFAULT_MODELS[provider];
   if (typeof model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) throw new Error('請輸入有效的視覺模型名稱');
   if (!['auto', 'ko', 'ja', 'zh', 'en'].includes(sourceLang)) throw new Error('請選擇有效的來源語言');
-  if (!Number.isFinite(sampleFps) || sampleFps < 0.1 || sampleFps > 10) throw new Error('每秒取樣數必須介於 0.1 與 10');
+  if (!Number.isFinite(sampleFps) || sampleFps < 0.1 || sampleFps > SCREEN_TEXT_MAX_SAMPLE_FPS) {
+    throw new Error(`每秒取樣數必須介於 0.1 與 ${SCREEN_TEXT_MAX_SAMPLE_FPS}`);
+  }
   if (![960, 1024, 1280, 1440, 1920].includes(frameWidth)) throw new Error('請選擇有效的畫面寬度');
   if (typeof smartAccuracy !== 'boolean') throw new Error('智慧精準強化設定無效');
   const options = { provider, model, sourceLang, sampleFps, frameWidth, smartAccuracy };

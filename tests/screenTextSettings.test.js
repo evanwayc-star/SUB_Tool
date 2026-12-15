@@ -6,6 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const { createScreenTextSettings, validateScreenTextOptions } = require('../electron/screen-text-settings');
+const { computeFpsAlignedSampleTiers, resolveExactSampleFps } = require('../shared/screen-text-options.cjs');
+const { buildWindows, createStreamingRunAggregator } = require('../electron/local-screen-text-engine');
+const { stitchLocalCaptionTimeline } = require('../electron/vision-opencv-ops');
 const directories = [];
 afterEach(() => { for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -115,5 +118,87 @@ describe('畫面辨識私有設定', () => {
     expect(() => store.save({ sourceLang: 'unknown', apiKey: 'replacement' })).toThrow();
     expect(store.apiKey('openai')).toBe('original-secret');
     expect(readFileSync(path.join(configDir, 'screen-text-settings.json'), 'utf8')).not.toContain('foreign');
+  });
+
+  it('依 FPS 自動計算 MAX／MID／MIN 檔位與 NTSC 有理數，支援高達 120 FPS 且低記憶體串流精確對格', () => {
+    expect(computeFpsAlignedSampleTiers(24)).toMatchObject({
+      nominalFps: 24,
+      max: { value: 24, label: 'MAX 24' },
+      mid: { value: 12, label: 'MID 12' },
+      min: { value: 2, label: 'MIN 2' },
+    });
+    expect(computeFpsAlignedSampleTiers(29.97)).toMatchObject({
+      nominalFps: 29.97,
+      max: { value: 29.97, label: 'MAX 29.97' },
+      mid: { value: 14.985, label: 'MID 14.99' },
+      min: { value: 2, label: 'MIN 2' },
+    });
+    expect(computeFpsAlignedSampleTiers(23.976)).toMatchObject({
+      nominalFps: 23.976,
+      max: { value: 23.976, label: 'MAX 23.98' },
+      mid: { value: 11.988, label: 'MID 11.99' },
+      min: { value: 2, label: 'MIN 2' },
+    });
+
+    expect(resolveExactSampleFps(29.97)).toMatchObject({ ratio: '30000/1001' });
+    expect(resolveExactSampleFps(14.985)).toMatchObject({ ratio: '15000/1001' });
+    expect(resolveExactSampleFps(23.976)).toMatchObject({ ratio: '24000/1001' });
+    expect(resolveExactSampleFps(11.988)).toMatchObject({ ratio: '12000/1001' });
+    expect(resolveExactSampleFps(24)).toEqual({ rate: 24, ratio: '24' });
+
+    expect(validateScreenTextOptions({ provider: 'local', model: 'ppocr-v5-gpu', sampleFps: 24 }).sampleFps).toBe(24);
+    expect(validateScreenTextOptions({ provider: 'local', model: 'ppocr-v5-gpu', sampleFps: 60 }).sampleFps).toBe(60);
+    expect(() => validateScreenTextOptions({ sampleFps: 121 })).toThrow('120');
+
+    // 29.97 FPS 視窗切分必須對齊整數格步進（240 格 = 8.008 秒），不切在半格上
+    const ntscRate = resolveExactSampleFps(29.97).rate;
+    const wins = buildWindows(0, 20, ntscRate);
+    expect(wins[0].end).toBeCloseTo(240 / ntscRate, 9);
+    expect(wins[1].start).toBe(wins[0].end);
+
+    // 串流聚合器：無文字格不保留 RGB buffer，有文字區段僅保留首／內部中段／尾三張代表格
+    const w = 64, h = 36;
+    const blank = new Uint8Array(w * h * 3);
+    const makeTextFrame = marker => {
+      const buf = new Uint8Array(w * h * 3);
+      buf[0] = marker;
+      for (let y = 24; y < 32; y++) {
+        for (let x = 8; x < 56; x++) {
+          const on = (x % 3) === 0;
+          const off = (y * w + x) * 3;
+          buf[off] = buf[off + 1] = buf[off + 2] = on ? 245 : 15;
+        }
+      }
+      return buf;
+    };
+    const agg = createStreamingRunAggregator(w, h, null);
+    for (let i = 0; i < 10; i++) agg.pushFrame(blank);
+    for (let i = 0; i < 24; i++) agg.pushFrame(makeTextFrame(i + 1));
+    for (let i = 0; i < 6; i++) agg.pushFrame(blank);
+    const { runs, frameCount } = agg.finish();
+    expect(frameCount).toBe(40);
+    expect(runs).toHaveLength(3);
+    expect(runs[0].firstRgb).toBeNull();
+    expect(runs[2].firstRgb).toBeNull();
+    expect(runs[1]).toMatchObject({ startIdx: 10, endIdx: 33 });
+    expect(runs[1].firstRgb[0]).toBe(1);
+    expect(runs[1].lastRgb[0]).toBe(24);
+    expect(runs[1].midRgb[0]).toBeGreaterThan(1);
+    expect(runs[1].midRgb[0]).toBeLessThan(24);
+
+    // 60 FPS 逐格縫合精準保留 1/60 秒格界，不被舊 0.02s 下限截斷
+    const step60 = 1 / 60;
+    const frames60 = [];
+    for (let fi = 12; fi < 42; fi++) {
+      frames60.push({
+        time: fi * step60,
+        step: step60,
+        events: [{ slot: 'bottom', kind: 'dialogue', text: '精準對格字幕', confidence: 0.96 }],
+      });
+    }
+    const stitched = stitchLocalCaptionTimeline(frames60, { start: 0, end: 2 });
+    expect(stitched).toHaveLength(1);
+    expect(stitched[0].start).toBeCloseTo(12 / 60, 9);
+    expect(stitched[0].end).toBeCloseTo(42 / 60, 9);
   });
 });

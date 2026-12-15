@@ -374,3 +374,125 @@ it('ignores late settings when the setup dialog has closed', async () => {
   expect(element('modalTitle').textContent).toBe('其他工作');
   expect(recognizeClipText).not.toHaveBeenCalled();
 });
+
+it('畫面框選提供時間軸滑動滾軸與秒數微調按鈕，滑動切換畫格時保留已框選區域並在變更範圍時重置', async () => {
+  const { Media } = await import('../src/media.js');
+  Media.displayTime = vi.fn(() => 12.4);
+  getScreenTextPlan.mockImplementation(() => ({
+    range: { start: 0, end: 60 },
+    windows: [
+      { clip, path: 'D:/film_part1.mxf', start: 100, end: 130, placement: { in: 100, out: 130, offset: 0, speed: 1, reverse: false } },
+      { clip: otherClip, path: 'D:/film_part2.mxf', start: 0, end: 30, placement: { in: 0, out: 30, offset: 30, speed: 1, reverse: false } },
+    ],
+    fps: 24,
+    dropFrame: false,
+  }));
+  window.subtool.previewScreenTextFrame = vi.fn(async ({ path, time }) => ({
+    previewJpeg: Buffer.from(`jpeg:${path}@${time.toFixed(2)}`).toString('base64'),
+    previewTime: time,
+  }));
+  window.subtool.cancelScreenText = vi.fn(async () => true);
+
+  try {
+    await openDialog(clip, () => true);
+    element('ocrCropFrame').click();
+    await vi.waitFor(() => expect(window.subtool.previewScreenTextFrame).toHaveBeenCalledTimes(1));
+
+    // 初次開啟優先落於目前播放點 12.4s -> 對應第一段來源 112.4s
+    expect(window.subtool.previewScreenTextFrame.mock.lastCall[0]).toMatchObject({
+      path: 'D:/film_part1.mxf',
+      time: 112.4,
+    });
+    expect(element('ocrPreviewFrame').hidden).toBe(false);
+    expect(element('ocrPreviewScrubber').hidden).toBe(false);
+    expect(element('ocrPreviewSlider').min).toBe('0');
+    expect(element('ocrPreviewSlider').max).toBe('60');
+    expect(element('ocrPreviewSlider').valueAsNumber).toBeCloseTo(12.4, 3);
+    expect(element('ocrPreviewTimeLabel').textContent).toContain('00:00:12:');
+
+    // 設定框選區域後滑動至第二段（45s -> film_part2.mxf 15s），框選框仍保持顯示且位置一致
+    element('ocrUseRegion').checked = true;
+    element('ocrUseRegion').dispatchEvent(new Event('change'));
+    element('ocrRegion0').value = '10';
+    element('ocrRegion1').value = '78';
+    element('ocrRegion2').value = '80';
+    element('ocrRegion3').value = '16';
+    element('ocrRegion0').dispatchEvent(new Event('input'));
+
+    const slider = element('ocrPreviewSlider');
+    slider.value = '45';
+    slider.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(window.subtool.previewScreenTextFrame).toHaveBeenCalledTimes(2));
+    expect(window.subtool.previewScreenTextFrame.mock.lastCall[0]).toMatchObject({
+      path: 'D:/film_part2.mxf',
+      time: 15,
+    });
+    expect(element('ocrPreviewTimeLabel').textContent).toContain('00:00:45:00');
+    expect(element('ocrRegionRect').hidden).toBe(false);
+    expect(element('ocrRegionRect').style.top).toBe('78%');
+
+    // 點擊 +5 秒微調按鈕 -> 推進到 50s（來源 20s）
+    const plus5 = [...document.querySelectorAll('.ocr-preview-step')].find(btn => btn.dataset.step === '5');
+    plus5.click();
+    await vi.waitFor(() => expect(window.subtool.previewScreenTextFrame).toHaveBeenCalledTimes(3));
+    expect(window.subtool.previewScreenTextFrame.mock.lastCall[0]).toMatchObject({
+      path: 'D:/film_part2.mxf',
+      time: 20,
+    });
+    expect(slider.valueAsNumber).toBe(50);
+
+    // 切換辨識範圍時自動收合預覽與時間軸滑桿
+    element('ocrScope').value = 'all';
+    element('ocrScope').dispatchEvent(new Event('change'));
+    expect(element('ocrPreviewFrame').hidden).toBe(true);
+    expect(element('ocrPreviewScrubber').hidden).toBe(true);
+  } finally {
+    delete Media.displayTime;
+  }
+});
+
+it('依專案 FPS 顯示 MAX／MID／MIN 快速取樣檔位按鈕，點擊可一鍵對齊 24 FPS 逐格或半格取樣並送出', async () => {
+  recognizeClipText.mockReturnValue(new Promise(() => {}));
+  getScreenTextPlan.mockImplementation((target, scope) => ({
+    range: { start: 0, end: 10 },
+    windows: [{ clip: target }],
+    fps: scope === 'export' ? 29.97 : 24,
+    dropFrame: false,
+  }));
+
+  await openDialog(clip, () => true);
+  const buttons = [...document.querySelectorAll('#ocrSamplePresets .ocr-fps-preset')];
+  expect(buttons.map(b => b.textContent)).toEqual(['MAX 24', 'MID 12', 'MIN 2']);
+  expect(element('ocrSampleFpsHint').textContent).toContain('未整除 24 FPS');
+
+  // 點擊 MID 12
+  buttons[1].click();
+  expect(element('ocrSampleFps').valueAsNumber).toBe(12);
+  expect(buttons[1].getAttribute('aria-pressed')).toBe('true');
+  expect(element('ocrSampleFpsHint').textContent).toContain('半格率');
+
+  // 點擊 MAX 24
+  buttons[0].click();
+  expect(element('ocrSampleFps').valueAsNumber).toBe(24);
+  expect(buttons[0].getAttribute('aria-pressed')).toBe('true');
+  expect(element('ocrSampleFpsHint').textContent).toContain('逐格對齊');
+
+  // 切換至 29.97 FPS 範圍時按鈕標籤同步更新
+  element('ocrScope').value = 'export';
+  element('ocrScope').dispatchEvent(new Event('change'));
+  expect(buttons.map(b => b.textContent)).toEqual(['MAX 29.97', 'MID 14.99', 'MIN 2']);
+
+  // 切回 24 FPS 並以 MAX 24 啟動辨識
+  element('ocrScope').value = 'clip';
+  element('ocrScope').dispatchEvent(new Event('change'));
+  buttons[0].click();
+  element('ocrProvider').value = 'local';
+  element('ocrProvider').dispatchEvent(new Event('change'));
+  element('ocrStart').click();
+  await tick();
+  expect(recognizeClipText).toHaveBeenCalledTimes(1);
+  expect(recognizeClipText.mock.lastCall[1]).toMatchObject({
+    provider: 'local',
+    sampleFps: 24,
+  });
+});

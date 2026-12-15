@@ -369,7 +369,7 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
     let active = null;
 
     for (const frame of frames) {
-      const step = Math.max(0.02, Number(frame.step) || 0.1);
+      const step = Math.max(0.005, Number(frame.step) || 0.1);
       const fStart = clamp(frame.time, start, end);
       const fEnd = clamp(frame.time + step, start, end);
       if (!(fEnd > fStart)) continue;

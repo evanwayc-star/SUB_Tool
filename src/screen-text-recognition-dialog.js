@@ -2,6 +2,7 @@ import { $, setEnterDefault } from './dom.js';
 import { openModal, showToast } from './ui.js';
 import { escapeHTML } from './util.js';
 import { State } from './state.js';
+import { Media } from './media.js';
 import { secToEncore } from './time.js';
 import { getScreenTextPlan, screenTextTrialPlan } from './screen-text-recognition.js';
 import { openRecognitionReview } from './recognition-review.js';
@@ -11,7 +12,7 @@ import {
   resolveScreenTextPartial, setScreenTextDialogOpen, startScreenTextSession,
 } from './screen-text-session.js';
 import { SCREEN_TEXT_MODELS as modelOptions, SCREEN_TEXT_DEFAULT_MODELS as defaultModels,
-  SCREEN_TEXT_DEFAULTS } from '../shared/screen-text-options.cjs';
+  SCREEN_TEXT_DEFAULTS, SCREEN_TEXT_MAX_SAMPLE_FPS, computeFpsAlignedSampleTiers } from '../shared/screen-text-options.cjs';
 const languageNames = { auto:'自動判斷', zh:'中文', en:'英文', ja:'日文', ko:'韓文' };
 const localModelLabels = {
   'ppocr-v5-gpu': 'PP-OCRv5 + OpenCV 視覺增強（預設・GPU 加速）',
@@ -110,8 +111,16 @@ function openSettings(source, settings, failure = '') {
         <p id="ocrKeyStatus" class="asr-helper" role="status">正在讀取設定…</p>
       </div>
       <div class="asr-field ocr-setting-half">
-        <label for="ocrSampleFps">每秒取樣張數</label>
-        <input id="ocrSampleFps" type="number" min="0.1" max="10" step="any" required value="${settings.sampleFps}">
+        <div class="asr-field-heading ocr-fps-heading">
+          <label for="ocrSampleFps">每秒取樣張數</label>
+          <div class="ocr-fps-presets" id="ocrSamplePresets" role="group" aria-label="依 FPS 快速切換取樣檔位">
+            <button type="button" class="asr-compact-button ocr-fps-preset" data-tier="max"></button>
+            <button type="button" class="asr-compact-button ocr-fps-preset" data-tier="mid"></button>
+            <button type="button" class="asr-compact-button ocr-fps-preset" data-tier="min"></button>
+          </div>
+        </div>
+        <input id="ocrSampleFps" type="number" min="0.1" max="${SCREEN_TEXT_MAX_SAMPLE_FPS}" step="any" required value="${settings.sampleFps}" aria-describedby="ocrSampleFpsHint">
+        <p id="ocrSampleFpsHint" class="asr-helper"></p>
       </div>
       <div class="asr-field ocr-setting-half">
         <label for="ocrFrameWidth">送出畫面寬度</label>
@@ -128,6 +137,21 @@ function openSettings(source, settings, failure = '') {
         <button type="button" id="ocrCropFrame" class="asr-compact-button">畫面框選</button>
         <p id="ocrPlanInfo" class="asr-helper" role="status"></p><div class="ocr-region-frame" id="ocrPreviewFrame" hidden>
         <img id="ocrPreviewImage" draggable="false" alt="來源實際取樣畫格"><div id="ocrRegionRect" hidden></div></div>
+        <div class="ocr-preview-scrubber" id="ocrPreviewScrubber" hidden>
+          <div class="ocr-preview-scrubber-row">
+            <label class="ocr-sr-only" for="ocrPreviewSlider">預覽畫格時間軸</label>
+            <input type="range" id="ocrPreviewSlider" class="ocr-preview-slider" min="0" max="1" step="0.04" value="0">
+          </div>
+          <div class="ocr-preview-scrubber-meta">
+            <output id="ocrPreviewTimeLabel" for="ocrPreviewSlider"></output>
+            <div class="ocr-preview-step-group" role="group" aria-label="預覽時間微調">
+              <button type="button" class="asr-compact-button ocr-preview-step" data-step="-5">−5 秒</button>
+              <button type="button" class="asr-compact-button ocr-preview-step" data-step="-1">−1 秒</button>
+              <button type="button" class="asr-compact-button ocr-preview-step" data-step="1">+1 秒</button>
+              <button type="button" class="asr-compact-button ocr-preview-step" data-step="5">+5 秒</button>
+            </div>
+          </div>
+        </div>
       </details>
       <p id="ocrAccuracyHelp" class="asr-helper"></p>
       <p id="ocrPrivacyHelp" class="asr-helper">取樣畫面送至雲端供應商按量計費；金鑰本機加密儲存。</p>
@@ -144,8 +168,55 @@ function openSettings(source, settings, failure = '') {
   const scope = $('ocrScope');
   const error = $('ocrError');
   const modelDrafts = {};
-  let planning=null,drawOnImage=false;
+  let activePlanFps = clip?.fps || State.fps || 24;
+  const samplePresetButtons = [...document.querySelectorAll('#ocrSamplePresets .ocr-fps-preset')];
+  const sampleFpsHint = $('ocrSampleFpsHint');
+  function updateSampleFpsTiers() {
+    const tiers = computeFpsAlignedSampleTiers(activePlanFps);
+    const current = rate.valueAsNumber;
+    let matchedTier = null;
+    for (const btn of samplePresetButtons) {
+      const spec = tiers[btn.dataset.tier];
+      if (!spec) continue;
+      btn.textContent = spec.label;
+      btn.dataset.fpsValue = String(spec.value);
+      btn.disabled = loading || starting;
+      const active = Number.isFinite(current) && Math.abs(current - spec.value) < 0.015;
+      btn.setAttribute('aria-pressed', String(active));
+      if (active) matchedTier = spec.tier;
+    }
+    if (!sampleFpsHint) return;
+    if (matchedTier === 'max') {
+      sampleFpsHint.textContent = `逐格對齊（${tiers.nominalFps} FPS）：時間碼精準貼齊硬字幕格。`;
+    } else if (matchedTier === 'mid') {
+      sampleFpsHint.textContent = `半格率（${tiers.nominalFps} FPS ÷ 2）：每 2 格取樣，兼顧速度與 ±1 格精度。`;
+    } else if (matchedTier === 'min') {
+      sampleFpsHint.textContent = `快速初掃（每秒 ${tiers.min.value} 張）：適合長片快速抓字稿。`;
+    } else if (Number.isFinite(current) && current > 0) {
+      const stride = tiers.exactFps / current;
+      const roundedStride = Math.round(stride);
+      if (roundedStride >= 1 && Math.abs(stride - roundedStride) < 0.02) {
+        sampleFpsHint.textContent = `已對齊 ${tiers.nominalFps} FPS（每 ${roundedStride} 格取樣 1 張）。`;
+      } else {
+        sampleFpsHint.textContent = `目前未整除 ${tiers.nominalFps} FPS，點 MAX／MID 可精準對齊影格時碼。`;
+      }
+    } else {
+      sampleFpsHint.textContent = '';
+    }
+  }
+  samplePresetButtons.forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (loading || starting || !btn.dataset.fpsValue) return;
+      rate.value = btn.dataset.fpsValue;
+      rate.setCustomValidity('');
+      invalidatePreview();
+      updateSampleFpsTiers();
+    });
+  });
+  rate.addEventListener('input', updateSampleFpsTiers);
+  let planning=null,drawOnImage=false,previewPlan=null,scrubTimer=null,scrubWork=null,scrubPendingExit=null;
   const useRegion=$('ocrUseRegion'),regionFields=$('ocrRegionFields'),regionInputs=[0,1,2,3].map(index=>$('ocrRegion'+index));
+  const previewScrubber=$('ocrPreviewScrubber'),previewSlider=$('ocrPreviewSlider'),previewTimeLabel=$('ocrPreviewTimeLabel');
   const updateRegion=()=>{regionFields.hidden=!useRegion.checked;$('ocrRegionRect').hidden=!drawOnImage||!useRegion.checked;};
   function setRegion(rect){
     useRegion.checked=!!rect;
@@ -165,13 +236,100 @@ function openSettings(source, settings, failure = '') {
     const [x,y,w,h]=regionInputs.map(input=>input.valueAsNumber);
     Object.assign(rect.style,{left:x+'%',top:y+'%',width:w+'%',height:h+'%'});
   }
+  function clearScrubTimer(){if(scrubTimer!==null){clearTimeout(scrubTimer);scrubTimer=null;}}
+  function cancelScrub(){
+    clearScrubTimer();
+    const work=scrubWork;scrubWork=null;
+    if(work?.id)void window.subtool.cancelScreenText?.(work.id).catch(()=>{});
+    return scrubPendingExit;
+  }
   function cancelPlan(){
+    cancelScrub();
     const work=planning;planning=null;
     if(work?.id)void window.subtool.cancelScreenText?.(work.id).catch(()=>{});
     return pendingPreviewExit;
   }
   function invalidatePreview(){
-    cancelPlan();drawOnImage=false;$('ocrPreviewFrame').hidden=true;$('ocrPlanInfo').textContent='';
+    cancelPlan();drawOnImage=false;previewPlan=null;
+    $('ocrPreviewFrame').hidden=true;previewScrubber.hidden=true;$('ocrPlanInfo').textContent='';
+  }
+  function resolvePreviewTarget(plan, timelineTime){
+    const windows=plan?.windows||[];
+    if(!windows.length)return null;
+    const clamped=Math.max(plan.range.start,Math.min(plan.range.end,timelineTime));
+    let best=null,bestDistance=Infinity;
+    for(const item of windows){
+      const pl=item.placement;
+      const inT=Number.isFinite(pl?.in)?pl.in:(Number.isFinite(item.start)?item.start:0);
+      const outT=Number.isFinite(pl?.out)?pl.out:(Number.isFinite(item.end)?item.end:inT);
+      const speed=Number.isFinite(pl?.speed)&&pl.speed>0?pl.speed:1;
+      const span=Math.max(0,(outT-inT)/speed);
+      const tlStart=Number.isFinite(pl?.offset)?pl.offset:plan.range.start;
+      const tlEnd=tlStart+span;
+      const dist=clamped<tlStart?tlStart-clamped:(clamped>tlEnd?clamped-tlEnd:0);
+      if(dist<bestDistance){
+        bestDistance=dist;
+        const local=Math.max(0,Math.min(span,clamped-tlStart));
+        const rawSource=pl?.reverse?(outT-local*speed):(inT+local*speed);
+        const srcMin=Number.isFinite(item.start)?item.start:inT;
+        const srcMax=Number.isFinite(item.end)?item.end:outT;
+        const sourceTime=Math.max(srcMin,Math.min(srcMax,rawSource));
+        best={path:item.path,sourceTime,timelineTime:clamped};
+        if(dist===0)break;
+      }
+    }
+    return best;
+  }
+  function syncSliderDisplay(plan, timelineTime){
+    if(!plan||!previewSlider)return;
+    const min=plan.range.start,max=plan.range.end;
+    const value=Math.max(min,Math.min(max,Number.isFinite(timelineTime)?timelineTime:min));
+    const fps=plan.fps||State.fps||24;
+    previewSlider.min=String(min);
+    previewSlider.max=String(max);
+    previewSlider.step=String(Math.max(0.01,1/fps));
+    previewSlider.value=String(value);
+    previewSlider.style.setProperty('--attr-min',String(min));
+    previewSlider.style.setProperty('--attr-max',String(max));
+    previewSlider.style.setProperty('--control-value',String(value));
+    const tc=secToEncore(value,fps,!!plan.dropFrame);
+    const label=`${tc}（${value.toFixed(2)} 秒）`;
+    previewSlider.setAttribute('aria-valuetext',label);
+    if(previewTimeLabel)previewTimeLabel.textContent=label;
+  }
+  async function scrubPreviewFrame(timelineTime, { announceDragHint=false } = {}){
+    if(loading||starting||!previewPlan||!window.subtool.previewScreenTextFrame)return;
+    const target=resolvePreviewTarget(previewPlan,timelineTime);
+    if(!target?.path)return;
+    syncSliderDisplay(previewPlan,target.timelineTime);
+    const previous=cancelScrub();
+    const work={id:crypto.randomUUID()};scrubWork=work;
+    const info=$('ocrPlanInfo');
+    try{
+      if(previous)await previous;
+      if(scrubWork!==work||!session.isCurrent()||!ownsWorkspace())return;
+      const responsePromise=window.subtool.previewScreenTextFrame({
+        requestId:work.id,path:target.path,time:target.sourceTime,
+        frameWidth:Math.min(Number(width.value)||960,960),
+      });
+      const exited=responsePromise.then(()=>{},()=>{});
+      scrubPendingExit=exited;
+      let response;
+      try{response=await responsePromise;}finally{if(scrubPendingExit===exited)scrubPendingExit=null;}
+      if(scrubWork!==work||!session.isCurrent()||!ownsWorkspace())return;
+      if(response?.previewJpeg){
+        drawOnImage=true;
+        $('ocrPreviewFrame').hidden=false;
+        $('ocrPreviewImage').src='data:image/jpeg;base64,'+response.previewJpeg;
+        previewScrubber.hidden=!(previewPlan.range.end>previewPlan.range.start);
+        if(announceDragHint){
+          info.textContent=`在畫面上拖曳框選區域，或滑動下方時間軸切換畫格。來源 ${target.sourceTime.toFixed(2)} 秒`;
+        }
+        updateRegion();draw();
+      }
+    }catch(e){
+      if(scrubWork===work&&session.isCurrent()&&!/已取消/.test(e?.message||''))info.textContent=e.message;
+    }finally{if(scrubWork===work)scrubWork=null;}
   }
   const ocrRequest=()=>({provider:provider.value,model:model.value===customModelOption?customModel.value.trim():model.value,
     sourceLang:language.value,samplesPerSecond:rate.valueAsNumber,frameWidth:Number(width.value),smartAccuracy:smart.checked,
@@ -179,6 +337,23 @@ function openSettings(source, settings, failure = '') {
   async function preview(drawRegion){
     if(loading||starting)return;
     const previous=cancelPlan(),info=$('ocrPlanInfo');
+    if(drawRegion && window.subtool.previewScreenTextFrame){
+      const work={};planning=work;info.textContent='正在擷取預覽畫格…';
+      try{
+        if(previous)await previous;
+        if(planning!==work||!session.isCurrent()||!ownsWorkspace())return;
+        const plan=$('ocrResultMode').value==='trial'?screenTextTrialPlan(clip,scope.value):getScreenTextPlan(clip,scope.value);
+        previewPlan=plan;
+        const cursor=Media.displayTime?.();
+        const initialTime=Number.isFinite(cursor)&&cursor>=plan.range.start&&cursor<=plan.range.end
+          ? cursor
+          : Math.min(plan.range.end,plan.range.start+Math.min(1.5,(plan.range.end-plan.range.start)*0.5));
+        planning=null;
+        await scrubPreviewFrame(initialTime,{announceDragHint:true});
+      }catch(e){if(planning===work&&session.isCurrent())info.textContent=e.message;}
+      finally{if(planning===work)planning=null;}
+      return;
+    }
     if(!window.subtool.planScreenText){info.textContent='目前的桌面版本無法提供本機預覽。';return;}
     const work={};planning=work;info.textContent='正在本機擷取與計算…';
     try{
@@ -199,8 +374,21 @@ function openSettings(source, settings, failure = '') {
         if(!previewImage&&response.previewJpeg){previewImage=response.previewJpeg;previewTime=response.previewTime;}
       }
       drawOnImage=drawRegion;
+      previewPlan=plan;
       $('ocrPreviewFrame').hidden=!previewImage;
       if(previewImage)$('ocrPreviewImage').src='data:image/jpeg;base64,'+previewImage;
+      const canScrub=Boolean(previewImage && window.subtool.previewScreenTextFrame && plan.range.end>plan.range.start);
+      previewScrubber.hidden=!canScrub;
+      if(canScrub){
+        const firstWin=plan.windows[0];
+        const firstOffset=Number.isFinite(firstWin?.placement?.offset)?firstWin.placement.offset:plan.range.start;
+        const firstIn=Number.isFinite(firstWin?.placement?.in)?firstWin.placement.in:(Number.isFinite(firstWin?.start)?firstWin.start:0);
+        const speed=Number.isFinite(firstWin?.placement?.speed)&&firstWin.placement.speed>0?firstWin.placement.speed:1;
+        const initialTl=Number.isFinite(previewTime)
+          ? Math.max(plan.range.start,Math.min(plan.range.end,firstOffset+Math.max(0,(previewTime-firstIn)/speed)))
+          : plan.range.start;
+        syncSliderDisplay(plan,initialTl);
+      }
       info.textContent=(drawRegion
         ? '在畫面上拖曳，或輸入左、上、寬、高百分比。'
         : screenTextPlanLabel(totals) + (provider.value === 'local' ? '。全程本機離線運算，免雲端費用。' : '。尚未送雲端，實際費用依供應商計費。'))
@@ -210,6 +398,27 @@ function openSettings(source, settings, failure = '') {
     finally{if(planning===work)planning=null;}
   }
   $('ocrPlan').onclick=()=>preview(false);$('ocrCropFrame').onclick=()=>preview(true);
+  previewSlider.addEventListener('input',()=>{
+    if(!previewPlan)return;
+    const next=previewSlider.valueAsNumber;
+    syncSliderDisplay(previewPlan,next);
+    clearScrubTimer();
+    scrubTimer=setTimeout(()=>{scrubTimer=null;void scrubPreviewFrame(next,{announceDragHint:true});},90);
+  });
+  previewSlider.addEventListener('change',()=>{
+    if(!previewPlan)return;
+    clearScrubTimer();
+    void scrubPreviewFrame(previewSlider.valueAsNumber,{announceDragHint:true});
+  });
+  previewScrubber.querySelectorAll('.ocr-preview-step').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      if(!previewPlan)return;
+      const delta=Number(btn.dataset.step)||0;
+      const next=Math.max(previewPlan.range.start,Math.min(previewPlan.range.end,previewSlider.valueAsNumber+delta));
+      clearScrubTimer();
+      void scrubPreviewFrame(next,{announceDragHint:true});
+    });
+  });
   useRegion.onchange=()=>{cancelPlan();updateRegion();draw();};regionInputs.forEach(input=>input.oninput=()=>{cancelPlan();draw();});
   const img=$('ocrPreviewImage');
   let press;
@@ -261,6 +470,7 @@ function openSettings(source, settings, failure = '') {
     smart.checked = value.smartAccuracy;
     $('ocrContentMode').value=value.contentMode==='variety'?'variety':'faithful';
     setRegion(value.region);
+    updateSampleFpsTiers();
   }
   applySettings(settings);
   scope.value = settings.scope;
@@ -389,6 +599,8 @@ function openSettings(source, settings, failure = '') {
         defaults.hidden = unset.length === 0;
       }
       const plan = $('ocrResultMode').value==='trial' ? screenTextTrialPlan(clip,scope.value) : getScreenTextPlan(clip, scope.value);
+      if (Number.isFinite(plan.fps) && plan.fps > 0) activePlanFps = plan.fps;
+      updateSampleFpsTiers();
       if (scope.value !== 'clip') {
         const clipCount = new Set(plan.windows.map(window => window.clip)).size;
         sourceLabel.textContent = `${clipCount} 個影片片段`;
@@ -403,6 +615,7 @@ function openSettings(source, settings, failure = '') {
       scopeError.textContent = err.message || '這個範圍沒有可辨識的影片。';
       scopeError.hidden = false;
       $('ocrStart').disabled = true;
+      updateSampleFpsTiers();
       return false;
     }
   }
@@ -437,6 +650,7 @@ function openSettings(source, settings, failure = '') {
     $('ocrStart').disabled = true;
     controls.forEach(control => { control.disabled = true; });
     scope.disabled = true;
+    updateSampleFpsTiers();
     try {
       if(previousPreview)await previousPreview;
       if(!session.isCurrent()||!ownsWorkspace())return;

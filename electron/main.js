@@ -2003,6 +2003,11 @@ ipcMain.handle('ocr:plan', (event, request) => {
   requireReadablePath('ocr:plan', request?.path);
   return screenTextRuntime.recognize(event.sender, request, true);
 });
+ipcMain.handle('ocr:preview-frame', (event, request) => {
+  if (!isMainWindowSender(event) || _isAppQuitting) throw new Error('無法在此視窗擷取預覽畫格');
+  requireReadablePath('ocr:preview-frame', request?.path);
+  return screenTextRuntime.capturePreviewFrame(event.sender, request);
+});
 ipcMain.handle('ocr:cancel', (event, requestId, keepPartial) =>
   isMainWindowSender(event) && screenTextRuntime.cancel(event.sender, requestId, keepPartial === true));
 

@@ -128,7 +128,7 @@ fn execute(req: Request) -> Result<(), String> {
         || !req.end.is_finite()
         || req.start < 0.0
         || req.end <= req.start
-        || !(0.1..=10.0).contains(&req.samples_per_second)
+        || !(0.1..=120.0).contains(&req.samples_per_second)
         || !(320..=1920).contains(&req.frame_width)
     {
         return Err("辨識範圍、取樣率或影像寬度無效。".into());

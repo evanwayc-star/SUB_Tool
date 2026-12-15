@@ -24,6 +24,7 @@ const {
   groupFrameLinesBySlot,
   stitchLocalCaptionTimeline,
 } = require('./vision-opencv-ops');
+const { resolveExactSampleFps } = require('../shared/screen-text-options.cjs');
 
 const LOCAL_ENGINE_CACHE_VERSION = 'subtool-local-ppocrv5-opencv-v1';
 const WINDOW_SECONDS = 8.0;
@@ -37,9 +38,9 @@ function evenDim(n) {
   return v % 2 === 0 ? v : v - 1;
 }
 
-function runProcessBuffer(exe, args, { onSpawn, maxBytes = 16 * 1024 * 1024 } = {}) {
+function runProcessBuffer(exe, args, { onSpawn, maxBytes = 16 * 1024 * 1024, spawnChild = spawn } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnChild(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     onSpawn?.(child);
     const chunks = [];
     let total = 0;
@@ -82,14 +83,20 @@ function targetDimensions(srcWidth, srcHeight, maxWidth) {
   };
 }
 
-function buildWindows(start, end) {
+function buildWindows(start, end, exactFps = 10) {
+  const safeFps = Number.isFinite(exactFps) && exactFps > 0 ? exactFps : 10;
+  const framesPerWindow = Math.max(8, Math.round(WINDOW_SECONDS * safeFps));
+  const winSpan = framesPerWindow / safeFps;
+  const halfStep = 0.5 / safeFps;
   const windows = [];
-  let cursor = start;
   let index = 0;
-  while (cursor < end - 1e-6) {
-    const winEnd = Math.min(end, cursor + WINDOW_SECONDS);
-    windows.push({ index: index++, start: cursor, end: winEnd });
-    cursor = winEnd;
+  for (;;) {
+    const winStart = start + index * winSpan;
+    if (winStart >= end - 1e-6) break;
+    let winEnd = Math.min(end, start + (index + 1) * winSpan);
+    if (end - winEnd > 0 && end - winEnd <= halfStep) winEnd = end;
+    windows.push({ index: index++, start: winStart, end: winEnd });
+    if (winEnd >= end - 1e-6) break;
   }
   return windows;
 }
@@ -140,11 +147,60 @@ async function writeCachedWindow(filePath, payload) {
 }
 
 /**
- * 以 FFmpeg 串流讀取一個視窗內的所有 RGB24 取樣畫格。
- * 預設採多核 CPU 軟解：避免 Windows `-hwaccel auto`（DXVA2）在多 slice（>32）
- * 螢幕錄影 H.264 上靜默凍結 P 幀，且省略 GPU→CPU 回傳開銷。
+ * O(1) 低記憶體串流字幕區段聚合器：
+ * - 無文字候選格不保留任何 RGB 緩衝（0 bytes）
+ * - 有文字候選的連續穩定區段僅保留首／中／尾代表格供時序中位數去噪，避免 24~60 FPS 逐格取樣佔用數 GB 記憶體
  */
-function extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, width, height, { useHwaccel = false, onSpawn } = {}) {
+function createStreamingRunAggregator(width, height, region) {
+  const runs = [];
+  let frameCount = 0;
+  return {
+    pushFrame(frame) {
+      const fi = frameCount++;
+      const sig = computeSubtitleFrameSignature(frame, width, height, region);
+      const prev = runs.at(-1);
+      if (prev && isSubtitleSignatureUnchanged(prev.sig, sig)) {
+        prev.endIdx = fi;
+        if (prev.sig.hasTextCandidate) {
+          const rel = fi - prev.startIdx;
+          prev.lastRgb = frame;
+          if (rel === 1) {
+            prev.midRgb = frame;
+            prev.candRgb = frame;
+            prev.candRel = 1;
+          } else {
+            if (rel >= prev.candRel + Math.max(1, Math.floor(rel / 4))) {
+              prev.midRgb = prev.candRgb;
+            }
+            if ((rel & (rel - 1)) === 0) {
+              prev.candRgb = frame;
+              prev.candRel = rel;
+            }
+          }
+        }
+        return;
+      }
+      runs.push({
+        startIdx: fi,
+        endIdx: fi,
+        sig,
+        firstRgb: sig.hasTextCandidate ? frame : null,
+        midRgb: sig.hasTextCandidate ? frame : null,
+        lastRgb: sig.hasTextCandidate ? frame : null,
+        candRgb: sig.hasTextCandidate ? frame : null,
+        candRel: 0,
+      });
+    },
+    finish() {
+      for (const r of runs) {
+        r.candRgb = null;
+      }
+      return { runs, frameCount };
+    },
+  };
+}
+
+function streamWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fpsFilter, width, height, onFrame, { useHwaccel = false, onSpawn } = {}) {
   return new Promise((resolve, reject) => {
     const frameBytes = width * height * 3;
     const args = [
@@ -153,7 +209,7 @@ function extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, wi
       '-ss', winStart.toFixed(6),
       '-t', winDur.toFixed(6),
       '-i', videoPath,
-      '-vf', `fps=${fps},scale=${width}:${height}:flags=bicubic`,
+      '-vf', `fps=${fpsFilter},scale=${width}:${height}:flags=bicubic`,
       '-pix_fmt', 'rgb24',
       '-f', 'rawvideo',
       'pipe:1',
@@ -161,7 +217,6 @@ function extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, wi
     const child = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     onSpawn?.(child);
 
-    const frames = [];
     let carry = Buffer.alloc(0);
     let stderr = '';
 
@@ -169,18 +224,45 @@ function extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, wi
       carry = carry.length ? Buffer.concat([carry, chunk]) : chunk;
       while (carry.length >= frameBytes) {
         const frame = Uint8Array.prototype.slice.call(carry, 0, frameBytes);
-        frames.push(frame);
         carry = carry.subarray(frameBytes);
+        onFrame(frame);
       }
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
     child.once('error', reject);
     child.once('close', code => {
-      if (code === 0) resolve(frames);
+      if (code === 0) resolve();
       else reject(new Error(stderr.trim() || `FFmpeg 擷取取樣畫格失敗 (code=${code})`));
     });
   });
+}
+
+/**
+ * 以 FFmpeg 串流讀取一個視窗內的所有 RGB24 取樣畫格（保留相容測試入口）。
+ * 預設採多核 CPU 軟解：避免 Windows `-hwaccel auto`（DXVA2）在多 slice（>32）
+ * 螢幕錄影 H.264 上靜默凍結 P 幀，且省略 GPU→CPU 回傳開銷。
+ */
+async function extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fps, width, height, opts = {}) {
+  const frames = [];
+  const { ratio } = resolveExactSampleFps(fps);
+  await streamWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, ratio, width, height, frame => frames.push(frame), opts);
+  return frames;
+}
+
+async function streamWindowSubtitleRuns(ffmpegPath, videoPath, winStart, winDur, fpsRatio, width, height, region, opts = {}) {
+  const runOnce = async useHwaccel => {
+    const agg = createStreamingRunAggregator(width, height, region);
+    await streamWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fpsRatio, width, height, f => agg.pushFrame(f), { ...opts, useHwaccel });
+    return agg.finish();
+  };
+  if (!opts?.useHwaccel) return runOnce(false);
+  try {
+    return await runOnce(true);
+  } catch (err) {
+    if (opts?.isCancelled?.()) throw err;
+    return runOnce(false);
+  }
 }
 
 async function extractWindowRgbFramesWithFallback(ffmpegPath, videoPath, winStart, winDur, fps, width, height, opts) {
@@ -195,21 +277,33 @@ async function extractWindowRgbFramesWithFallback(ffmpegPath, videoPath, winStar
   }
 }
 
-async function extractPreviewJpegBase64(ffmpegPath, videoPath, previewTime, width, height, onSpawn) {
-  const buf = await runProcessBuffer(ffmpegPath, [
-    '-hide_banner', '-loglevel', 'error',
-    '-ss', previewTime.toFixed(6),
-    '-i', videoPath,
-    '-frames:v', '1',
-    '-vf', `scale=${width}:${height}:flags=bicubic`,
-    '-q:v', '3',
-    '-f', 'image2pipe',
-    '-vcodec', 'mjpeg',
-    'pipe:1',
-  ], { onSpawn, maxBytes: 4 * 1024 * 1024 });
-  const b64 = buf.toString('base64');
-  if (!b64.startsWith('/9j/')) throw new Error('無法擷取有效的本機預覽 JPEG 畫格');
-  return b64;
+async function extractPreviewJpegBase64(ffmpegPath, videoPath, previewTime, width, height, onSpawn, { spawnChild = spawn } = {}) {
+  const maxWidth = Math.max(320, Math.min(1920, Math.round(Number(width) || 960)));
+  const vf = width && height
+    ? `scale=${width}:${height}:flags=bicubic`
+    : `scale='min(iw,${maxWidth})':-2:flags=bicubic`;
+  const runAt = async time => {
+    const buf = await runProcessBuffer(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error',
+      '-ss', Math.max(0, time).toFixed(6),
+      '-i', videoPath,
+      '-frames:v', '1',
+      '-vf', vf,
+      '-q:v', '3',
+      '-f', 'image2pipe',
+      '-vcodec', 'mjpeg',
+      'pipe:1',
+    ], { onSpawn, maxBytes: 4 * 1024 * 1024, spawnChild });
+    const b64 = buf.toString('base64');
+    return b64.startsWith('/9j/') ? b64 : null;
+  };
+  const direct = await runAt(previewTime);
+  if (direct) return direct;
+  if (previewTime > 0.08) {
+    const fallback = await runAt(Math.max(0, previewTime - 0.12));
+    if (fallback) return fallback;
+  }
+  throw new Error('無法擷取有效的本機預覽 JPEG 畫格');
 }
 
 /**
@@ -229,8 +323,9 @@ async function runLocalScreenTextJob({
   isSavingPartial,
   registerChild,
 }) {
-  const windows = buildWindows(request.start, request.end);
-  const step = 1 / request.samplesPerSecond;
+  const { rate: exactSampleFps, ratio: sampleFpsRatio } = resolveExactSampleFps(request.samplesPerSecond);
+  const windows = buildWindows(request.start, request.end, exactSampleFps);
+  const step = 1 / exactSampleFps;
   let cachedCount = 0;
   const cachePaths = windows.map(win => {
     const p = windowCacheFile(cacheDir, request, sourceEvidence, win);
@@ -241,7 +336,7 @@ async function runLocalScreenTextJob({
   const srcDims = await probeVideoDimensions(ffprobePath, request.path, registerChild);
   if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
   const dims = targetDimensions(srcDims.width, srcDims.height, request.frameWidth);
-  const totalSampledFrames = Math.max(1, Math.ceil((request.end - request.start) * request.samplesPerSecond));
+  const totalSampledFrames = Math.max(1, Math.ceil((request.end - request.start) * exactSampleFps - 1e-6));
 
   if (planOnly) {
     const previewTime = Math.min(request.end, request.start + Math.min(0.5, (request.end - request.start) * 0.5));
@@ -313,43 +408,35 @@ async function runLocalScreenTextJob({
       // maxNewRequests === 0 代表僅讀取既有快取
     } else {
       const winDur = win.end - win.start;
-      const rawFrames = await extractWindowRgbFramesWithFallback(
+      const { runs, frameCount } = await streamWindowSubtitleRuns(
         ffmpegPath,
         request.path,
         win.start,
         winDur,
-        request.samplesPerSecond,
+        sampleFpsRatio,
         dims.width,
         dims.height,
+        request.region,
         { onSpawn: registerChild, isCancelled }
       );
       if (isCancelled?.() || isSavingPartial?.()) break;
 
-      // 1. 計算每張取樣格的 OpenCV 字幕梯度特徵並將連續相同字幕格聚合成穩定區段
-      const signatures = rawFrames.map(rgb => computeSubtitleFrameSignature(rgb, dims.width, dims.height, request.region));
-      const runs = [];
-      for (let i = 0; i < rawFrames.length; i++) {
-        const prev = runs.at(-1);
-        if (prev && isSubtitleSignatureUnchanged(prev.sig, signatures[i])) {
-          prev.endIdx = i;
-        } else {
-          runs.push({ startIdx: i, endIdx: i, sig: signatures[i] });
-        }
-      }
-
-      const windowFrames = new Array(rawFrames.length);
+      const windowFrames = new Array(frameCount);
       let winOcrPasses = 0;
 
-      // 2. 每個穩定字幕區段只執行一次多格時序去噪 ＋ WebGPU PP-OCRv5 推論
+      // 每個穩定字幕區段只執行一次多格時序去噪 ＋ WebGPU PP-OCRv5 推論
       for (const run of runs) {
         if (isCancelled?.() || isSavingPartial?.()) break;
         let events = [];
-        if (run.sig.hasTextCandidate) {
+        if (run.sig.hasTextCandidate && run.midRgb) {
           const spanLen = run.endIdx - run.startIdx + 1;
-          const midIdx = run.startIdx + Math.floor(spanLen / 2);
-          const cleanRgb = spanLen >= 3
-            ? temporalMedianRgb24(rawFrames[run.startIdx], rawFrames[midIdx], rawFrames[run.endIdx])
-            : rawFrames[midIdx];
+          const cleanRgb = spanLen >= 3 && run.firstRgb && run.lastRgb
+            ? temporalMedianRgb24(run.firstRgb, run.midRgb, run.lastRgb)
+            : run.midRgb;
+          // 推論前立即釋放原始 RGB 緩衝，降低高 FPS 視窗峰值記憶體
+          run.firstRgb = null;
+          run.midRgb = null;
+          run.lastRgb = null;
           const crop = rgb24ToRgbaCrop(cleanRgb, dims.width, dims.height, request.region);
           const ocr = await visionGpu.recognizeRgbaFrame({
             rgba: crop.data,
@@ -376,7 +463,8 @@ async function runLocalScreenTextJob({
         }
 
         for (let fi = run.startIdx; fi <= run.endIdx; fi++) {
-          const t = Math.min(win.end, win.start + fi * step);
+          const t = win.start + fi * step;
+          if (t >= win.end - step * 1e-4) break;
           windowFrames[fi] = { time: t, step, events };
         }
       }
@@ -425,6 +513,9 @@ async function runLocalScreenTextJob({
 
 module.exports = {
   LOCAL_ENGINE_CACHE_VERSION,
+  buildWindows,
+  createStreamingRunAggregator,
+  extractPreviewJpegBase64,
   extractWindowRgbFramesWithFallback,
   runLocalScreenTextJob,
 };

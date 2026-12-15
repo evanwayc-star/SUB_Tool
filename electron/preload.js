@@ -173,6 +173,7 @@ contextBridge.exposeInMainWorld('subtool', {
   saveScreenTextSettings: ({provider, model, sourceLang, sampleFps, frameWidth, smartAccuracy, contentMode, region, apiKey}) =>
     ipcRenderer.invoke('ocr:settings-save', {provider, model, sourceLang, sampleFps, frameWidth, smartAccuracy, contentMode, region, apiKey}),
   planScreenText: request => ipcRenderer.invoke('ocr:plan', request),
+  previewScreenTextFrame: request => ipcRenderer.invoke('ocr:preview-frame', request),
   recognizeScreenText: request => ipcRenderer.invoke('ocr:recognize', request),
   cancelScreenText: (requestId, keepPartial = false) => ipcRenderer.invoke('ocr:cancel', requestId, keepPartial === true),
   onScreenTextProgress: callback => {

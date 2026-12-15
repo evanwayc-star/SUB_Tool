@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
 const { validateScreenTextOptions } = require('./screen-text-settings');
 const { SCREEN_TEXT_DEFAULTS } = require('../shared/screen-text-options.cjs');
-const { runLocalScreenTextJob } = require('./local-screen-text-engine');
+const { runLocalScreenTextJob, extractPreviewJpegBase64 } = require('./local-screen-text-engine');
 const { createLocalVisionGpuEngine } = require('./local-vision-gpu');
 
 const MAX_LINE_LENGTH = 32 * 1024 * 1024;
@@ -121,6 +121,7 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
   visionGpu, onProgress, spawnChild = spawn, terminateChild = terminateWorker,
   readSourceEvidence = source => fs.stat(source, { bigint: true }) }) {
   const jobs = new Map();
+  const previewJobs = new Map();
   const abort = () => new Error('已取消畫面文字辨識');
   const resolve = value => typeof value === 'function' ? value() : value;
   let fallbackVisionGpu = null;
@@ -373,12 +374,81 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
     }
   }
 
+  async function capturePreviewFrame(sender, input) {
+    const { path: source, time, requestId, frameWidth = 960 } = input || {};
+    if (typeof source !== 'string' || !path.isAbsolute(source) || source.includes('\0')) throw new Error('缺少影片來源路徑');
+    if (!Number.isFinite(time) || time < 0) throw new Error('預覽時間無效');
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(requestId)) throw new Error('無效的預覽工作編號');
+    if (sender.isDestroyed()) throw abort();
+    const ffmpeg = resolve(ffmpegPath);
+    if (!ffmpeg) throw new Error('找不到 FFmpeg，無法擷取預覽畫格');
+    const previous = previewJobs.get(sender);
+    if (previous) {
+      previous.stop();
+      await previous.closed.catch(() => {});
+    }
+    if (sender.isDestroyed()) throw abort();
+    const children = new Set();
+    let failure = null;
+    const killAll = () => {
+      const pendingKills = [];
+      for (const c of [...children]) {
+        children.delete(c);
+        pendingKills.push(Promise.resolve(terminateChild(c)).catch(() => null));
+      }
+      return Promise.all(pendingKills);
+    };
+    const stop = (error = abort()) => {
+      if (failure) return false;
+      failure = error;
+      void killAll();
+      return true;
+    };
+    const cancelled = () => stop();
+    const navigation = (event, _url, inPlace, mainFrame) => {
+      if ((event.isMainFrame ?? mainFrame) && !(event.isSameDocument ?? inPlace)) stop();
+    };
+    let finishJob;
+    const closed = new Promise(done => { finishJob = done; });
+    const entry = { requestId, stop, cancel: () => stop(), closed };
+    previewJobs.set(sender, entry);
+    sender.once('destroyed', cancelled);
+    sender.once('render-process-gone', cancelled);
+    sender.on('did-start-navigation', navigation);
+    try {
+      await readSourceEvidence(source);
+      if (failure) throw failure;
+      const clampedWidth = Math.max(320, Math.min(1920, Math.round(Number(frameWidth) || 960)));
+      let previewJpeg;
+      try {
+        previewJpeg = await extractPreviewJpegBase64(ffmpeg, source, time, clampedWidth, null, child => {
+          children.add(child);
+          child.once?.('close', () => children.delete(child));
+        }, { spawnChild });
+      } catch (error) {
+        throw failure || error;
+      }
+      await killAll();
+      if (failure) throw failure;
+      return { previewJpeg, previewTime: time };
+    } finally {
+      await killAll();
+      if (previewJobs.get(sender) === entry) previewJobs.delete(sender);
+      sender.removeListener('destroyed', cancelled);
+      sender.removeListener('render-process-gone', cancelled);
+      sender.removeListener('did-start-navigation', navigation);
+      finishJob(null);
+    }
+  }
+
   function cancel(sender, requestId, keepPartial = false) {
     const job = jobs.get(sender);
-    return job && job.requestId === requestId ? job.cancel(keepPartial) : false;
+    if (job && job.requestId === requestId) return job.cancel(keepPartial);
+    const preview = previewJobs.get(sender);
+    return preview && preview.requestId === requestId ? preview.cancel() : false;
   }
   async function cancelAllAndWait() {
-    const pending = [...jobs.values()];
+    const pending = [...jobs.values(), ...previewJobs.values()];
     if (pending.length) {
       for (const job of pending) job.stop();
       let timer;
@@ -391,7 +461,7 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
     }
     await (visionGpu || fallbackVisionGpu)?.stop?.();
   }
-  return { recognize, cancel, cancelAllAndWait };
+  return { recognize, capturePreviewFrame, cancel, cancelAllAndWait };
 }
 
 module.exports = { createScreenTextRuntime, validateScreenTextRequest };

@@ -277,4 +277,76 @@ describe('畫面文字辨識 Rust/VLM 原生工作', () => {
     handler({ sender: main }, input);
     expect(recognize).toHaveBeenCalledWith(main, input);
   });
+
+  it('單格預覽擷取驗證參數、取代同視窗舊預覽請求，並在 main 檢查視窗與來源讀取權限', async () => {
+    const children = [];
+    const spawnChild = vi.fn(() => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 1000 + children.length,
+        stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: vi.fn(),
+      });
+      children.push(child);
+      return child;
+    });
+    const terminateChild = vi.fn(child => { child.emit('close', 1); return Promise.resolve(); });
+    const readSourceEvidence = vi.fn(() => ({ size: 100, mtimeNs: 1, ctimeNs: 1, dev: 1, ino: 1 }));
+    const runtime = createScreenTextRuntime({
+      executable: path.resolve('electron/card-vision/bin/win32-x64/subtool-card-vision.exe'),
+      settings: { apiKey: () => '' },
+      cacheDir: 'private-cache',
+      ffmpegPath: 'private-ffmpeg',
+      ffprobePath: 'private-ffprobe',
+      onProgress: vi.fn(),
+      spawnChild,
+      terminateChild,
+      readSourceEvidence,
+    });
+    const owner = sender();
+    const videoPath = path.resolve('硬字幕樣本.mxf');
+
+    await expect(runtime.capturePreviewFrame(owner, { path: 'relative.mp4', time: 1, requestId: 'p1' })).rejects.toThrow('來源路徑');
+    await expect(runtime.capturePreviewFrame(owner, { path: videoPath, time: -1, requestId: 'p1' })).rejects.toThrow('預覽時間');
+    await expect(runtime.capturePreviewFrame(owner, { path: videoPath, time: 1, requestId: 'bad id!' })).rejects.toThrow('工作編號');
+
+    const first = runtime.capturePreviewFrame(owner, { path: videoPath, time: 12.5, requestId: 'scrub-1', frameWidth: 960 });
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+
+    // 新滑動請求進來時會先終止舊的預覽 FFmpeg 子程序
+    const second = runtime.capturePreviewFrame(owner, { path: videoPath, time: 48.25, requestId: 'scrub-2', frameWidth: 960 });
+    await expect(first).rejects.toThrow('取消');
+    expect(terminateChild).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(children).toHaveLength(2));
+
+    // 寫出合法 JPEG magic bytes (\xff\xd8\xff -> base64 '/9j/')
+    children[1].stdout.write(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+    children[1].emit('close', 0);
+    await expect(second).resolves.toEqual({
+      previewJpeg: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64'),
+      previewTime: 48.25,
+    });
+    expect(spawnChild.mock.calls[1][1]).toEqual(expect.arrayContaining(['-ss', '48.250000', '-i', videoPath, '-frames:v', '1']));
+
+    // 驗證 main.js 的 ocr:preview-frame 同樣強制檢查視窗、退出狀態與 requireReadablePath
+    const code = readFileSync('electron/main.js', 'utf8');
+    const node = parse(code, { ecmaVersion: 'latest' }).body.find(item => item.expression?.arguments?.[0]?.value === 'ocr:preview-frame');
+    const capturePreviewFrame = vi.fn(), main = sender(), previewReq = { path: videoPath, time: 5, requestId: 'p-ok' };
+    let handler;
+    const context = {
+      ipcMain: { handle: (_, fn) => { handler = fn; } },
+      screenTextRuntime: { capturePreviewFrame },
+      _isAppQuitting: false,
+      isMainWindowSender: e => e.sender === main,
+      requireReadablePath: vi.fn(() => { throw Error('未授權'); }),
+    };
+    runInNewContext(code.slice(node.start, node.end), context);
+    expect(() => handler({ sender: sender() }, previewReq)).toThrow('視窗');
+    expect(() => handler({ sender: main }, previewReq)).toThrow('未授權');
+    expect(context.requireReadablePath).toHaveBeenCalledWith('ocr:preview-frame', videoPath);
+    context.requireReadablePath = vi.fn();
+    context._isAppQuitting = true;
+    expect(() => handler({ sender: main }, previewReq)).toThrow();
+    context._isAppQuitting = false;
+    handler({ sender: main }, previewReq);
+    expect(capturePreviewFrame).toHaveBeenCalledWith(main, previewReq);
+  });
 });

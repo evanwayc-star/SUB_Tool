@@ -202,6 +202,8 @@ function assertLayout(value) {
     assert.match(estimate,/不同畫格.*待送.*本次新增 0 請求/u);
     await clickControl(client,'#ocrCropFrame');
     await waitFor(()=>client.evaluate("document.getElementById('ocrPlanInfo').textContent.includes('拖曳')"),'原圖完成');
+    assert.equal(await client.evaluate("document.getElementById('ocrPreviewScrubber').hidden"),false,'畫面框選應顯示時間軸滑動滾軸');
+    assert.equal(await client.evaluate("document.querySelectorAll('#ocrSamplePresets .ocr-fps-preset').length"),3,'應顯示 MAX/MID/MIN 三段 FPS 檔位');
     await client.evaluate("document.getElementById('ocrPreviewImage').scrollIntoView({block:'center'});true");
     const frame=await elementRect(client,'#ocrPreviewImage');
     const x=frame.left+frame.width*.1,y=frame.top+frame.height*.5;
@@ -280,7 +282,7 @@ function assertLayout(value) {
     await client.send('Emulation.setDeviceMetricsOverride',{width:1280,height:900,deviceScaleFactor:1,mobile:false});
     await openRecognition(client);
     assert.equal(await client.evaluate("document.getElementById('ocrApiKey').value"),'');
-    assert.match(await client.evaluate("document.getElementById('ocrKeyStatus').textContent"),/已就緒/);
+    assert.match(await client.evaluate("document.getElementById('ocrKeyStatus').textContent"),/已就緒|已儲存於本機/);
     const restored = await layout(client);
     assertLayout(restored);
     assert.equal(restored.provider,'gemini');
