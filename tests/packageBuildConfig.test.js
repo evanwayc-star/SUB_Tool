@@ -18,18 +18,39 @@ it('單格離線 OCR worker 可在封裝外載入 WASM、語言與文字系統�
   ]));
 });
 
-it('ORT 僅剔除 Vite 已內嵌的瀏覽器發行檔、外部後端副本與 source maps，保留離線 OCR', () => {
+it('ORT 僅剔除 Vite 已內嵌的瀏覽器發行檔、外部後端副本與 source maps，且實際相依的 WebGPU/Node WASM 全數保留並解包', () => {
   expect(ortBrowserExclusions.every(rule => rule.startsWith('!node_modules/onnxruntime-web/dist/'))).toBe(true);
   const excluded = file => ortBrowserExclusions.some(rule => path.posix.matchesGlob(file, rule.slice(1)));
   const ortDist = 'node_modules/onnxruntime-web/dist/';
   for (const artifact of ['ort.node.min.js.map', 'ort.webgl.min.js', 'ort.webgpu.bundle.min.mjs',
-    'ort-wasm-simd-threaded.asyncify.mjs', 'ort-wasm-simd-threaded.jspi.wasm']) {
+    'ort-wasm-simd-threaded.jsep.mjs', 'ort-wasm-simd-threaded.jsep.wasm', 'ort-wasm-simd-threaded.jspi.wasm']) {
     expect(excluded(ortDist + artifact), artifact).toBe(true);
   }
-  for (const artifact of ['ort.node.min.js', 'ort.webgpu.min.js', 'ort-wasm-simd-threaded.mjs',
-    'ort-wasm-simd-threaded.wasm', 'ort-wasm-simd-threaded.jsep.mjs', 'ort-wasm-simd-threaded.jsep.wasm']) {
-    expect(excluded(ortDist + artifact), artifact).toBe(false);
-    expect(packageJson.build.asarUnpack).toContain(ortDist + artifact);
+  const requiredArtifacts = new Set([
+    'ort.node.min.js',
+    'ort.webgpu.min.js',
+    'ort-wasm-simd-threaded.mjs',
+    'ort-wasm-simd-threaded.wasm',
+    'ort-wasm-simd-threaded.asyncify.mjs',
+    'ort-wasm-simd-threaded.asyncify.wasm',
+  ]);
+  // 動態掃描 ort.webgpu.min.js 與 ort.node.min.js 實際引用的 .mjs/.wasm 閉包，防止升級 ORT 時漏包導致封裝版退回 CPU
+  const distDir = fileURLToPath(new URL('../node_modules/onnxruntime-web/dist/', import.meta.url));
+  const queue = ['ort.webgpu.min.js', 'ort.node.min.js'];
+  while (queue.length > 0) {
+    const file = queue.shift();
+    if (!file.endsWith('.js') && !file.endsWith('.mjs')) continue;
+    const src = readFileSync(path.join(distDir, file), 'utf8');
+    for (const ref of src.match(/ort-wasm[a-z0-9._-]+\.(?:mjs|wasm)/gi) || []) {
+      if (!requiredArtifacts.has(ref)) {
+        requiredArtifacts.add(ref);
+        queue.push(ref);
+      }
+    }
+  }
+  for (const artifact of requiredArtifacts) {
+    expect(excluded(ortDist + artifact), `${artifact} 不可被排除`).toBe(false);
+    expect(packageJson.build.asarUnpack, `${artifact} 必須列入 asarUnpack`).toContain(ortDist + artifact);
   }
   for (const platform of ['win', 'mac']) expect(packageJson.build[platform].files).toContain('dist/**/*');
 });

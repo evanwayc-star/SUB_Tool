@@ -91,7 +91,12 @@ function computeSubtitleFrameSignature(rgb, width, height, region) {
 /**
  * 比對前後兩格的字幕筆畫區域是否未發生變化（OpenCV absdiff + Sobel Edge Gate）。
  */
-function isSubtitleSignatureUnchanged(sigA, sigB, { maxLumaMad = 5.5, maxEdgeMad = 6.5, maxCellJump = 28 } = {}) {
+function isSubtitleSignatureUnchanged(sigA, sigB, {
+  maxLumaMad = 5.5,
+  maxEdgeMad = 6.5,
+  maxCellJump = 28,
+  maxLumaJump = 26,
+} = {}) {
   if (!sigA || !sigB) return false;
   if (!sigA.hasTextCandidate && !sigB.hasTextCandidate) return true;
   if (sigA.hasTextCandidate !== sigB.hasTextCandidate) return false;
@@ -100,6 +105,7 @@ function isSubtitleSignatureUnchanged(sigA, sigB, { maxLumaMad = 5.5, maxEdgeMad
   let edgeDiffSum = 0;
   let activeCount = 0;
   let maxLocalEdgeDiff = 0;
+  let maxLocalLumaDiff = 0;
 
   for (let i = 0; i < GRID_SIZE; i++) {
     const eA = sigA.edgeGrid[i];
@@ -111,10 +117,11 @@ function isSubtitleSignatureUnchanged(sigA, sigB, { maxLumaMad = 5.5, maxEdgeMad
     lumaDiffSum += ld;
     edgeDiffSum += ed;
     if (ed > maxLocalEdgeDiff) maxLocalEdgeDiff = ed;
+    if (ld > maxLocalLumaDiff) maxLocalLumaDiff = ld;
   }
 
   if (activeCount === 0) return true;
-  if (maxLocalEdgeDiff > maxCellJump) return false;
+  if (maxLocalEdgeDiff > maxCellJump || maxLocalLumaDiff > maxLumaJump) return false;
   return (lumaDiffSum / activeCount) <= maxLumaMad && (edgeDiffSum / activeCount) <= maxEdgeMad;
 }
 
@@ -156,6 +163,132 @@ function temporalMedianRgb24(rgbA, rgbB, rgbC) {
       : (a <= c ? a : (b <= c ? c : b));
   }
   return out;
+}
+
+/**
+ * 融合版多格時序中位數 ＋ 區域裁切 ＋ RGB24→RGBA 展開：
+ * 單次掃描直接產出目標區域 RGBA，免去中間整幅 RGB24 緩衝配置。
+ */
+function temporalMedianRgb24ToRgbaCrop(rgbA, rgbB, rgbC, frameWidth, frameHeight, region) {
+  if (!rgbA || !rgbB || !rgbC || rgbA.length !== rgbB.length || rgbA.length !== rgbC.length) {
+    return rgb24ToRgbaCrop(rgbB || rgbA, frameWidth, frameHeight, region);
+  }
+  const crop = normalizeCropBounds(frameWidth, frameHeight, region);
+  const out = new Uint8Array(crop.w * crop.h * 4);
+  let dst = 0;
+  for (let y = crop.y; y < crop.y + crop.h; y++) {
+    let src = (y * frameWidth + crop.x) * 3;
+    for (let x = 0; x < crop.w; x++) {
+      for (let ch = 0; ch < 3; ch++) {
+        const a = rgbA[src + ch], b = rgbB[src + ch], c = rgbC[src + ch];
+        out[dst + ch] = a <= b
+          ? (b <= c ? b : (a <= c ? c : a))
+          : (a <= c ? a : (b <= c ? c : b));
+      }
+      out[dst + 3] = 255;
+      src += 3;
+      dst += 4;
+    }
+  }
+  return { data: out, width: crop.w, height: crop.h, offsetX: crop.x, offsetY: crop.y };
+}
+
+const SSIM_PATCH_W = 64;
+const SSIM_PATCH_H = 16;
+const SSIM_PATCH_LEN = SSIM_PATCH_W * SSIM_PATCH_H;
+const SSIM_SUBBLOCKS = 8;
+const SSIM_SUBBLOCK_COLS = SSIM_PATCH_W / SSIM_SUBBLOCKS;
+const SSIM_SUBBLOCK_SAMPLES = SSIM_SUBBLOCK_COLS * SSIM_PATCH_H;
+
+/**
+ * VideOCR 式緊密文字框結構相似度（Wang-Bovik SSIM ＋ 8 區局部字元差異守衛）：
+ * 僅評估已偵測出的字幕文字框內部筆畫結構，完全免疫於文字框外的動態人物與背景位移；
+ * 同時以 8 個水平子區塊攔截「長句只改動單一字詞」的局部變化，確保換句 0 格延遲。
+ */
+function computeRgb24RectSsim(rgbA, rgbB, frameWidth, frameHeight, rect) {
+  if (!rgbA || !rgbB || !rect || rgbA.length !== rgbB.length) return 0;
+  const x0 = clamp(Math.floor(rect.x), 0, Math.max(0, frameWidth - 1));
+  const y0 = clamp(Math.floor(rect.y), 0, Math.max(0, frameHeight - 1));
+  const rw = clamp(Math.ceil(rect.w), 1, Math.max(1, frameWidth - x0));
+  const rh = clamp(Math.ceil(rect.h), 1, Math.max(1, frameHeight - y0));
+
+  let sumA = 0, sumB = 0, sumSqA = 0, sumSqB = 0, sumAB = 0;
+  const blockAbsDiff = new Float64Array(SSIM_SUBBLOCKS);
+  for (let py = 0; py < SSIM_PATCH_H; py++) {
+    const sy = y0 + Math.min(rh - 1, Math.floor(((py + 0.5) * rh) / SSIM_PATCH_H));
+    const rowBase = sy * frameWidth;
+    for (let px = 0; px < SSIM_PATCH_W; px++) {
+      const sx = x0 + Math.min(rw - 1, Math.floor(((px + 0.5) * rw) / SSIM_PATCH_W));
+      const off = (rowBase + sx) * 3;
+      const lA = (rgbA[off] * 54 + rgbA[off + 1] * 183 + rgbA[off + 2] * 19) >> 8;
+      const lB = (rgbB[off] * 54 + rgbB[off + 1] * 183 + rgbB[off + 2] * 19) >> 8;
+      sumA += lA;
+      sumB += lB;
+      sumSqA += lA * lA;
+      sumSqB += lB * lB;
+      sumAB += lA * lB;
+      blockAbsDiff[px >> 3] += Math.abs(lA - lB);
+    }
+  }
+  for (let b = 0; b < SSIM_SUBBLOCKS; b++) {
+    if (blockAbsDiff[b] / SSIM_SUBBLOCK_SAMPLES > 16) return 0;
+  }
+  const muA = sumA / SSIM_PATCH_LEN;
+  const muB = sumB / SSIM_PATCH_LEN;
+  const varA = Math.max(0, sumSqA / SSIM_PATCH_LEN - muA * muA);
+  const varB = Math.max(0, sumSqB / SSIM_PATCH_LEN - muB * muB);
+  if (varA < 64 || varB < 64) return 0;
+  const cov = sumAB / SSIM_PATCH_LEN - muA * muB;
+  const c1 = 6.5025;
+  const c2 = 58.5225;
+  const num = (2 * muA * muB + c1) * (2 * cov + c2);
+  const den = (muA * muA + muB * muB + c1) * (varA + varB + c2);
+  return den > 0 ? num / den : 0;
+}
+
+function areRgb24BoxesUnchanged(rgbA, rgbB, frameWidth, frameHeight, boxes, minSsim = 0.92) {
+  if (!Array.isArray(boxes) || boxes.length === 0) return false;
+  for (const box of boxes) {
+    if (computeRgb24RectSsim(rgbA, rgbB, frameWidth, frameHeight, box) < minSsim) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 檢查既有字幕框以外的區域是否突然出現新的水平連續筆畫群（例如對白進行中同時跳出中央／角落字卡），
+ * 使雙重疊加字卡在 MAX 逐格模式下同樣能於出現當格（0 格誤差）立即送交 DBNet 偵測。
+ */
+function hasNewStrokeClusterOutsideBoxes(prevSig, currSig, frameWidth, frameHeight, boxes) {
+  if (!prevSig || !currSig || !Array.isArray(boxes) || !boxes.length) return true;
+  const covered = new Uint8Array(GRID_SIZE);
+  for (const b of boxes) {
+    const gx0 = clamp(Math.floor((b.x / Math.max(1, frameWidth)) * GRID_W) - 1, 0, GRID_W - 1);
+    const gx1 = clamp(Math.ceil(((b.x + b.w) / Math.max(1, frameWidth)) * GRID_W), 0, GRID_W - 1);
+    const gy0 = clamp(Math.floor((b.y / Math.max(1, frameHeight)) * GRID_H) - 1, 0, GRID_H - 1);
+    const gy1 = clamp(Math.ceil(((b.y + b.h) / Math.max(1, frameHeight)) * GRID_H), 0, GRID_H - 1);
+    for (let gy = gy0; gy <= gy1; gy++) {
+      for (let gx = gx0; gx <= gx1; gx++) {
+        covered[gy * GRID_W + gx] = 1;
+      }
+    }
+  }
+  for (let gy = 0; gy < GRID_H; gy++) {
+    let run = 0;
+    for (let gx = 0; gx < GRID_W; gx++) {
+      const idx = gy * GRID_W + gx;
+      if (!covered[idx]
+        && currSig.edgeGrid[idx] >= 72
+        && currSig.edgeGrid[idx] - prevSig.edgeGrid[idx] >= 40) {
+        run++;
+        if (run >= 2) return true;
+      } else {
+        run = 0;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -276,9 +409,9 @@ function classifyBoxSlotAndKind(box, frameWidth, frameHeight, contentMode = 'fai
     slot = 'top_left';
   } else if (cy < 0.23 && cx >= 0.54) {
     slot = 'top_right';
-  } else if (cy >= 0.68 && cx >= 0.16 && cx <= 0.84) {
+  } else if (cy >= 0.73 && cx >= 0.16 && cx <= 0.84) {
     slot = 'bottom';
-  } else if (cy >= 0.25 && cy < 0.68 && cx >= 0.20 && cx <= 0.80 && (relW >= 0.16 || relH >= 0.052)) {
+  } else if (cy >= 0.25 && cy < 0.73 && cx >= 0.20 && cx <= 0.80 && (relW >= 0.16 || relH >= 0.052)) {
     slot = 'center';
   }
 
@@ -363,6 +496,14 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
   const totalDuration = end - start;
   const slots = ['bottom', 'center', 'top_left', 'top_right', 'floating'];
   const allCues = [];
+  let minStep = Infinity;
+  for (const frame of frames) {
+    const s = Math.max(0.005, Number(frame?.step) || 0.1);
+    if (s < minStep) minStep = s;
+  }
+  if (!Number.isFinite(minStep)) minStep = 0.1;
+  const enforceVideoDurationGate = minStep <= 0.105;
+  const minCueDur = contentMode === 'variety' ? 0.12 : 0.18;
 
   for (const slot of slots) {
     const spans = [];
@@ -428,11 +569,15 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
     }
     if (active) spans.push(active);
 
+    const survivingSpans = [];
     for (const span of spans) {
-      // 過濾單格低信心動態模糊雜訊
-      if (span.frames === 1 && span.maxConfidence < 0.78) continue;
-      // 過濾長時間固定不動的角落電視台台標／分級標章（>= 10 秒片段且佔 82% 以上時長之極短角標）
+      // 剔除僅含孤立標點符號、括號或雜訊線條而無任何文字／數字之誤判框
+      if (!/[\p{L}\p{N}]/u.test(span.text)) continue;
       const dur = span.end - span.start;
+      // 過濾單格低信心雜訊，以及高格率取樣下（>= 10 FPS）字卡淡入淡出瞬間的極短殘影（對齊 VideOCR 0.18s~0.20s 門檻）
+      if (span.frames === 1 && span.maxConfidence < 0.78) continue;
+      if (enforceVideoDurationGate && dur < minCueDur && span.maxConfidence < 0.94) continue;
+      // 過濾長時間固定不動的角落電視台台標／分級標章（>= 10 秒片段且佔 82% 以上時長之極短角標）
       if ((slot === 'top_left' || slot === 'top_right')
         && totalDuration >= 10
         && dur >= totalDuration * 0.82
@@ -440,14 +585,41 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
         continue;
       }
       if (span.end > span.start && span.text.trim()) {
-        allCues.push({
-          start: span.start,
-          end: span.end,
-          text: span.text.trim(),
-          kind: span.kind,
-          slot: span.slot,
-        });
+        survivingSpans.push(span);
       }
+    }
+
+    // 二次縫合（對齊 VideOCR cleaned_subs re-merge）：清除極短過渡雜訊後，將同句被短暫切開的前後段重新合併
+    const mergedSpans = [];
+    for (const next of survivingSpans) {
+      const prev = mergedSpans.at(-1);
+      if (prev && next.start - prev.end <= Math.max(minStep * 3.2, 0.12)) {
+        const sim = captionSimilarity(prev.text, next.text);
+        const shortLen = Math.min(normalizeCaptionText(prev.text).length, normalizeCaptionText(next.text).length);
+        const same = sim === 1 || (shortLen >= 4 ? sim >= 0.84 : shortLen >= 2 && sim >= 0.88);
+        if (same) {
+          prev.end = Math.max(prev.end, next.end);
+          prev.frames += next.frames;
+          if (next.bestScore > prev.bestScore * 1.02) {
+            prev.text = next.text;
+            prev.bestScore = next.bestScore;
+          }
+          prev.maxConfidence = Math.max(prev.maxConfidence, next.maxConfidence);
+          if (next.kind === 'card') prev.kind = 'card';
+          continue;
+        }
+      }
+      mergedSpans.push(next);
+    }
+
+    for (const span of mergedSpans) {
+      allCues.push({
+        start: span.start,
+        end: span.end,
+        text: span.text.trim(),
+        kind: span.kind,
+        slot: span.slot,
+      });
     }
   }
 
@@ -456,10 +628,15 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
 }
 
 module.exports = {
+  normalizeCropBounds,
   computeSubtitleFrameSignature,
   isSubtitleSignatureUnchanged,
   rgb24ToRgbaCrop,
   temporalMedianRgb24,
+  temporalMedianRgb24ToRgbaCrop,
+  computeRgb24RectSsim,
+  areRgb24BoxesUnchanged,
+  hasNewStrokeClusterOutsideBoxes,
   enhanceSubtitleRgbaRect,
   classifyBoxSlotAndKind,
   captionSimilarity,

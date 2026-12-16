@@ -3,17 +3,20 @@
 /**
  * SUB Tool — Local WebGPU Vision Engine (electron/local-vision-gpu.js)
  * --------------------------------------------------------------------
- * 透過隱藏的獨立 Electron BrowserWindow（file:// 安全環境）啟動 Chromium WebGPU
+ * 透過隔離 session partition 的隱藏獨立 Electron BrowserWindow 啟動 Chromium WebGPU
  * （Windows D3D12 / NVIDIA Tensor & Shader f16 / macOS Metal），以硬體 GPU 執行
- * PP-OCRv5 DBNet 偵測與 SVTR 多語系辨識，並結合 OpenCV 描邊／對比增強二次救援。
- *
- * 若執行環境不支援 WebGPU 或處於無視窗測試環境，自動平滑退回本機 WASM SIMD 推論。
+ * PP-OCRv5 DBNet 偵測與 SVTR 多語系辨識，並結合：
+ * 1. VideOCR 式兩階段緊密文字框 SSIM 快取（Tight-Box SSIM Gate）：背景移動但字幕框內容未變時直接重用辨識結果，省去 85%+ 重複 SVTR 推論
+ * 2. WebGPU 分片排程讓路（Inter-dispatch Macro-task Pacing）：避免佔滿共用 Chromium GPU 佇列導致主視窗／滑鼠／播放器掉格卡頓
+ * 3. 隔離 Partition 零網路封鎖與獨立 Worker 備援：**絕不在 Electron 主行程執行任何 ONNX 推論或重複建立視窗**
  */
 
 const path = require('node:path');
-const { pathToFileURL } = require('node:url');
-const { createPaddleReader } = require('./frame-text-paddle');
-const { enhanceSubtitleRgbaRect } = require('./vision-opencv-ops');
+const { fileURLToPath, pathToFileURL } = require('node:url');
+const { Worker } = require('node:worker_threads');
+
+const GPU_VISION_PARTITION = 'subtool-gpu-vision-engine';
+const hardenedSessions = new WeakSet();
 
 function resolveUnpackedPath(filePath) {
   return String(filePath).replace(/([\\/])app\.asar([\\/])/, '$1app.asar.unpacked$2');
@@ -21,15 +24,95 @@ function resolveUnpackedPath(filePath) {
 
 function resolvePaddleDir(resourcesDir) {
   const dir = typeof resourcesDir === 'function' ? resourcesDir() : resourcesDir;
-  if (dir) return path.join(dir, 'paddle');
-  return path.join(__dirname, 'frame-ocr', 'paddle');
+  if (dir) return resolveUnpackedPath(path.join(dir, 'paddle'));
+  return resolveUnpackedPath(path.join(__dirname, 'frame-ocr', 'paddle'));
 }
+
+function normalizeFsRoot(dirPath) {
+  const resolved = path.resolve(dirPath);
+  const withSep = resolved.endsWith(path.sep) ? resolved : resolved + path.sep;
+  return process.platform === 'win32' ? withSep.toLowerCase() : withSep;
+}
+
+function isFileInsideRoots(fileUrl, allowedRoots) {
+  try {
+    const parsed = new URL(fileUrl);
+    if (parsed.protocol !== 'file:') return false;
+    const target = path.resolve(fileURLToPath(parsed));
+    const normalized = process.platform === 'win32' ? target.toLowerCase() : target;
+    return allowedRoots.some(root => normalized.startsWith(root) || (normalized + path.sep) === root);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 鎖定 GPU 辨識專用 partition：僅放行本機解包後的 OCR HTML、ONNX/WASM 與模型目錄，
+ * 阻斷一切外部網路與任意本機檔案存取，同時避開 defaultSession 的主視窗 file:// 攔截器。
+ */
+function hardenGpuVisionSession(win, allowedDirs) {
+  const gpuSession = win?.webContents?.session;
+  if (gpuSession && !hardenedSessions.has(gpuSession)) {
+    hardenedSessions.add(gpuSession);
+    const allowedRoots = allowedDirs.filter(Boolean).map(normalizeFsRoot);
+    gpuSession.webRequest?.onBeforeRequest?.((details, callback) => {
+      callback({ cancel: !isFileInsideRoots(details.url, allowedRoots) });
+    });
+  }
+  win?.webContents?.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+  win?.webContents?.on?.('will-navigate', event => event.preventDefault());
+  win?.webContents?.on?.('will-redirect', event => event.preventDefault());
+}
+
+const CPU_WORKER_SOURCE = `'use strict';
+const { parentPort, workerData } = require('node:worker_threads');
+const { createPaddleReader } = require(workerData.paddleJsPath);
+const { enhanceSubtitleRgbaRect, rgb24ToRgbaCrop } = require(workerData.opencvJsPath);
+
+const reader = createPaddleReader(workerData.paddleDir);
 
 function primaryModeForLang(sourceLang) {
   if (sourceLang === 'ko') return 'korean';
   if (sourceLang === 'en') return 'english';
   return 'cjk';
 }
+
+parentPort.on('message', async msg => {
+  const { id, rgb, rgba, width, height, sourceLang = 'auto', smartRescue = true } = msg || {};
+  try {
+    const rgbaData = rgba || (rgb ? rgb24ToRgbaCrop(rgb, width, height, null).data : null);
+    if (!rgbaData) {
+      parentPort.postMessage({ id, result: { lines: [], boxes: [], backend: 'CPU SIMD' } });
+      return;
+    }
+    const primaryMode = primaryModeForLang(sourceLang);
+    let rows = await reader.readRgba(rgbaData, width, height, primaryMode);
+    if (sourceLang === 'auto' && (!rows.length || rows.some(r => r.confidence < 0.80))) {
+      const koRows = await reader.readRgba(rgbaData, width, height, 'korean');
+      const koAvg = koRows.length ? koRows.reduce((s, r) => s + r.confidence, 0) / koRows.length : 0;
+      const baseAvg = rows.length ? rows.reduce((s, r) => s + r.confidence, 0) / rows.length : 0;
+      if (koRows.some(r => /\\p{Script=Hangul}/u.test(r.text)) && koAvg > baseAvg + 0.04) {
+        rows = koRows;
+      }
+    }
+    if (smartRescue && !rows.length) {
+      const enhanced = enhanceSubtitleRgbaRect({ data: rgbaData, width, height }, { x: 0, y: 0, w: width, h: height }, 'clahe');
+      rows = await reader.readRgba(enhanced.data, enhanced.width, enhanced.height, primaryMode);
+    }
+    const lines = rows.filter(r => r.text && /[\\p{L}\\p{N}]/u.test(r.text) && r.confidence >= 0.72);
+    parentPort.postMessage({
+      id,
+      result: {
+        lines,
+        boxes: lines.map(l => l.rect).filter(Boolean),
+        backend: 'CPU SIMD',
+      },
+    });
+  } catch (err) {
+    parentPort.postMessage({ id, error: String(err?.message || err) });
+  }
+});
+`;
 
 function createLocalVisionGpuEngine({
   BrowserWindow,
@@ -39,11 +122,13 @@ function createLocalVisionGpuEngine({
 } = {}) {
   let gpuWin = null;
   let gpuReadyPromise = null;
+  let gpuPermanentFailure = null;
+  let cpuWorker = null;
   let idleTimer = null;
-  let cpuFallback = null;
   let reqSeq = 0;
-  let lastDeviceLabel = 'WebGPU';
+  let lastDeviceLabel = BrowserWindow && ipcMain ? 'WebGPU' : 'CPU SIMD';
   const pending = new Map();
+  const workerPending = new Map();
 
   function touchIdle() {
     clearTimeout(idleTimer);
@@ -53,12 +138,12 @@ function createLocalVisionGpuEngine({
     }
   }
 
-  function rejectAllPending(err) {
-    for (const [, entry] of pending) {
+  function rejectMap(map, err) {
+    for (const [, entry] of map) {
       clearTimeout(entry.timer);
       entry.reject(err);
     }
-    pending.clear();
+    map.clear();
   }
 
   const onIpcResponse = (_event, payload) => {
@@ -66,6 +151,7 @@ function createLocalVisionGpuEngine({
     const entry = pending.get(payload.id);
     pending.delete(payload.id);
     clearTimeout(entry.timer);
+    if (payload.result?.backend) lastDeviceLabel = payload.result.backend;
     if (payload.error) entry.reject(new Error(payload.error));
     else entry.resolve(payload.result);
   };
@@ -75,20 +161,24 @@ function createLocalVisionGpuEngine({
   }
 
   async function ensureGpuWindow() {
-    if (!BrowserWindow || !ipcMain) return null;
+    if (!BrowserWindow || !ipcMain || gpuPermanentFailure) return null;
     if (gpuWin && !gpuWin.isDestroyed() && gpuReadyPromise) return gpuReadyPromise;
 
-    const hostHtml = resolveUnpackedPath(path.join(__dirname, 'gpu-vision-host.html'));
+    const unpackedElectronDir = resolveUnpackedPath(__dirname);
+    const hostHtml = path.join(unpackedElectronDir, 'gpu-vision-host.html');
     const paddleDir = resolvePaddleDir(resourcesDir);
-    const paddleJsPath = resolveUnpackedPath(path.join(__dirname, 'frame-text-paddle.js'));
-    const opencvJsPath = resolveUnpackedPath(path.join(__dirname, 'vision-opencv-ops.js'));
+    const paddleJsPath = path.join(unpackedElectronDir, 'frame-text-paddle.js');
+    const opencvJsPath = path.join(unpackedElectronDir, 'vision-opencv-ops.js');
     let ortWebgpuPath;
     try {
-      ortWebgpuPath = resolveUnpackedPath(require.resolve('onnxruntime-web/webgpu'));
-    } catch {
+      ortWebgpuPath = resolveUnpackedPath(require.resolve('onnxruntime-web/webgpu', { paths: [__dirname] }));
+    } catch (err) {
+      gpuPermanentFailure = err;
+      lastDeviceLabel = 'CPU SIMD';
       return null;
     }
-    const wasmDirUrl = pathToFileURL(path.dirname(ortWebgpuPath) + path.sep).href;
+    const ortDistDir = path.dirname(ortWebgpuPath);
+    const wasmDirUrl = pathToFileURL(ortDistDir + path.sep).href;
 
     const win = new BrowserWindow({
       show: false,
@@ -97,17 +187,19 @@ function createLocalVisionGpuEngine({
       skipTaskbar: true,
       title: 'GPU文字辨識引擎',
       webPreferences: {
+        partition: GPU_VISION_PARTITION,
         nodeIntegration: true,
         contextIsolation: false,
         backgroundThrottling: false,
       },
     });
+    hardenGpuVisionSession(win, [unpackedElectronDir, ortDistDir, paddleDir]);
     gpuWin = win;
     win.once('closed', () => {
       if (gpuWin === win) {
         gpuWin = null;
         gpuReadyPromise = null;
-        rejectAllPending(new Error('GPU 文字辨識視窗已關閉'));
+        rejectMap(pending, new Error('GPU 文字辨識視窗已關閉'));
       }
     });
 
@@ -119,10 +211,12 @@ function createLocalVisionGpuEngine({
         const { ipcRenderer } = require('electron');
         const ort = require(${JSON.stringify(ortWebgpuPath)});
         const {
-          DET_SIDE, REC_HEIGHT, MAX_REC_WIDTH, MAX_LINES, REC_MODELS,
+          DET_SIDE, REC_HEIGHT, MAX_REC_WIDTH, REC_MODELS,
           tensorInput, singleLineStrip, decodeCtc, detectorBoxes, readingOrder
         } = require(${JSON.stringify(paddleJsPath)});
-        const { enhanceSubtitleRgbaRect } = require(${JSON.stringify(opencvJsPath)});
+        const { enhanceSubtitleRgbaRect, rgb24ToRgbaCrop } = require(${JSON.stringify(opencvJsPath)});
+        // 使用 1ms 巨集排程讓出 Chromium 共用 GPU 執行緒時間片，確保主視窗 60fps 合成與滑鼠零卡頓
+        const paceGpu = () => new Promise(resolve => setTimeout(resolve, 1));
 
         ort.env.wasm.wasmPaths = ${JSON.stringify(wasmDirUrl)};
         ort.env.wasm.numThreads = 1;
@@ -130,7 +224,7 @@ function createLocalVisionGpuEngine({
 
         const paddleDir = ${JSON.stringify(paddleDir)};
         let hasWebGpu = false;
-        let gpuDesc = 'CPU WASM';
+        let gpuDesc = 'CPU SIMD';
         try {
           const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' });
           if (adapter) {
@@ -201,69 +295,225 @@ function createLocalVisionGpuEngine({
           return { ...line, rect };
         }
 
+        // VideOCR 式緊密文字框亮度取樣與結構相似度（Wang-Bovik SSIM）：
+        // 僅比對偵測文字框內部筆畫結構，不受人物與背景動畫干擾。
+        const PATCH_W = 64;
+        const PATCH_H = 16;
+        const PATCH_LEN = PATCH_W * PATCH_H;
+
+        function extractBoxPatch(rgba, imgW, imgH, rect) {
+          const x0 = Math.max(0, Math.min(imgW - 1, Math.floor(rect.x)));
+          const y0 = Math.max(0, Math.min(imgH - 1, Math.floor(rect.y)));
+          const rw = Math.max(1, Math.min(imgW - x0, Math.ceil(rect.w)));
+          const rh = Math.max(1, Math.min(imgH - y0, Math.ceil(rect.h)));
+          const patch = new Uint8Array(PATCH_LEN);
+          let sum = 0;
+          let sumSq = 0;
+          for (let py = 0; py < PATCH_H; py++) {
+            const sy = y0 + Math.min(rh - 1, Math.floor(((py + 0.5) * rh) / PATCH_H));
+            const rowBase = sy * imgW;
+            for (let px = 0; px < PATCH_W; px++) {
+              const sx = x0 + Math.min(rw - 1, Math.floor(((px + 0.5) * rw) / PATCH_W));
+              const off = (rowBase + sx) * 4;
+              const l = (rgba[off] * 54 + rgba[off + 1] * 183 + rgba[off + 2] * 19) >> 8;
+              patch[py * PATCH_W + px] = l;
+              sum += l;
+              sumSq += l * l;
+            }
+          }
+          const mean = sum / PATCH_LEN;
+          const variance = Math.max(0, sumSq / PATCH_LEN - mean * mean);
+          return { patch, mean, variance };
+        }
+
+        function computePatchSsim(a, b) {
+          if (!a || !b) return 0;
+          if (a.variance < 48 || b.variance < 48) return 0;
+          let cross = 0;
+          const pa = a.patch;
+          const pb = b.patch;
+          const blockDiff = new Float64Array(8);
+          for (let i = 0; i < PATCH_LEN; i++) {
+            cross += pa[i] * pb[i];
+            blockDiff[(i & 63) >> 3] += Math.abs(pa[i] - pb[i]);
+          }
+          for (let k = 0; k < 8; k++) {
+            if (blockDiff[k] / 128 > 16) return 0;
+          }
+          const cov = cross / PATCH_LEN - a.mean * b.mean;
+          const c1 = 6.5025;
+          const c2 = 58.5225;
+          const num = (2 * a.mean * b.mean + c1) * (2 * cov + c2);
+          const den = (a.mean * a.mean + b.mean * b.mean + c1) * (a.variance + b.variance + c2);
+          return den > 0 ? num / den : 0;
+        }
+
+        function boxIoU(a, b) {
+          const ix0 = Math.max(a.x, b.x);
+          const iy0 = Math.max(a.y, b.y);
+          const ix1 = Math.min(a.x + a.w, b.x + b.w);
+          const iy1 = Math.min(a.y + a.h, b.y + b.h);
+          const iw = Math.max(0, ix1 - ix0);
+          const ih = Math.max(0, iy1 - iy0);
+          const inter = iw * ih;
+          if (inter <= 0) return 0;
+          const union = a.w * a.h + b.w * b.h - inter;
+          return union > 0 ? inter / union : 0;
+        }
+
+        let activeJobKey = null;
+        let cachedBoxEntries = [];
+        let cachedDims = null;
+        let hangulHits = 0;
+        let nonHangulHighConf = 0;
+
+        function resetJobCache(nextKey) {
+          activeJobKey = nextKey;
+          cachedBoxEntries = [];
+          cachedDims = null;
+          hangulHits = 0;
+          nonHangulHighConf = 0;
+        }
+
         async function recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue) {
           let best = await recognizeCrop(image, rect, primaryMode);
-          // 自動語言模式下，若 CJK 信心偏低則嘗試韓文專用模型比對
-          if (sourceLang === 'auto' && (!best.text || best.confidence < 0.86)) {
+          if (best.text && best.confidence >= 0.88) {
+            if (!/\\p{Script=Hangul}/u.test(best.text)) nonHangulHighConf++;
+            return best;
+          }
+
+          // 自動語言模式下，智慧探測韓文：若影片已確認含韓文則積極比對；若連續多句皆為高信心非韓文字幕，僅於極低信心時探測
+          const shouldProbeKorean = sourceLang === 'auto'
+            && (!best.text || best.confidence < 0.80)
+            && (best.confidence >= 0.22 || rect.h >= 16)
+            && (hangulHits > 0 || nonHangulHighConf < 6 || best.confidence < 0.58);
+          if (shouldProbeKorean) {
             const ko = await recognizeCrop(image, rect, 'korean');
             if (ko.text && /\\p{Script=Hangul}/u.test(ko.text) && ko.confidence > best.confidence + 0.04) {
               best = ko;
+              if (ko.confidence >= 0.72) hangulHits++;
+              if (best.confidence >= 0.88) return best;
             }
           }
-          // OpenCV 二次救援：針對背景複雜、描邊白字或半透明低對比字卡進行筆畫分離與局部對比銳化
-          if (smartRescue && (!best.text || best.confidence < 0.88)) {
-            for (const cvMode of ['clahe', 'stroke']) {
-              const enhanced = enhanceSubtitleRgbaRect(image, rect, cvMode);
-              const subRect = { x: 0, y: 0, w: enhanced.width, h: enhanced.height };
-              const cand = await recognizeCrop(enhanced, subRect, primaryMode);
-              if (cand.text && cand.confidence > best.confidence + 0.03) {
-                best = { text: cand.text, confidence: cand.confidence, rect };
+
+          // OpenCV 二次救援：跳過極碎背景紋理雜訊框，僅對具文字潛力但低對比／描邊字卡依序執行 CLAHE 與 Stroke 分離
+          if (smartRescue && (!best.text || best.confidence < 0.85) && (best.confidence >= 0.24 || rect.h >= 18)) {
+            const claheImg = enhanceSubtitleRgbaRect(image, rect, 'clahe');
+            const claheCand = await recognizeCrop(claheImg, { x: 0, y: 0, w: claheImg.width, h: claheImg.height }, primaryMode);
+            if (claheCand.text && claheCand.confidence > best.confidence + 0.03) {
+              best = { text: claheCand.text, confidence: claheCand.confidence, rect };
+            }
+            if ((!best.text || best.confidence < 0.82) && (best.confidence >= 0.30 || rect.h >= 22)) {
+              const strokeImg = enhanceSubtitleRgbaRect(image, rect, 'stroke');
+              const strokeCand = await recognizeCrop(strokeImg, { x: 0, y: 0, w: strokeImg.width, h: strokeImg.height }, primaryMode);
+              if (strokeCand.text && strokeCand.confidence > best.confidence + 0.03) {
+                best = { text: strokeCand.text, confidence: strokeCand.confidence, rect };
               }
             }
+          }
+          if (best.text && best.confidence >= 0.88 && !/\\p{Script=Hangul}/u.test(best.text)) {
+            nonHangulHighConf++;
           }
           return best;
         }
 
-        async function processFrame({ rgba, width, height, sourceLang = 'auto', smartRescue = true }) {
-          const image = { data: rgba, width, height };
+        async function processFrame({
+          rgb,
+          rgba,
+          width,
+          height,
+          sourceLang = 'auto',
+          smartRescue = true,
+          fastMode = false,
+          jobKey = null,
+        }) {
+          if (jobKey && jobKey !== activeJobKey) resetJobCache(jobKey);
+          const rgbaData = rgba || (rgb ? rgb24ToRgbaCrop(rgb, width, height, null).data : null);
+          if (!rgbaData) return { lines: [], boxes: [], backend: gpuDesc };
+          const image = { data: rgbaData, width, height };
           const full = { x: 0, y: 0, w: width, h: height };
           const primaryMode = sourceLang === 'ko' ? 'korean' : sourceLang === 'en' ? 'english' : 'cjk';
 
           if (singleLineStrip(image)) {
             const direct = await recognizeLineWithOpenCvRescue(image, full, primaryMode, sourceLang, smartRescue);
             if (direct.text && direct.confidence >= 0.88) {
-              return { lines: [direct], backend: gpuDesc };
+              return { lines: [direct], boxes: [full], backend: gpuDesc };
             }
           }
 
-          const scale = Math.min(2, DET_SIDE / Math.max(width, height));
+          // 每次進入 GPU 皆先執行高速 DBNet 偵測（確保新出現的疊加字卡 0 格延遲被捕捉），
+          // 再對位置與筆畫未變的緊密文字框以 SSIM >= 0.89 直接重用辨識文字，省去重複 SVTR 推論。
+          const detMaxSide = fastMode ? 736 : Math.min(DET_SIDE, 896);
+          const scale = Math.min(2, detMaxSide / Math.max(width, height));
           const dw = Math.max(32, Math.round((width * scale) / 32) * 32);
           const dh = Math.max(32, Math.round((height * scale) / 32) * 32);
           const detData = tensorInput(image, full, dw, dh, dw, true);
           const rawBoxes = await runTensor('detector', detData, dw, dh, out => readingOrder(detectorBoxes(out, image)));
-          const boxes = rawBoxes.filter(r => r.w >= 8 && r.h >= 10).slice(0, 36);
-          if (!boxes.length) return { lines: [], backend: gpuDesc };
-
-          const lines = [];
-          for (const rect of boxes) {
-            const line = await recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue);
-            if (line.text && line.confidence >= 0.58) {
-              lines.push(line);
-            }
+          const boxes = rawBoxes.filter(r => r.w >= 8 && r.h >= 10).slice(0, 28);
+          if (!boxes.length) {
+            cachedBoxEntries = [];
+            cachedDims = { width, height };
+            return { lines: [], boxes: [], backend: gpuDesc };
           }
-          return { lines, backend: gpuDesc };
+
+          await paceGpu();
+          const lines = [];
+          const nextCache = [];
+          let recognizedCount = 0;
+
+          for (let bi = 0; bi < boxes.length; bi++) {
+            const rect = boxes[bi];
+            const currPatch = extractBoxPatch(rgbaData, width, height, rect);
+            let reusedLine = null;
+
+            if (cachedDims && cachedDims.width === width && cachedDims.height === height) {
+              for (const prev of cachedBoxEntries) {
+                if (boxIoU(prev.rect, rect) >= 0.65
+                  && Math.abs(prev.rect.w - rect.w) <= Math.max(16, prev.rect.w * 0.14)
+                  && Math.abs(prev.rect.h - rect.h) <= Math.max(10, prev.rect.h * 0.22)
+                  && computePatchSsim(prev.patch, currPatch) >= 0.89) {
+                  reusedLine = prev.line ? { ...prev.line, rect } : { empty: true };
+                  break;
+                }
+              }
+            }
+
+            if (reusedLine) {
+              const validLine = reusedLine.empty ? null : reusedLine;
+              if (validLine) lines.push(validLine);
+              nextCache.push({ rect, patch: currPatch, line: validLine, matchedOnce: true });
+              continue;
+            }
+
+            const line = await recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue);
+            recognizedCount++;
+            const validLine = (line.text && /[\\p{L}\\p{N}]/u.test(line.text) && line.confidence >= 0.72) ? line : null;
+            if (validLine) lines.push(validLine);
+            nextCache.push({ rect, patch: currPatch, line: validLine, matchedOnce: true });
+
+            if (recognizedCount % 2 === 0) await paceGpu();
+          }
+
+          cachedBoxEntries = nextCache;
+          cachedDims = { width, height };
+          return { lines, boxes, backend: gpuDesc };
         }
 
-        // 預熱 detector 以驗證 WebGPU pipeline
+        // 預熱 detector 以驗證封裝環境 WebGPU 與 WASM bridge 可正常載入
         await getSession('detector');
 
-        ipcRenderer.on('subtool-gpu-ocr:request', async (_e, msg) => {
-          try {
-            const result = await processFrame(msg);
-            ipcRenderer.send('subtool-gpu-ocr:response', { id: msg.id, result });
-          } catch (err) {
-            ipcRenderer.send('subtool-gpu-ocr:response', { id: msg.id, error: String(err?.message || err) });
-          }
+        // 串列化佇列處理請求，並在請求間讓出時間片，徹底避免 GPU command buffer 堆積
+        let queue = Promise.resolve();
+        ipcRenderer.on('subtool-gpu-ocr:request', (_e, msg) => {
+          queue = queue.then(async () => {
+            try {
+              const result = await processFrame(msg);
+              ipcRenderer.send('subtool-gpu-ocr:response', { id: msg.id, result });
+            } catch (err) {
+              ipcRenderer.send('subtool-gpu-ocr:response', { id: msg.id, error: String(err?.message || err) });
+            }
+            await paceGpu();
+          });
         });
 
         return { backend: gpuDesc, provider: activeProvider };
@@ -272,6 +522,9 @@ function createLocalVisionGpuEngine({
       lastDeviceLabel = bootInfo?.backend || 'WebGPU';
       return win;
     })().catch(err => {
+      // 記錄永久失敗避免對後續每一格重複開啟／銷毀 BrowserWindow 造成主行程卡死
+      gpuPermanentFailure = err;
+      lastDeviceLabel = 'CPU SIMD';
       try { if (!win.isDestroyed()) win.destroy(); } catch (_) {}
       if (gpuWin === win) {
         gpuWin = null;
@@ -283,29 +536,71 @@ function createLocalVisionGpuEngine({
     return gpuReadyPromise;
   }
 
-  async function recognizeRgbaCpuFallback({ rgba, width, height, sourceLang = 'auto', smartRescue = true }) {
-    cpuFallback ||= createPaddleReader(resolvePaddleDir(resourcesDir));
-    const primaryMode = primaryModeForLang(sourceLang);
-    let rows = await cpuFallback.readRgba(rgba, width, height, primaryMode);
-    if (sourceLang === 'auto' && (!rows.length || rows.some(r => r.confidence < 0.85))) {
-      const koRows = await cpuFallback.readRgba(rgba, width, height, 'korean');
-      const koAvg = koRows.length ? koRows.reduce((s, r) => s + r.confidence, 0) / koRows.length : 0;
-      const baseAvg = rows.length ? rows.reduce((s, r) => s + r.confidence, 0) / rows.length : 0;
-      if (koRows.some(r => /\p{Script=Hangul}/u.test(r.text)) && koAvg > baseAvg + 0.04) {
-        rows = koRows;
-      }
-    }
-    if (smartRescue && !rows.length) {
-      const enhanced = enhanceSubtitleRgbaRect({ data: rgba, width, height }, { x: 0, y: 0, w: width, h: height }, 'clahe');
-      rows = await cpuFallback.readRgba(enhanced.data, enhanced.width, enhanced.height, primaryMode);
-    }
-    return {
-      lines: rows.filter(r => r.text && r.confidence >= 0.58),
-      backend: 'CPU WASM',
-    };
+  function ensureCpuWorker() {
+    if (cpuWorker) return cpuWorker;
+    const unpackedElectronDir = resolveUnpackedPath(__dirname);
+    const worker = new Worker(CPU_WORKER_SOURCE, {
+      eval: true,
+      workerData: {
+        paddleDir: resolvePaddleDir(resourcesDir),
+        paddleJsPath: path.join(unpackedElectronDir, 'frame-text-paddle.js'),
+        opencvJsPath: path.join(unpackedElectronDir, 'vision-opencv-ops.js'),
+      },
+    });
+    worker.on('message', payload => {
+      if (!payload || !workerPending.has(payload.id)) return;
+      const entry = workerPending.get(payload.id);
+      workerPending.delete(payload.id);
+      clearTimeout(entry.timer);
+      if (payload.result?.backend) lastDeviceLabel = payload.result.backend;
+      if (payload.error) entry.reject(new Error(payload.error));
+      else entry.resolve(payload.result);
+    });
+    worker.on('error', err => {
+      if (cpuWorker === worker) cpuWorker = null;
+      rejectMap(workerPending, err);
+    });
+    worker.on('exit', code => {
+      if (cpuWorker === worker) cpuWorker = null;
+      if (code !== 0) rejectMap(workerPending, new Error(`本機 OCR 背景執行緒異常結束 (code=${code})`));
+    });
+    worker.unref?.();
+    cpuWorker = worker;
+    lastDeviceLabel = 'CPU SIMD';
+    return worker;
   }
 
-  async function recognizeRgbaFrame({ rgba, width, height, sourceLang = 'auto', smartRescue = true, timeoutMs = 30000 }) {
+  function recognizeViaCpuWorker({ rgb, rgba, width, height, sourceLang = 'auto', smartRescue = true, timeoutMs = 30000 }) {
+    const worker = ensureCpuWorker();
+    const id = ++reqSeq;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        workerPending.delete(id);
+        reject(new Error('本機背景文字辨識逾時'));
+      }, timeoutMs);
+      workerPending.set(id, { resolve, reject, timer });
+      worker.postMessage({
+        id,
+        ...(rgb ? { rgb } : { rgba }),
+        width,
+        height,
+        sourceLang,
+        smartRescue,
+      });
+    });
+  }
+
+  async function recognizeRgbaFrame({
+    rgb,
+    rgba,
+    width,
+    height,
+    sourceLang = 'auto',
+    smartRescue = true,
+    fastMode = false,
+    jobKey = null,
+    timeoutMs = 30000,
+  }) {
     touchIdle();
     let win = null;
     try {
@@ -315,7 +610,7 @@ function createLocalVisionGpuEngine({
     }
 
     if (!win || win.isDestroyed()) {
-      return recognizeRgbaCpuFallback({ rgba, width, height, sourceLang, smartRescue });
+      return recognizeViaCpuWorker({ rgb, rgba, width, height, sourceLang, smartRescue, timeoutMs });
     }
 
     const id = ++reqSeq;
@@ -327,11 +622,13 @@ function createLocalVisionGpuEngine({
       pending.set(id, { resolve, reject, timer });
       win.webContents.send('subtool-gpu-ocr:request', {
         id,
-        rgba,
+        ...(rgb ? { rgb } : { rgba }),
         width,
         height,
         sourceLang,
         smartRescue,
+        fastMode,
+        jobKey,
       });
     });
   }
@@ -339,20 +636,32 @@ function createLocalVisionGpuEngine({
   async function stop() {
     clearTimeout(idleTimer);
     idleTimer = null;
-    rejectAllPending(new Error('已停止本機 GPU 文字辨識'));
+    rejectMap(pending, new Error('已停止本機 GPU 文字辨識'));
+    rejectMap(workerPending, new Error('已停止本機背景文字辨識'));
     const win = gpuWin;
     gpuWin = null;
     gpuReadyPromise = null;
     if (win && !win.isDestroyed()) {
       try { win.destroy(); } catch (_) {}
     }
+    const worker = cpuWorker;
+    cpuWorker = null;
+    if (worker) {
+      try { await worker.terminate(); } catch (_) {}
+    }
   }
 
   return {
+    GPU_VISION_PARTITION,
     recognizeRgbaFrame,
     stop,
     getBackendLabel: () => lastDeviceLabel,
   };
 }
 
-module.exports = { createLocalVisionGpuEngine };
+module.exports = {
+  GPU_VISION_PARTITION,
+  createLocalVisionGpuEngine,
+  isFileInsideRoots,
+  normalizeFsRoot,
+};

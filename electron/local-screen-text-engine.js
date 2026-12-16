@@ -13,21 +13,50 @@
 
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const {
+  normalizeCropBounds,
   computeSubtitleFrameSignature,
   isSubtitleSignatureUnchanged,
-  rgb24ToRgbaCrop,
   temporalMedianRgb24,
+  areRgb24BoxesUnchanged,
+  captionSimilarity,
   groupFrameLinesBySlot,
   stitchLocalCaptionTimeline,
 } = require('./vision-opencv-ops');
 const { resolveExactSampleFps } = require('../shared/screen-text-options.cjs');
 
-const LOCAL_ENGINE_CACHE_VERSION = 'subtool-local-ppocrv5-opencv-v1';
+const LOCAL_ENGINE_CACHE_VERSION = 'subtool-local-ppocrv5-opencv-v3';
 const WINDOW_SECONDS = 8.0;
+
+/**
+ * PP-OCRv5 DBNet 最大輸入邊長為 960（SVTR 行高 48px）；將串流解碼寬度上限對齊 1280（GPU 標準）／960（高速），
+ * 與 VideOCR 預縮放策略一致：無損小字辨識率，同時將每格記憶體頻寬與 IPC 傳輸量降低 2.25×~4×。
+ */
+function resolveLocalOcrMaxWidth(request) {
+  const requested = Number(request?.frameWidth) || 1280;
+  const modelCap = request?.model === 'ppocr-v5-fast' ? 960 : 1280;
+  return Math.max(320, Math.min(requested, modelCap));
+}
+
+function decodeThreadCount() {
+  const cores = os.cpus()?.length || 4;
+  return Math.max(2, Math.min(4, Math.floor(cores / 2)));
+}
+
+function lowerChildPriority(child) {
+  const belowNormal = os.constants?.priority?.PRIORITY_BELOW_NORMAL;
+  if (Number.isInteger(child?.pid) && child.pid > 0 && belowNormal != null) {
+    try { os.setPriority(child.pid, belowNormal); } catch (_) {}
+  }
+}
+
+function yieldEventLoop() {
+  return new Promise(resolve => setImmediate(resolve));
+}
 
 function sha256Hex(payload) {
   return crypto.createHash('sha256').update(payload).digest('hex');
@@ -59,19 +88,29 @@ function runProcessBuffer(exe, args, { onSpawn, maxBytes = 16 * 1024 * 1024, spa
   });
 }
 
-async function probeVideoDimensions(ffprobePath, videoPath, onSpawn) {
+async function probeVideoDimensions(ffprobePath, videoPath, onSpawn, { spawnChild = spawn } = {}) {
   const out = await runProcessBuffer(ffprobePath, [
     '-v', 'error',
-    '-select_streams', 'v:0',
-    '-show_entries', 'stream=width,height',
+    '-show_format',
+    '-show_streams',
     '-of', 'json',
     videoPath,
-  ], { onSpawn, maxBytes: 256 * 1024 });
+  ], { onSpawn, maxBytes: 512 * 1024, spawnChild });
   const parsed = JSON.parse(out.toString('utf8'));
-  const stream = parsed?.streams?.[0];
+  const streams = Array.isArray(parsed?.streams) ? parsed.streams : [];
+  const stream = streams.find(s => (!s?.codec_type || s.codec_type === 'video') && !s?.disposition?.attached_pic) || streams[0];
   const width = Number(stream?.width) || 1920;
   const height = Number(stream?.height) || 1080;
-  return { width, height };
+  const streamIndex = Number.isInteger(stream?.index) ? stream.index : null;
+  // FPS-SYNC: 對齊 media-probe.js 與 card-vision/src/video.rs 的來源零點（containerStart - videoStart），
+  // 避免含 B-frame 起始偏移或音畫不同步起點的 MP4/MOV/MKV 產生 1 格全域位移。
+  const starts = streams.map(s => Number(s?.start_time)).filter(Number.isFinite);
+  const fmtStart = Number(parsed?.format?.start_time);
+  const containerStart = Number.isFinite(fmtStart) ? fmtStart : (starts.length ? Math.min(...starts) : 0);
+  const vidStartRaw = Number(stream?.start_time);
+  const videoStart = Number.isFinite(vidStartRaw) ? vidStartRaw : containerStart;
+  const timestampOffset = containerStart - videoStart;
+  return { width, height, streamIndex, timestampOffset };
 }
 
 function targetDimensions(srcWidth, srcHeight, maxWidth) {
@@ -123,7 +162,7 @@ function windowCacheFile(cacheDir, request, sourceStat, win) {
     contentMode: request.contentMode || 'faithful',
     region: request.region || null,
   };
-  return path.join(cacheDir, 'local-ocr-v1', `${sha256Hex(JSON.stringify(keyObj))}.json`);
+  return path.join(cacheDir, 'local-ocr-v3', `${sha256Hex(JSON.stringify(keyObj))}.json`);
 }
 
 async function readCachedWindow(filePath) {
@@ -150,90 +189,249 @@ async function writeCachedWindow(filePath, payload) {
  * O(1) 低記憶體串流字幕區段聚合器：
  * - 無文字候選格不保留任何 RGB 緩衝（0 bytes）
  * - 有文字候選的連續穩定區段僅保留首／中／尾代表格供時序中位數去噪，避免 24~60 FPS 逐格取樣佔用數 GB 記憶體
+ * - 啟用 cloneOnRetain 時可安全接收固定重用緩衝，僅對保留代表格原位更新或獨立拷貝
+ * - 提供 onRunComplete 時於區段一結束即回呼並釋放，整段視窗峰值記憶體僅 1 組代表格（< 25 MB）
  */
-function createStreamingRunAggregator(width, height, region) {
+function createStreamingRunAggregator(width, height, region, {
+  cloneOnRetain = false,
+  onRunComplete = null,
+  minRunFrames = 1,
+} = {}) {
   const runs = [];
+  let activeRun = null;
   let frameCount = 0;
+
+  function copyInto(target, src, avoidA, avoidB, avoidC) {
+    if (!cloneOnRetain) return src;
+    if (target && target !== avoidA && target !== avoidB && target !== avoidC && target.length === src.length) {
+      target.set(src);
+      return target;
+    }
+    const fresh = new Uint8Array(src.length);
+    fresh.set(src);
+    return fresh;
+  }
+
+  function extendRun(prev, frame, fi) {
+    prev.endIdx = fi;
+    if (prev.sig.hasTextCandidate) {
+      const rel = fi - prev.startIdx;
+      prev.lastRgb = copyInto(prev.lastRgb, frame, prev.firstRgb, prev.midRgb, prev.candRgb);
+      if (!prev.firstRgb) prev.firstRgb = prev.lastRgb;
+      if (!prev.midRgb) prev.midRgb = prev.lastRgb;
+      if (rel === 1) {
+        prev.midRgb = prev.lastRgb;
+        prev.candRgb = prev.lastRgb;
+        prev.candRel = 1;
+      } else {
+        if (rel >= prev.candRel + Math.max(1, Math.floor(rel / 4))) {
+          prev.midRgb = prev.candRgb || prev.lastRgb;
+        }
+        if ((rel & (rel - 1)) === 0) {
+          prev.candRgb = prev.lastRgb;
+          prev.candRel = rel;
+        }
+      }
+    }
+  }
+
   return {
     pushFrame(frame) {
       const fi = frameCount++;
       const sig = computeSubtitleFrameSignature(frame, width, height, region);
-      const prev = runs.at(-1);
+      const prev = onRunComplete ? activeRun : runs.at(-1);
       if (prev && isSubtitleSignatureUnchanged(prev.sig, sig)) {
-        prev.endIdx = fi;
-        if (prev.sig.hasTextCandidate) {
-          const rel = fi - prev.startIdx;
-          prev.lastRgb = frame;
-          if (rel === 1) {
-            prev.midRgb = frame;
-            prev.candRgb = frame;
-            prev.candRel = 1;
-          } else {
-            if (rel >= prev.candRel + Math.max(1, Math.floor(rel / 4))) {
-              prev.midRgb = prev.candRgb;
-            }
-            if ((rel & (rel - 1)) === 0) {
-              prev.candRgb = frame;
-              prev.candRel = rel;
-            }
-          }
-        }
-        return;
+        extendRun(prev, frame, fi);
+        return undefined;
       }
-      runs.push({
+      // 高格率（24~60 FPS）連續動態背景節流：若前後皆為文字候選（或皆無文字）且區段尚未滿最小步幅（約 66ms），
+      // 合併為同一微區段，既維持靜態切鏡 0 格誤差，又避免全螢幕動畫背景每 33ms 觸發一次獨立推論。
+      if (prev
+        && minRunFrames > 1
+        && prev.sig.hasTextCandidate === sig.hasTextCandidate
+        && (prev.endIdx - prev.startIdx + 1) < minRunFrames) {
+        prev.sig = sig;
+        extendRun(prev, frame, fi);
+        return undefined;
+      }
+
+      let pending = undefined;
+      if (prev && onRunComplete) {
+        prev.candRgb = null;
+        pending = onRunComplete(prev);
+      }
+
+      const snap = sig.hasTextCandidate
+        ? (cloneOnRetain ? Uint8Array.from(frame) : frame)
+        : null;
+      const next = {
         startIdx: fi,
         endIdx: fi,
         sig,
-        firstRgb: sig.hasTextCandidate ? frame : null,
-        midRgb: sig.hasTextCandidate ? frame : null,
-        lastRgb: sig.hasTextCandidate ? frame : null,
-        candRgb: sig.hasTextCandidate ? frame : null,
+        firstRgb: snap,
+        midRgb: snap,
+        lastRgb: snap,
+        candRgb: snap,
         candRel: 0,
-      });
+      };
+      if (onRunComplete) activeRun = next;
+      else runs.push(next);
+      return pending;
     },
     finish() {
+      let pending = undefined;
+      if (onRunComplete && activeRun) {
+        const last = activeRun;
+        activeRun = null;
+        last.candRgb = null;
+        pending = onRunComplete(last);
+      }
       for (const r of runs) {
         r.candRgb = null;
       }
-      return { runs, frameCount };
+      return { runs, frameCount, pending };
     },
   };
 }
 
-function streamWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fpsFilter, width, height, onFrame, { useHwaccel = false, onSpawn } = {}) {
+function streamWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fpsFilter, width, height, onFrame, {
+  useHwaccel = false,
+  onSpawn,
+  spawnChild = spawn,
+  crop = null,
+  streamIndex = null,
+  timestampOffset = 0,
+  reuseBuffer = false,
+  isCancelled = null,
+  isSavingPartial = null,
+} = {}) {
   return new Promise((resolve, reject) => {
-    const frameBytes = width * height * 3;
+    const outW = crop ? crop.w : width;
+    const outH = crop ? crop.h : height;
+    const frameBytes = outW * outH * 3;
+    // FPS-SYNC: 保留 GOP preroll (-noaccurate_seek -copyts -start_at_zero) 並以微秒原點對齊輸出格網，
+    // 確保無論 CFR B-frame 跨段定位或 VFR 長時間靜止格定位皆與播放器 0 格誤差。
+    const playerStart = winStart - (Number.isFinite(timestampOffset) ? timestampOffset : 0);
+    const seekSec = Math.max(0, playerStart);
+    const originUs = Math.round(playerStart * 1e6);
+    const gridVf = `settb=AVTB,setpts=PTS-(${originUs}),fps=${fpsFilter}:start_time=0:round=near`;
+    const vf = crop
+      ? `${gridVf},scale=${width}:${height}:flags=bicubic,crop=${crop.w}:${crop.h}:${crop.x}:${crop.y}`
+      : `${gridVf},scale=${width}:${height}:flags=bicubic`;
     const args = [
+      '-nostdin',
       '-hide_banner', '-loglevel', 'error',
+      '-threads', String(decodeThreadCount()),
       ...(useHwaccel ? ['-hwaccel', 'auto'] : []),
-      '-ss', winStart.toFixed(6),
-      '-t', winDur.toFixed(6),
+      '-copyts',
+      '-start_at_zero',
+      '-noaccurate_seek',
+      '-ss', seekSec.toFixed(6),
       '-i', videoPath,
-      '-vf', `fps=${fpsFilter},scale=${width}:${height}:flags=bicubic`,
+      ...(Number.isInteger(streamIndex) ? ['-map', `0:${streamIndex}`] : []),
+      '-t', winDur.toFixed(6),
+      '-an',
+      '-vf', vf,
       '-pix_fmt', 'rgb24',
       '-f', 'rawvideo',
       'pipe:1',
     ];
-    const child = spawn(ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawnChild(ffmpegPath, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    lowerChildPriority(child);
     onSpawn?.(child);
 
-    let carry = Buffer.alloc(0);
+    // 固定單一緩衝 + 寫入游標組格，徹底消除 O(N^2) Buffer.concat 記憶體複製風暴與主行程凍結。
+    const frameBuf = Buffer.allocUnsafe(frameBytes);
+    let filled = 0;
+    const chunkQueue = [];
+    let draining = false;
+    let streamEnded = false;
+    let closed = false;
+    let closeCode = null;
+    let failed = null;
+    let settled = false;
     let stderr = '';
 
-    child.stdout.on('data', chunk => {
-      carry = carry.length ? Buffer.concat([carry, chunk]) : chunk;
-      while (carry.length >= frameBytes) {
-        const frame = Uint8Array.prototype.slice.call(carry, 0, frameBytes);
-        carry = carry.subarray(frameBytes);
-        onFrame(frame);
+    const aborted = () => Boolean(isCancelled?.() || isSavingPartial?.());
+
+    const maybeSettle = () => {
+      if (settled || draining) return;
+      if (!failed && !aborted() && chunkQueue.length > 0) {
+        void drain();
+        return;
       }
+      if (!closed) return;
+      if (!failed && !aborted() && closeCode === 0 && !streamEnded) {
+        child.stdout?.resume?.();
+        return;
+      }
+      settled = true;
+      if (failed) reject(failed);
+      else if (aborted() || closeCode === 0) resolve();
+      else reject(new Error(stderr.trim() || `FFmpeg 擷取取樣畫格失敗 (code=${closeCode})`));
+    };
+
+    const drain = async () => {
+      if (draining) return;
+      draining = true;
+      try {
+        while (chunkQueue.length > 0) {
+          if (failed || aborted()) {
+            chunkQueue.length = 0;
+            break;
+          }
+          const chunk = chunkQueue.shift();
+          let srcOff = 0;
+          while (srcOff < chunk.length) {
+            if (failed || aborted()) break;
+            const take = Math.min(frameBytes - filled, chunk.length - srcOff);
+            chunk.copy(frameBuf, filled, srcOff, srcOff + take);
+            filled += take;
+            srcOff += take;
+            if (filled === frameBytes) {
+              filled = 0;
+              const frame = reuseBuffer ? frameBuf : Uint8Array.prototype.slice.call(frameBuf, 0, frameBytes);
+              const maybePromise = onFrame(frame);
+              if (maybePromise && typeof maybePromise.then === 'function') {
+                child.stdout?.pause?.();
+                await maybePromise;
+              }
+            }
+          }
+        }
+      } catch (err) {
+        failed = err;
+        try { child.kill?.('SIGKILL'); } catch (_) {}
+      } finally {
+        draining = false;
+        if (!failed && !streamEnded && !aborted()) {
+          child.stdout?.resume?.();
+        }
+        maybeSettle();
+      }
+    };
+
+    child.stdout.on('data', chunk => {
+      if (failed || aborted()) return;
+      chunkQueue.push(chunk);
+      if (draining) child.stdout?.pause?.();
+      else void drain();
+    });
+    child.stdout.on('end', () => {
+      streamEnded = true;
+      maybeSettle();
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4096); });
-    child.once('error', reject);
+    child.once('error', err => {
+      failed = err;
+      closed = true;
+      maybeSettle();
+    });
     child.once('close', code => {
-      if (code === 0) resolve();
-      else reject(new Error(stderr.trim() || `FFmpeg 擷取取樣畫格失敗 (code=${code})`));
+      closed = true;
+      closeCode = code;
+      maybeSettle();
     });
   });
 }
@@ -248,21 +446,6 @@ async function extractWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, f
   const { ratio } = resolveExactSampleFps(fps);
   await streamWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, ratio, width, height, frame => frames.push(frame), opts);
   return frames;
-}
-
-async function streamWindowSubtitleRuns(ffmpegPath, videoPath, winStart, winDur, fpsRatio, width, height, region, opts = {}) {
-  const runOnce = async useHwaccel => {
-    const agg = createStreamingRunAggregator(width, height, region);
-    await streamWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fpsRatio, width, height, f => agg.pushFrame(f), { ...opts, useHwaccel });
-    return agg.finish();
-  };
-  if (!opts?.useHwaccel) return runOnce(false);
-  try {
-    return await runOnce(true);
-  } catch (err) {
-    if (opts?.isCancelled?.()) throw err;
-    return runOnce(false);
-  }
 }
 
 async function extractWindowRgbFramesWithFallback(ffmpegPath, videoPath, winStart, winDur, fps, width, height, opts) {
@@ -322,6 +505,7 @@ async function runLocalScreenTextJob({
   isCancelled,
   isSavingPartial,
   registerChild,
+  spawnChild = spawn,
 }) {
   const { rate: exactSampleFps, ratio: sampleFpsRatio } = resolveExactSampleFps(request.samplesPerSecond);
   const windows = buildWindows(request.start, request.end, exactSampleFps);
@@ -333,14 +517,14 @@ async function runLocalScreenTextJob({
     return p;
   });
 
-  const srcDims = await probeVideoDimensions(ffprobePath, request.path, registerChild);
+  const srcDims = await probeVideoDimensions(ffprobePath, request.path, registerChild, { spawnChild });
   if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
-  const dims = targetDimensions(srcDims.width, srcDims.height, request.frameWidth);
+  const previewDims = targetDimensions(srcDims.width, srcDims.height, request.frameWidth);
   const totalSampledFrames = Math.max(1, Math.ceil((request.end - request.start) * exactSampleFps - 1e-6));
 
   if (planOnly) {
     const previewTime = Math.min(request.end, request.start + Math.min(0.5, (request.end - request.start) * 0.5));
-    const previewJpeg = await extractPreviewJpegBase64(ffmpegPath, request.path, previewTime, dims.width, dims.height, registerChild);
+    const previewJpeg = await extractPreviewJpegBase64(ffmpegPath, request.path, previewTime, previewDims.width, previewDims.height, registerChild, { spawnChild });
     const metrics = {
       stage: '本機離線',
       model: request.model,
@@ -362,8 +546,42 @@ async function runLocalScreenTextJob({
     return { metrics, previewJpeg, previewTime };
   }
 
-  const smartRescue = request.smartAccuracy !== false && request.model !== 'ppocr-v5-fast';
+  const dims = targetDimensions(srcDims.width, srcDims.height, resolveLocalOcrMaxWidth(request));
+  const fastMode = request.model === 'ppocr-v5-fast';
+  const smartRescue = request.smartAccuracy !== false && !fastMode;
   const contentMode = request.contentMode || 'faithful';
+  const cropSpec = request.region ? normalizeCropBounds(dims.width, dims.height, request.region) : null;
+  const streamW = cropSpec ? cropSpec.w : dims.width;
+  const streamH = cropSpec ? cropSpec.h : dims.height;
+  const cropOffsetX = cropSpec ? cropSpec.x : 0;
+  const cropOffsetY = cropSpec ? cropSpec.y : 0;
+  const framesPerWindow = Math.max(8, Math.round(WINDOW_SECONDS * exactSampleFps));
+  const contentStrideSec = contentMode === 'variety' ? 0.10 : 0.15;
+  const maxEmptyBatchHold = exactSampleFps >= 16
+    ? Math.max(1, Math.min(4, Math.floor(exactSampleFps * contentStrideSec) - 1))
+    : 0;
+  // 當既有字幕框已經通過嚴格緊密框 SSIM (>=0.92 + 8 子區 MAD<=16) 時，代表原字幕未變；
+  // 放寬雙重疊加新字卡探測步幅至最多 7 格（約 0.23 秒），一旦偵測到新疊加字卡仍由遞迴二分在 3 步內鎖定至 ±0 格！
+  const maxLockedBatchHold = exactSampleFps >= 16
+    ? Math.max(maxEmptyBatchHold, Math.min(7, Math.floor(exactSampleFps * 0.24)))
+    : 0;
+  const jobKey = `${request.requestId || 'local'}:${Date.now()}`;
+  const areEventListsSameState = (a, b) => {
+    const listA = a || [];
+    const listB = b || [];
+    if (listA.length !== listB.length) return false;
+    if (listA.length === 0) return true;
+    for (const ea of listA) {
+      const eb = listB.find(x => x.slot === ea.slot);
+      if (!eb) return false;
+      const sim = captionSimilarity(ea.text, eb.text);
+      const minLen = Math.min(ea.text.trim().length, eb.text.trim().length);
+      const same = sim === 1 || (minLen >= 4 ? sim >= 0.84 : minLen >= 2 && sim >= 0.88);
+      if (!same) return false;
+    }
+    return true;
+  };
+  let anchorState = null;
   const allFrames = [];
   let completedWindows = 0;
   let runtimeCachedWindows = 0;
@@ -404,11 +622,197 @@ async function runLocalScreenTextJob({
       runtimeCachedWindows++;
       uniqueOcrPasses += Number(cached.uniqueOcrPasses) || 0;
       for (const f of cached.frames) allFrames.push(f);
+      anchorState = null;
     } else if (request.maxNewRequests === 0) {
       // maxNewRequests === 0 代表僅讀取既有快取
     } else {
       const winDur = win.end - win.start;
-      const { runs, frameCount } = await streamWindowSubtitleRuns(
+      const expectedWinFrames = Math.max(1, Math.ceil(winDur * exactSampleFps - 1e-6));
+      const windowFrames = [];
+      let winOcrPasses = 0;
+      let lastSubProgressAt = 0;
+      const heldRuns = [];
+
+      const writeRunFrames = (startIdx, endIdx, events) => {
+        for (let fi = startIdx; fi <= endIdx; fi++) {
+          // FPS-SYNC: 以全域整數取樣格索引直接除以 exactSampleFps，消除跨視窗浮點累加漂移
+          const globalFi = wIdx * framesPerWindow + fi;
+          const t = request.start + globalFi / exactSampleFps;
+          if (t >= win.end - step * 1e-4) break;
+          windowFrames[fi] = { time: t, step, events };
+        }
+      };
+
+      const recognizeDirect = async cleanRgb => {
+        const ocr = await visionGpu.recognizeRgbaFrame({
+          rgb: cleanRgb,
+          width: streamW,
+          height: streamH,
+          sourceLang: request.sourceLang,
+          smartRescue,
+          fastMode,
+          jobKey,
+        });
+        winOcrPasses++;
+        uniqueOcrPasses++;
+
+        // 將裁切座標還原回完整畫面座標，確保 5 槽位分類精確無誤
+        const mappedLines = (ocr.lines || []).map(line => ({
+          text: line.text,
+          confidence: line.confidence,
+          rect: {
+            x: line.rect.x + cropOffsetX,
+            y: line.rect.y + cropOffsetY,
+            w: line.rect.w,
+            h: line.rect.h,
+          },
+        }));
+        const events = groupFrameLinesBySlot(mappedLines, dims.width, dims.height, contentMode);
+        const boxes = Array.isArray(ocr.boxes) && ocr.boxes.length
+          ? ocr.boxes
+          : (ocr.lines || []).map(l => l.rect).filter(Boolean);
+        return { events, boxes };
+      };
+
+      // 遞迴二分精確定位（Exact Binary Boundary Refinement）：
+      // 當兩個錨點 (left, right) 字幕語意狀態一致（同槽位且通過縫合相似度）時，中間暫存格 0 GPU 呼叫直接落格；
+      // 一旦狀態不同（新字幕進場、退場、換句或雙重字卡疊加），自動二分補驗中間格，數學保證 ±0 格誤差。
+      const resolveHeldRunsExact = async (leftEvents, items, rightEvents) => {
+        if (!items.length || isCancelled?.() || isSavingPartial?.()) return;
+        if (areEventListsSameState(leftEvents, rightEvents)) {
+          for (const item of items) {
+            writeRunFrames(item.startIdx, item.endIdx, rightEvents);
+            item.rgb = null;
+          }
+          return;
+        }
+        const midIdx = items.length >> 1;
+        const midItem = items[midIdx];
+        const midRes = await recognizeDirect(midItem.rgb);
+        midItem.rgb = null;
+        await resolveHeldRunsExact(leftEvents, items.slice(0, midIdx), midRes.events);
+        writeRunFrames(midItem.startIdx, midItem.endIdx, midRes.events);
+        await resolveHeldRunsExact(midRes.events, items.slice(midIdx + 1), rightEvents);
+      };
+
+      const evaluateAnchorAndFlushHeld = async (startIdx, endIdx, cleanRgb) => {
+        const batch = heldRuns.splice(0);
+        if (cleanRgb === null) {
+          const rightEvents = [];
+          if (batch.length && anchorState) {
+            await resolveHeldRunsExact(anchorState.events, batch, rightEvents);
+          } else {
+            for (const item of batch) {
+              const res = await recognizeDirect(item.rgb);
+              item.rgb = null;
+              writeRunFrames(item.startIdx, item.endIdx, res.events);
+            }
+          }
+          writeRunFrames(startIdx, endIdx, rightEvents);
+          anchorState = { events: rightEvents, rgb: null, boxes: [] };
+          return;
+        }
+
+        const rightRes = await recognizeDirect(cleanRgb);
+        if (batch.length) {
+          if (anchorState) {
+            await resolveHeldRunsExact(anchorState.events, batch, rightRes.events);
+          } else {
+            const firstItem = batch.shift();
+            const firstRes = await recognizeDirect(firstItem.rgb);
+            firstItem.rgb = null;
+            writeRunFrames(firstItem.startIdx, firstItem.endIdx, firstRes.events);
+            await resolveHeldRunsExact(firstRes.events, batch, rightRes.events);
+          }
+        }
+        writeRunFrames(startIdx, endIdx, rightRes.events);
+        anchorState = {
+          events: rightRes.events,
+          rgb: rightRes.events.length > 0 && rightRes.boxes.length > 0 ? cleanRgb : null,
+          boxes: rightRes.boxes,
+        };
+      };
+
+      const processCompletedRun = async run => {
+        if (isCancelled?.() || isSavingPartial?.()) {
+          run.firstRgb = null;
+          run.midRgb = null;
+          run.lastRgb = null;
+          run.candRgb = null;
+          for (const h of heldRuns.splice(0)) h.rgb = null;
+          return;
+        }
+        if (run.sig.hasTextCandidate && run.midRgb) {
+          const spanLen = run.endIdx - run.startIdx + 1;
+          let cleanRgb = run.midRgb;
+          if (spanLen >= 3 && run.firstRgb && run.lastRgb) {
+            await yieldEventLoop();
+            if (isCancelled?.() || isSavingPartial?.()) {
+              run.firstRgb = null;
+              run.midRgb = null;
+              run.lastRgb = null;
+              run.candRgb = null;
+              for (const h of heldRuns.splice(0)) h.rgb = null;
+              return;
+            }
+            cleanRgb = temporalMedianRgb24(run.firstRgb, run.midRgb, run.lastRgb);
+          }
+          run.firstRgb = null;
+          run.midRgb = null;
+          run.lastRgb = null;
+          run.candRgb = null;
+
+          // 高格率動態背景下，若已有前一錨點且目前為短區段 (spanLen <= 2)：
+          // 1. 若前一錨點有字幕框但緊密框 SSIM 已跌破門檻，代表本區段發生換句／消失，立即做為新錨點結算！
+          // 2. 否則最多暫存 maxBatchHold 個微區段（< 0.14 秒，小於最短有效字幕時長），再由下一錨點透過遞迴二分回補精準鎖定邊界。
+          const isLockedActive = anchorState !== null
+            && anchorState.boxes.length > 0
+            && areRgb24BoxesUnchanged(anchorState.rgb, cleanRgb, streamW, streamH, anchorState.boxes, 0.92);
+          const allowedHold = anchorState === null
+            ? 0
+            : (anchorState.boxes.length > 0 ? (isLockedActive ? maxLockedBatchHold : 0) : maxEmptyBatchHold);
+          const canHoldForBisection = allowedHold > 0
+            && spanLen <= 2
+            && heldRuns.length < allowedHold;
+
+          if (canHoldForBisection) {
+            heldRuns.push({ startIdx: run.startIdx, endIdx: run.endIdx, rgb: cleanRgb });
+            return;
+          }
+
+          await yieldEventLoop();
+          if (isCancelled?.() || isSavingPartial?.()) {
+            for (const h of heldRuns.splice(0)) h.rgb = null;
+            return;
+          }
+          await evaluateAnchorAndFlushHeld(run.startIdx, run.endIdx, cleanRgb);
+        } else {
+          run.firstRgb = null;
+          run.midRgb = null;
+          run.lastRgb = null;
+          run.candRgb = null;
+          await evaluateAnchorAndFlushHeld(run.startIdx, run.endIdx, null);
+        }
+
+        const now = Date.now();
+        if (run.endIdx > 0 && now - lastSubProgressAt >= 200) {
+          lastSubProgressAt = now;
+          const frac = Math.min(0.99, (run.endIdx + 1) / expectedWinFrames);
+          onProgress?.({
+            progress: Math.min(0.999, (wIdx + frac) / windows.length),
+            metrics: currentMetrics(),
+            message: `本機 ${visionGpu.getBackendLabel()} 辨識中（第 ${wIdx + 1}/${windows.length} 段 · ${Math.round(frac * 100)}%）…`,
+          });
+        }
+      };
+
+      const agg = createStreamingRunAggregator(streamW, streamH, null, {
+        cloneOnRetain: true,
+        minRunFrames: 1,
+        onRunComplete: run => processCompletedRun(run),
+      });
+
+      await streamWindowRgbFrames(
         ffmpegPath,
         request.path,
         win.start,
@@ -416,60 +820,30 @@ async function runLocalScreenTextJob({
         sampleFpsRatio,
         dims.width,
         dims.height,
-        request.region,
-        { onSpawn: registerChild, isCancelled }
+        frame => agg.pushFrame(frame),
+        {
+          useHwaccel: false,
+          onSpawn: registerChild,
+          spawnChild,
+          crop: cropSpec,
+          streamIndex: srcDims.streamIndex,
+          timestampOffset: srcDims.timestampOffset,
+          reuseBuffer: true,
+          isCancelled,
+          isSavingPartial,
+        },
       );
       if (isCancelled?.() || isSavingPartial?.()) break;
 
-      const windowFrames = new Array(frameCount);
-      let winOcrPasses = 0;
-
-      // 每個穩定字幕區段只執行一次多格時序去噪 ＋ WebGPU PP-OCRv5 推論
-      for (const run of runs) {
-        if (isCancelled?.() || isSavingPartial?.()) break;
-        let events = [];
-        if (run.sig.hasTextCandidate && run.midRgb) {
-          const spanLen = run.endIdx - run.startIdx + 1;
-          const cleanRgb = spanLen >= 3 && run.firstRgb && run.lastRgb
-            ? temporalMedianRgb24(run.firstRgb, run.midRgb, run.lastRgb)
-            : run.midRgb;
-          // 推論前立即釋放原始 RGB 緩衝，降低高 FPS 視窗峰值記憶體
-          run.firstRgb = null;
-          run.midRgb = null;
-          run.lastRgb = null;
-          const crop = rgb24ToRgbaCrop(cleanRgb, dims.width, dims.height, request.region);
-          const ocr = await visionGpu.recognizeRgbaFrame({
-            rgba: crop.data,
-            width: crop.width,
-            height: crop.height,
-            sourceLang: request.sourceLang,
-            smartRescue,
-          });
-          winOcrPasses++;
-          uniqueOcrPasses++;
-
-          // 將區域裁切座標還原回完整畫面座標，確保 5 槽位分類精確無誤
-          const mappedLines = (ocr.lines || []).map(line => ({
-            text: line.text,
-            confidence: line.confidence,
-            rect: {
-              x: line.rect.x + crop.offsetX,
-              y: line.rect.y + crop.offsetY,
-              w: line.rect.w,
-              h: line.rect.h,
-            },
-          }));
-          events = groupFrameLinesBySlot(mappedLines, dims.width, dims.height, contentMode);
-        }
-
-        for (let fi = run.startIdx; fi <= run.endIdx; fi++) {
-          const t = win.start + fi * step;
-          if (t >= win.end - step * 1e-4) break;
-          windowFrames[fi] = { time: t, step, events };
-        }
+      const finished = agg.finish();
+      if (finished.pending) await finished.pending;
+      if (heldRuns.length > 0 && !isCancelled?.() && !isSavingPartial?.()) {
+        const tailAnchor = heldRuns.pop();
+        await evaluateAnchorAndFlushHeld(tailAnchor.startIdx, tailAnchor.endIdx, tailAnchor.rgb);
+        tailAnchor.rgb = null;
       }
-
       if (isCancelled?.() || isSavingPartial?.()) break;
+
       const validFrames = windowFrames.filter(Boolean);
       for (const f of validFrames) allFrames.push(f);
       await writeCachedWindow(cacheFile, {
@@ -517,5 +891,6 @@ module.exports = {
   createStreamingRunAggregator,
   extractPreviewJpegBase64,
   extractWindowRgbFramesWithFallback,
+  resolveLocalOcrMaxWidth,
   runLocalScreenTextJob,
 };

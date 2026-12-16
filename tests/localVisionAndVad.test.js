@@ -118,6 +118,20 @@ describe('OpenCV 字幕視覺算子與時序縫合引擎', () => {
       { start: 2, end: 6, text: '今天天氣真好', kind: 'dialogue', slot: 'bottom' },
       { start: 4, end: 6, text: '任務開始！出發', kind: 'card', slot: 'center' },
     ]);
+
+    // 高格率（30 FPS）下孤立標點雜訊與 < 0.18s 淡入殘影應自動剔除，並將同句前後段平滑縫合
+    const step30 = 1 / 30;
+    const noisy30 = [];
+    for (let i = 0; i < 30; i++) {
+      const ev = [];
+      if (i >= 1 && i <= 3) ev.push({ slot: 'center', kind: 'card', text: '【', confidence: 0.82 });
+      if (i >= 4 && i <= 6) ev.push({ slot: 'center', kind: 'card', text: '事来弟登慧', confidence: 0.74 }); // 0.10s 淡入殘影
+      if (i >= 7 && i <= 24) ev.push({ slot: 'center', kind: 'card', text: '福來弟登場', confidence: 0.96 });
+      noisy30.push({ time: i * step30, step: step30, events: ev });
+    }
+    expect(stitchLocalCaptionTimeline(noisy30, { start: 0, end: 1, contentMode: 'faithful' })).toEqual([
+      { start: 7 * step30, end: 25 * step30, text: '福來弟登場', kind: 'card', slot: 'center' },
+    ]);
   });
 });
 

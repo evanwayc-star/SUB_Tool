@@ -227,6 +227,7 @@ function createWindow() {
       _mainHiddenForQueue = false;
     }
     mpvHost.dispose();
+    if (typeof localVisionGpu !== 'undefined' && localVisionGpu) void localVisionGpu.stop();
   });
   const built = path.join(__dirname, '..', 'dist', 'index.html');
   const developmentURL = process.argv.includes('--dev') ? 'http://localhost:8777/' : null;
@@ -675,7 +676,11 @@ function rememberDir(kind, filePath) {
   if (typeof filePath !== 'string' || !filePath) return;
   try {
     const dir = path.dirname(filePath);
-    if (!_lastDirs) lastDir(kind);
+    if (!_lastDirs) {
+      try {
+        _lastDirs = settingsFile.read().lastDirs || {};
+      } catch (e) {}
+    }
     if (_lastDirs?.[kind] === dir) return;
     // 顯示快取可能尚未讀取成功；合併須使用這次交易實際讀到的完整設定。
     const saved = settingsFile.update(current => ({ ...current, lastDirs: { ...current.lastDirs, [kind]: dir } }));
@@ -692,22 +697,90 @@ const nativeFileDialogRunner = createNativeFileDialogRunner({
 const showIsolatedOpenDialog = (owner, opts) => nativeFileDialogRunner.showOpenDialog(owner, opts);
 const showIsolatedSaveDialog = (owner, opts) => nativeFileDialogRunner.showSaveDialog(owner, opts);
 
+// 非同步帶逾時探測目錄，避免離線／慢速 NAS 的 fs.statSync 卡死主行程，
+// 並確保 Windows 對話框始終帶有實體目錄字串，不落回 ComDlg32\OpenSavePidlMRU 網路列舉。
+async function resolveLastDir(kind, { fallbackKinds = [], timeoutMs = 450 } = {}) {
+  const probeDir = async (dirPath, ms) => {
+    if (typeof dirPath !== 'string' || !dirPath.trim()) return false;
+    let timer;
+    try {
+      const st = await Promise.race([
+        fsp.stat(dirPath),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('__timeout__')), ms);
+        }),
+      ]);
+      return Boolean(st?.isDirectory?.());
+    } catch (_) {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  if (!_lastDirs) {
+    try {
+      _lastDirs = settingsFile.read().lastDirs || {};
+    } catch (_) {
+      _lastDirs = null;
+    }
+  }
+  const seen = new Set();
+  const candidates = [];
+  for (const key of [kind, ...fallbackKinds]) {
+    const dir = _lastDirs?.[key];
+    if (typeof dir === 'string' && dir.trim()) {
+      const norm = dir.trim();
+      if (!seen.has(norm)) {
+        seen.add(norm);
+        candidates.push(norm);
+      }
+    }
+  }
+  for (const dir of candidates) {
+    if (await probeDir(dir, timeoutMs)) return dir;
+  }
+  const fallbacks = [];
+  try {
+    const docs = typeof app?.getPath === 'function' ? app.getPath('documents') : null;
+    if (typeof docs === 'string' && docs.trim()) fallbacks.push(docs.trim());
+  } catch (_) {}
+  try {
+    const home = typeof os?.homedir === 'function' ? os.homedir() : null;
+    if (typeof home === 'string' && home.trim()) fallbacks.push(home.trim());
+  } catch (_) {}
+  for (const dir of fallbacks) {
+    if (!seen.has(dir) && await probeDir(dir, 250)) return dir;
+  }
+  return undefined;
+}
+
+async function resolveSaveDefaultPath(kind, rawName, options = {}) {
+  const trimmed = typeof rawName === 'string' ? rawName.trim() : '';
+  const base = trimmed ? path.basename(trimmed) : '';
+  const dir = await resolveLastDir(kind, options);
+  if (dir && base) return path.join(dir, base);
+  return base || dir;
+}
+
 let _nativeFileDialogBusy = false;
 ipcMain.handle('dialog:openMedia', async (e) => {
   if (_nativeFileDialogBusy) return null;
   _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
-  const opts = {
-    title: '匯入影片或音訊檔', properties: ['openFile', 'multiSelections'],
-    defaultPath: lastDir('media'),   // 見 lastDir 的註解：繞開 shell 的 MRU／PIDL 解析
-    filters: [
-      { name: '影音或圖片', extensions: ['mp4', 'mov', 'm4v', 'mkv', 'mxf', 'avi', 'm2ts', 'mts', 'ts', 'wmv', 'webm', 'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'aif', 'aiff', 'jpg', 'jpeg', 'png'] },
-      { name: '全部', extensions: ['*'] }
-    ]
-  };
   let r;
   try {
+    const defaultPath = typeof resolveLastDir === 'function'
+      ? await resolveLastDir('media', { fallbackKinds: ['project'] })
+      : lastDir('media');
+    const opts = {
+      title: '匯入影片或音訊檔', properties: ['openFile', 'multiSelections'],
+      defaultPath,   // 繞開 Windows shell 的 MRU／PIDL 網路名稱解析
+      filters: [
+        { name: '影音或圖片', extensions: ['mp4', 'mov', 'm4v', 'mkv', 'mxf', 'avi', 'm2ts', 'mts', 'ts', 'wmv', 'webm', 'mp3', 'wav', 'm4a', 'aac', 'flac', 'ogg', 'opus', 'aif', 'aiff', 'jpg', 'jpeg', 'png'] },
+        { name: '全部', extensions: ['*'] }
+      ]
+    };
     r = await (typeof showIsolatedOpenDialog === 'function'
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
@@ -729,12 +802,16 @@ ipcMain.handle('dialog:openAudio', async (e) => {
   _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
-  const opts = {
-    title: '加入音軌檔', properties: ['openFile', 'multiSelections'],
-    filters: [{ name: '音訊', extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg'] }]
-  };
   let r;
   try {
+    const defaultPath = typeof resolveLastDir === 'function'
+      ? await resolveLastDir('audio', { fallbackKinds: ['media', 'project'] })
+      : undefined;
+    const opts = {
+      title: '加入音軌檔', properties: ['openFile', 'multiSelections'],
+      ...(defaultPath ? { defaultPath } : {}),
+      filters: [{ name: '音訊', extensions: ['wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg'] }]
+    };
     r = await (typeof showIsolatedOpenDialog === 'function'
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
@@ -743,6 +820,7 @@ ipcMain.handle('dialog:openAudio', async (e) => {
     if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled) return [];
+  if (typeof rememberDir === 'function') rememberDir('audio', r.filePaths[0]);
   r.filePaths.forEach(p => {
     fileAuthority.grantTrustedFile(p, { read: true, write: false });
     fileAuthority.grantScreenshotDirectory(path.dirname(p));
@@ -799,13 +877,16 @@ ipcMain.handle('dialog:openProject', async (e) => {
   if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
-  const opts = {
-    title: '開啟專案', properties: ['openFile'],
-    defaultPath: lastDir('project'),
-    filters: [{ name: 'SUB Tool 專案', extensions: ['subtool', 'json'] }]
-  };
   let r;
   try {
+    const defaultPath = typeof resolveLastDir === 'function'
+      ? await resolveLastDir('project', { fallbackKinds: ['media'] })
+      : lastDir('project');
+    const opts = {
+      title: '開啟專案', properties: ['openFile'],
+      defaultPath,
+      filters: [{ name: 'SUB Tool 專案', extensions: ['subtool', 'json'] }]
+    };
     r = await (typeof showIsolatedOpenDialog === 'function'
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
@@ -823,9 +904,12 @@ ipcMain.handle('dialog:saveProject', async (e, { name, b64 }) => {
   if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
-  const opts = { title: '儲存專案', defaultPath: name, filters: [{ name: 'SUB Tool 專案', extensions: ['subtool'] }] };
   let r;
   try {
+    const defaultPath = typeof resolveSaveDefaultPath === 'function'
+      ? await resolveSaveDefaultPath('project', name, { fallbackKinds: ['media'] })
+      : name;
+    const opts = { title: '儲存專案', defaultPath, filters: [{ name: 'SUB Tool 專案', extensions: ['subtool'] }] };
     r = await (typeof showIsolatedSaveDialog === 'function'
       ? showIsolatedSaveDialog(owner, opts)
       : (owner ? dialog.showSaveDialog(owner, opts) : dialog.showSaveDialog(opts)));
@@ -834,6 +918,7 @@ ipcMain.handle('dialog:saveProject', async (e, { name, b64 }) => {
     if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled) return null;
+  if (typeof rememberDir === 'function') rememberDir('project', r.filePath);
   /* 儲存時的 JSON 來自 renderer；只授權使用者剛在原生對話框選定的專案檔，
      不可據此替其中任意宣告的 media path 升權。重新從原生開啟該專案時，才會走
      projectWorkspace 解析已取得的檔案內容。 */
@@ -850,9 +935,16 @@ ipcMain.handle('dialog:importSub', async (e, kind) => {
   const filt = { srt: ['srt'], ass: ['ass', 'ssa'], encore: ['txt'], txt: ['txt'] }[kind] || ['*'];
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
-  const opts = { title: '匯入字幕', properties: ['openFile'], filters: [{ name: kind.toUpperCase(), extensions: filt }, { name: '全部', extensions: ['*'] }] };
   let r;
   try {
+    const defaultPath = typeof resolveLastDir === 'function'
+      ? await resolveLastDir('sub', { fallbackKinds: ['project', 'media'] })
+      : undefined;
+    const opts = {
+      title: '匯入字幕', properties: ['openFile'],
+      ...(defaultPath ? { defaultPath } : {}),
+      filters: [{ name: kind.toUpperCase(), extensions: filt }, { name: '全部', extensions: ['*'] }]
+    };
     r = await (typeof showIsolatedOpenDialog === 'function'
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
@@ -861,6 +953,7 @@ ipcMain.handle('dialog:importSub', async (e, kind) => {
     if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled) return null;
+  if (typeof rememberDir === 'function') rememberDir('sub', r.filePaths[0]);
   const buf = fs.readFileSync(r.filePaths[0]);
   return { path: r.filePaths[0], b64: buf.toString('base64') };
 });
@@ -869,9 +962,12 @@ ipcMain.handle('dialog:exportSub', async (e, { name, b64, ext }) => {
   if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
-  const opts = { title: '匯出字幕', defaultPath: name, filters: [{ name: (ext || 'txt').toUpperCase(), extensions: [ext || 'txt'] }] };
   let r;
   try {
+    const defaultPath = typeof resolveSaveDefaultPath === 'function'
+      ? await resolveSaveDefaultPath('export', name, { fallbackKinds: ['project', 'media'] })
+      : name;
+    const opts = { title: '匯出字幕', defaultPath, filters: [{ name: (ext || 'txt').toUpperCase(), extensions: [ext || 'txt'] }] };
     r = await (typeof showIsolatedSaveDialog === 'function'
       ? showIsolatedSaveDialog(owner, opts)
       : (owner ? dialog.showSaveDialog(owner, opts) : dialog.showSaveDialog(opts)));
@@ -880,6 +976,7 @@ ipcMain.handle('dialog:exportSub', async (e, { name, b64, ext }) => {
     if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled) return null;
+  if (typeof rememberDir === 'function') rememberDir('export', r.filePath);
   // 單檔與批次共用完整寫入後才發布的交易，失敗不可先截斷使用者的舊字幕。
   const { written, conflicted } = await directoryOutput.write(path.dirname(r.filePath), [{ name: path.basename(r.filePath), b64 }]);
   if (conflicted) throw new Error('匯出期間目的檔已變更，請重新選擇輸出位置並確認');
@@ -891,9 +988,16 @@ ipcMain.handle('dialog:importFont', async (e) => {
   if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
-  const opts = { title: '匯入字型', properties: ['openFile'], filters: [{ name: '字型檔', extensions: ['ttf', 'otf', 'woff', 'woff2', 'ttc'] }, { name: '全部', extensions: ['*'] }] };
   let r;
   try {
+    const defaultPath = typeof resolveLastDir === 'function'
+      ? await resolveLastDir('font', { fallbackKinds: ['project', 'media'] })
+      : undefined;
+    const opts = {
+      title: '匯入字型', properties: ['openFile'],
+      ...(defaultPath ? { defaultPath } : {}),
+      filters: [{ name: '字型檔', extensions: ['ttf', 'otf', 'woff', 'woff2', 'ttc'] }, { name: '全部', extensions: ['*'] }]
+    };
     r = await (typeof showIsolatedOpenDialog === 'function'
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
@@ -902,6 +1006,7 @@ ipcMain.handle('dialog:importFont', async (e) => {
     if (owner && (typeof owner.isDestroyed !== 'function' || !owner.isDestroyed())) { try { owner.focus?.(); } catch (_) {} }
   }
   if (!r || r.canceled || !r.filePaths[0]) return null;
+  if (typeof rememberDir === 'function') rememberDir('font', r.filePaths[0]);
   const src = r.filePaths[0];
   const root = userFontsDir();
   try {
@@ -1620,13 +1725,21 @@ ipcMain.handle('ffmpeg:exportVideo', async (e, payload) => {
   if (!outPath) {
     const names = { wav: 'WAV 多聲道 PCM', mp3: 'MP3 音訊', prores: 'ProRes 422 HQ (MOV)', h264: 'MP4 (H.264)' };
     const name = preset ? `${preset.label} (${preset.kind === 'disc' ? 'ISO' : 'MPEG-TS'})` : names[format];
-    const r = await dialog.showSaveDialog(mainWin, {
-      title: format === 'wav' || format === 'mp3' ? '匯出音訊' : '匯出影片', defaultPath: (defaultName || 'sequence') + '.' + ext,
+    const bareName = (defaultName || 'sequence') + '.' + ext;
+    const defaultPath = typeof resolveSaveDefaultPath === 'function'
+      ? await resolveSaveDefaultPath('export', bareName, { fallbackKinds: ['project', 'media'] })
+      : bareName;
+    const saveOpts = {
+      title: format === 'wav' || format === 'mp3' ? '匯出音訊' : '匯出影片', defaultPath,
       filters: [{ name, extensions: [ext] }],
-    });
+    };
+    const r = await (typeof showIsolatedSaveDialog === 'function'
+      ? showIsolatedSaveDialog(mainWin, saveOpts)
+      : dialog.showSaveDialog(mainWin, saveOpts));
     preparationSignal?.throwIfAborted();
-    if (r.canceled) return null;
+    if (!r || r.canceled) return null;
     outPath = r.filePath;
+    if (typeof rememberDir === 'function') rememberDir('export', outPath);
     fileAuthority.grantDeliveryFile(outPath);
     admittedOutput = await ExportLease.captureDestinationEvidenceAsync(fileAuthority.captureDeliveryOutput(outPath), { signal: preparationSignal });
     preparationSignal?.throwIfAborted();
@@ -1694,12 +1807,16 @@ ipcMain.handle('dialog:importDirectory', async (e) => {
   if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
-  const opts = {
-    title: '選擇匯入資料夾',
-    properties: ['openDirectory']
-  };
   let r;
   try {
+    const defaultPath = typeof resolveLastDir === 'function'
+      ? await resolveLastDir('style', { fallbackKinds: ['project', 'media'] })
+      : undefined;
+    const opts = {
+      title: '選擇匯入資料夾',
+      ...(defaultPath ? { defaultPath } : {}),
+      properties: ['openDirectory']
+    };
     r = await (typeof showIsolatedOpenDialog === 'function'
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
@@ -1709,6 +1826,7 @@ ipcMain.handle('dialog:importDirectory', async (e) => {
   }
   if (!r || r.canceled || r.filePaths.length === 0) return null;
   const dir = r.filePaths[0];
+  if (typeof rememberDir === 'function') rememberDir('style', path.join(dir, '_'));
   /* name 必須是【相對於所選資料夾】的路徑：呼叫端（app.js 匯入樣式）就是靠 name 的第一段
      還原「樣式資料夾」。之前這裡只回檔名，遞迴進子目錄後資料夾資訊就沒了 → 匯出時建好的
      資料夾結構再匯入回來全部被攤平、group 全部遺失。此處已直接讀取 JSON，
@@ -1721,12 +1839,16 @@ ipcMain.handle('dialog:exportDirectory', async (e, files) => {
   if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
-  const opts = {
-    title: '選擇匯出資料夾',
-    properties: ['openDirectory', 'createDirectory']
-  };
   let r;
   try {
+    const defaultPath = typeof resolveLastDir === 'function'
+      ? await resolveLastDir('export', { fallbackKinds: ['project', 'media'] })
+      : undefined;
+    const opts = {
+      title: '選擇匯出資料夾',
+      ...(defaultPath ? { defaultPath } : {}),
+      properties: ['openDirectory', 'createDirectory']
+    };
     r = await (typeof showIsolatedOpenDialog === 'function'
       ? showIsolatedOpenDialog(owner, opts)
       : (owner ? dialog.showOpenDialog(owner, opts) : dialog.showOpenDialog(opts)));
@@ -1736,6 +1858,7 @@ ipcMain.handle('dialog:exportDirectory', async (e, files) => {
   }
   if (!r || r.canceled || r.filePaths.length === 0) return null;
   const dir = r.filePaths[0];
+  if (typeof rememberDir === 'function') rememberDir('export', path.join(dir, '_'));
   // 空清單是交付視窗的「選擇輸出目錄」；只有使用者在這個 native picker
   // 明示選取時才授予 ffmpeg 的 delivery capability。樣式包匯出帶實際 files，
   // 由本 handler 直接寫入即可，不能順便升格成後續影片覆寫權。

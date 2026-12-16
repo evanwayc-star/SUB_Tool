@@ -1,6 +1,6 @@
 {
   "name": "sub-tool",
-  "version": "9.9.6",
+  "version": "9.9.7",
   "description": "SUB Tool 上字幕工具",
   "author": "Evan",
   "repository": "evanwayc-star/SUB_Tool",
@@ -118,8 +118,8 @@
       "node_modules/onnxruntime-web/dist/ort.webgpu.min.js",
       "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.mjs",
       "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.wasm",
-      "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.mjs",
-      "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.jsep.wasm",
+      "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.mjs",
+      "node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.asyncify.wasm",
       "electron/mpv/**",
       "electron/ffmpeg/**",
       "electron/export-watchdog.js",
@@ -147,7 +147,7 @@
         "!node_modules/onnxruntime-web/dist/*.map",
         "!node_modules/onnxruntime-web/dist/ort.{all,jspi,wasm,webgl}.*",
         "!node_modules/onnxruntime-web/dist/ort.webgpu.{bundle.*,js,mjs,min.mjs}",
-        "!node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{asyncify,jspi}.{mjs,wasm}",
+        "!node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{jsep,jspi}.{mjs,wasm}",
         {
           "from": "electron",
           "to": "electron",
@@ -229,7 +229,7 @@
         "!node_modules/onnxruntime-web/dist/*.map",
         "!node_modules/onnxruntime-web/dist/ort.{all,jspi,wasm,webgl}.*",
         "!node_modules/onnxruntime-web/dist/ort.webgpu.{bundle.*,js,mjs,min.mjs}",
-        "!node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{asyncify,jspi}.{mjs,wasm}",
+        "!node_modules/onnxruntime-web/dist/ort-wasm-simd-threaded.{jsep,jspi}.{mjs,wasm}",
         {
           "from": "electron",
           "to": "electron",
