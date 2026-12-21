@@ -1,6 +1,6 @@
 import { $ } from './dom.js';
-import { State, cueSuffix } from './state.js';
-import { effStyle, styleNumberBounds, STYLE_DEFAULTS, CUE_STYLE_KEYS, getAllPresets, getPresets, getFonts, loadFonts, isBuiltinPresetName, savePresets, styleSnapshot, presetIdentity, capturePresetUpdate } from './substyle.js';
+import { State, cueSuffix, cuesHistorySuffix } from './state.js';
+import { effStyle, styleNumberBounds, STYLE_DEFAULTS, CUE_STYLE_KEYS, screenYToSafeFrameY, safeFrameYToScreenY, getAllPresets, getPresets, getFonts, loadFonts, isBuiltinPresetName, savePresets, styleSnapshot, presetIdentity, capturePresetUpdate } from './substyle.js';
 import { GEOMETRY_STYLE_KEYS, planCueStyleAssignment, planTrackStyleAssignment } from './subtitle-style-engine.js';
 import { applyCueStylePatch, applyTrackStylePlan, subtitleRow } from './subtitles.js';
 import { History, recordHistory, syncCompareSnapshot } from './history.js';
@@ -112,7 +112,8 @@ function renderTrackStyle(){
   };
   $('tsSize')?.setAttribute('aria-label','字幕字級（px）');
   setV('tsSize',st.fontSize); setV('tsColor',(st.color||'#ffffff').toLowerCase());
-  setV('tsPosX',(st.posX!=null?st.posX:STYLE_DEFAULTS.posX).toFixed(1)); setV('tsPosY',(st.posY!=null?st.posY:STYLE_DEFAULTS.posY).toFixed(1)); // 座標改為百分比呈現
+  setV('tsPosX',(st.posX!=null?st.posX:STYLE_DEFAULTS.posX).toFixed(1));
+  setV('tsPosY',screenYToSafeFrameY(st.posY!=null?st.posY:STYLE_DEFAULTS.posY).toFixed(1)); // X＝畫面百分比，Y＝對稱安全框比例（-100%～100%）
   setV('tsAngle',st.angle);
   syncAngleDial(st.angle);
   setV('tsOutline',st.outline); setV('tsOutlineColor',st.outlineColor); setV('tsShadow',st.shadow);
@@ -335,18 +336,30 @@ let _tsDialDragging = false;
     // timer 只關閉輸入批次，不能遲到後再讀已包含其他操作的 State。
     const sameTarget=_tsSetTarget?.trk===t.trk && _tsSetTarget.cues.length===t.cues.length
       && t.cues.every(c=>_tsSetTarget.cues.includes(c));
-    _tsSetOwner = History.recordCoalesced('修改字幕樣式', sameTarget ? _tsSetOwner : null);
+    const historyLabel = State.presetEdit
+      ? `修改常用樣式草稿${State.presetEdit.name ? '：' + State.presetEdit.name : ''}`
+      : '修改字幕樣式' + cuesHistorySuffix(t.cues, t.trk);
+    _tsSetOwner = History.recordCoalesced(historyLabel, sameTarget ? _tsSetOwner : null);
     _tsSetTarget={trk:t.trk,cues:[...t.cues]};
     syncCompareSnapshot();
     scheduleTsSetFlush();
   };
-  // 座標改為直接輸入百分比
+  // 座標輸入：X 採畫面百分比（0～100%），Y 採對稱安全框比例（-100%～100%，0%=正中、80%=黃框下緣）
   ['tsPosX','tsPosY'].forEach(id=>{
     const isX = id==='tsPosX', key = isX ? 'posX' : 'posY';
-    $(id).addEventListener('input',e=>{
-      tsSet(key, clamp(+e.target.value, 0, 100));
+    const el = $(id);
+    if (!el) return;
+    el.min = isX ? '0' : '-100';
+    el.max = '100';
+    el.addEventListener('input',e=>{
+      const raw = String(e.target.value ?? '').trim();
+      if (raw === '' || raw === '-') return;
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return;
+      tsSet(key, isX ? clamp(num, 0, 100) : safeFrameYToScreenY(clamp(num, -100, 100)));
     });
-    $(id).addEventListener('keydown',e=>{ if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();e.target.blur();} });
+    el.addEventListener('blur',()=>{ renderTrackStyle(); });
+    el.addEventListener('keydown',e=>{ if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();e.target.blur();} });
   });
   $('tsColor').addEventListener('input',e=>tsSet('color', e.target.value));
   const tsNum=(id,k)=>{ const el=$(id); if(!el)return;
@@ -553,7 +566,7 @@ let _tsDialDragging = false;
       : Object.keys(style).some(key => t.trk[key] !== style[key]);
     if(!t.cues.length && changed) Object.assign(t.trk, style);
     if(!changed) return;
-    styleChanged(); recordHistory('套用常用樣式：'+v);
+    styleChanged(); recordHistory('套用常用樣式：'+v+cuesHistorySuffix(t.cues, t.trk));
   });
   /* 常用樣式庫（管理視窗、編輯模式、匯入匯出）：見 initPresetLibrary()。
      這一段與樣式面板的接線互不相干，抽出來讓 initUI 只剩面板本身。 */

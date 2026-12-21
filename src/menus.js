@@ -198,14 +198,14 @@ async function setCustomSubtitleBaseline(){
   const current = normalizePreviewGuides(State.previewGuides).subtitleBaselineY;
   const raw = await promptModal(
     '字幕基準線位置',
-    '垂直位置 Y（5–98%）',
+    '垂直位置 Y（安全框比例 -100～100%：0%=正中、80%=黃框下緣、90%=白框下緣）',
     String(current),
-    { placeholder: '如 85、88、90', okLabel: '套用' }
+    { placeholder: '如 80、90、-80', okLabel: '套用' }
   );
   if (raw == null) return;
   const value = Number(String(raw).replace(/[%\s]/g, ''));
-  if (!Number.isFinite(value) || value < 5 || value > 98) {
-    showToast('基準線位置需介於 5% 和 98% 之間');
+  if (!Number.isFinite(value) || value < -100 || value > 100) {
+    showToast('基準線位置需介於 -100% 和 100% 之間');
     return;
   }
   emit('previewGuides:apply', { subtitleBaseline: true, subtitleBaselineY: Math.round(value * 10) / 10 });

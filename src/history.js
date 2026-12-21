@@ -14,6 +14,8 @@ import { renderNotes } from './notes.js';
 import { emit, on } from './events.js';
 import { setStatus } from './ui.js';
 import { syncSubtitleCompareSession } from './subtitle-comparison-engine.js';
+import { secToEncore } from './time.js';
+import { effStyle, screenYToSafeFrameY } from './substyle.js';
 
 export function syncCompareSnapshot(){
   return syncSubtitleCompareSession({
@@ -159,8 +161,9 @@ function resolveHistoryFocusTarget(prevSnap, nextSnap, preferredCueId = null) {
   const prevNotesById = new Map(prevNotes.map(n => [n.id, n]));
   const changedNote = nextNotes.find(n => !sameCueData(n, prevNotesById.get(n.id)))
     || prevNotes.find(n => !nextNotes.some(x => x.id === n.id));
-  if (changedNote && Number.isFinite(changedNote.time)) {
-    return { cueId: null, track: null, time: changedNote.time };
+  const changedNoteTime = changedNote?.time ?? changedNote?.t;
+  if (changedNote && Number.isFinite(changedNoteTime)) {
+    return { cueId: null, track: null, time: changedNoteTime };
   }
   const prevClips = Array.isArray(prevSnap.clipGeo) ? prevSnap.clipGeo : [];
   const nextClips = Array.isArray(nextSnap.clipGeo) ? nextSnap.clipGeo : [];
@@ -171,6 +174,614 @@ function resolveHistoryFocusTarget(prevSnap, nextSnap, preferredCueId = null) {
     return { cueId: null, track: null, time: changedClip.offset };
   }
   return null;
+}
+
+const HISTORY_TIME_EPS = 1e-6;
+const HISTORY_STYLE_EPS = 1e-4;
+const MAX_HISTORY_DETAIL_LINES = 8;
+const VALIGN_TEXT = { top: '上', middle: '中', bottom: '下' };
+const ALIGN_TEXT = { left: '左', center: '中', right: '右' };
+
+function fmtHistoryNum(v, maxDecimals = 2) {
+  if (!Number.isFinite(v)) return String(v);
+  const factor = Math.pow(10, maxDecimals);
+  const rounded = Math.round(v * factor) / factor;
+  return String(rounded === 0 ? 0 : rounded);
+}
+
+function fmtHistoryTc(sec, snap) {
+  if (!Number.isFinite(sec)) return '未設定';
+  const fps = Number(snap?.fps) > 0 ? Number(snap.fps) : 25;
+  return secToEncore(sec, fps, !!snap?.dropFrame);
+}
+
+function snipHistoryText(text, maxLen = 18) {
+  const clean = String(text ?? '').replace(/\r?\n/g, '↵');
+  if (clean.length <= maxLen) return clean;
+  return clean.slice(0, maxLen) + '…';
+}
+
+function historyTrackName(tracks, index) {
+  return tracks?.[index]?.name || `軌道 ${index + 1}`;
+}
+
+function buildCueNumberMap(cues) {
+  const counts = new Map();
+  const map = new Map();
+  for (const cue of cues) {
+    const tk = cue.track || 0;
+    const n = (counts.get(tk) || 0) + 1;
+    counts.set(tk, n);
+    map.set(cue.id, n);
+  }
+  return map;
+}
+
+const STYLE_DIFF_SPECS = [
+  { key: 'fontSize', label: '字體', fmt: v => fmtHistoryNum(v, 1) },
+  { key: 'font', label: '字型', fmt: v => String(v || '') },
+  { key: 'bold', label: '粗體', fmt: v => (v ? '開' : '關') },
+  { key: 'italic', label: '斜體', fmt: v => (v ? '開' : '關') },
+  { key: 'vertical', label: '直書', fmt: v => (v ? '開' : '關') },
+  { key: 'valign', label: '垂直對齊', fmt: v => VALIGN_TEXT[v] || String(v) },
+  { key: 'align', label: '水平對齊', fmt: v => ALIGN_TEXT[v] || String(v) },
+  { key: 'posX', label: '座標 X', fmt: v => `${fmtHistoryNum(v, 1)}%`, pct: true },
+  { key: 'posY', label: '座標 Y', map: screenYToSafeFrameY, fmt: v => `${fmtHistoryNum(v, 1)}%`, pct: true },
+  { key: 'angle', label: '旋轉', fmt: v => `${fmtHistoryNum(v, 1)}°` },
+  { key: 'color', label: '字色', fmt: v => String(v || '').toUpperCase() },
+  { key: 'outline', label: '框線', fmt: v => fmtHistoryNum(v, 1) },
+  { key: 'outlineColor', label: '框色', fmt: v => String(v || '').toUpperCase() },
+  { key: 'shadow', label: '陰影', fmt: v => fmtHistoryNum(v, 1) },
+  { key: 'letterSpacing', label: '字距', fmt: v => fmtHistoryNum(v, 1) },
+  { key: 'lineSpacing', label: '行距', fmt: v => fmtHistoryNum(v, 2) },
+  { key: 'bgBox', label: '底色', fmt: v => (v ? '開' : '關') },
+  { key: 'bgColor', label: '底色顏色', fmt: v => String(v || '').toUpperCase() },
+  { key: 'bgAlpha', label: '底色不透明度', fmt: v => `${Math.round(Number(v) * 100)}%` },
+];
+
+function sameStyleVal(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a === 'number' && typeof b === 'number') {
+    return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) <= HISTORY_STYLE_EPS;
+  }
+  if (typeof a === 'string' && typeof b === 'string') {
+    return a.toLowerCase() === b.toLowerCase();
+  }
+  return false;
+}
+
+function diffStyleFields(oldStyle, newStyle) {
+  const diffs = [];
+  for (const spec of STYLE_DIFF_SPECS) {
+    const a = oldStyle[spec.key];
+    const b = newStyle[spec.key];
+    if (sameStyleVal(a, b)) continue;
+    const da = spec.map ? spec.map(a) : a;
+    const db = spec.map ? spec.map(b) : b;
+    let from = spec.fmt(da);
+    let to = spec.fmt(db);
+    if (from === to && typeof da === 'number' && typeof db === 'number') {
+      from = spec.pct ? `${fmtHistoryNum(da, 2)}%` : fmtHistoryNum(da, 2);
+      to = spec.pct ? `${fmtHistoryNum(db, 2)}%` : fmtHistoryNum(db, 2);
+      if (from === to) continue;
+    }
+    diffs.push({ key: spec.key, label: spec.label, from, to, text: `${spec.label} ${from} → ${to}` });
+  }
+  return diffs;
+}
+
+function formatCueTimingSummary(timingDiffs, lines) {
+  if (!timingDiffs.length) return;
+  if (timingDiffs.length === 1) {
+    const t = timingDiffs[0];
+    if (t.kind === 'set') {
+      lines.push(`時間 IN 設為 ${t.newIn}`);
+      lines.push(`時間 OUT 設為 ${t.newOut}`);
+      return;
+    }
+    if (t.kind === 'clear') {
+      lines.push(`清除時間（原 ${t.oldIn} – ${t.oldOut}）`);
+      return;
+    }
+    if (t.startChanged) {
+      lines.push(t.oldIn !== t.newIn ? `時間 IN ${t.oldIn} → ${t.newIn}` : `時間 IN 對齊 ${t.newIn}`);
+    }
+    if (t.endChanged) {
+      lines.push(t.oldOut !== t.newOut ? `時間 OUT ${t.oldOut} → ${t.newOut}` : `時間 OUT 對齊 ${t.newOut}`);
+    }
+    return;
+  }
+  if (timingDiffs.length <= 3) {
+    for (const t of timingDiffs) {
+      if (t.kind === 'set') {
+        lines.push(`第${t.num}句 時間 設為 ${t.newIn} – ${t.newOut}`);
+      } else if (t.kind === 'clear') {
+        lines.push(`第${t.num}句 清除時間（原 ${t.oldIn} – ${t.oldOut}）`);
+      } else {
+        if (t.startChanged) {
+          lines.push(`第${t.num}句 時間 IN ${t.oldIn !== t.newIn ? `${t.oldIn} → ${t.newIn}` : `對齊 ${t.newIn}`}`);
+        }
+        if (t.endChanged) {
+          lines.push(`第${t.num}句 時間 OUT ${t.oldOut !== t.newOut ? `${t.oldOut} → ${t.newOut}` : `對齊 ${t.newOut}`}`);
+        }
+      }
+    }
+    return;
+  }
+  if (timingDiffs.every(t => t.kind === 'clear')) {
+    lines.push(`共 ${timingDiffs.length} 句清除時間碼`);
+    return;
+  }
+  if (timingDiffs.every(t => t.kind === 'change' && t.startChanged && t.endChanged)) {
+    const delta = timingDiffs[0].newStart - timingDiffs[0].oldStart;
+    const uniform = timingDiffs.every(t =>
+      Math.abs((t.newStart - t.oldStart) - delta) < 0.002 && Math.abs((t.newEnd - t.oldEnd) - delta) < 0.002
+    );
+    if (uniform && Math.abs(delta) > HISTORY_TIME_EPS) {
+      const sign = delta >= 0 ? '+' : '-';
+      lines.push(`共 ${timingDiffs.length} 句時間位移 ${sign}${fmtHistoryNum(Math.abs(delta), 2)} 秒`);
+      const first = timingDiffs[0];
+      lines.push(`第${first.num}句 IN ${first.oldIn} → ${first.newIn}`);
+      return;
+    }
+  }
+  for (const t of timingDiffs.slice(0, 2)) {
+    if (t.kind === 'set') {
+      lines.push(`第${t.num}句 時間 設為 ${t.newIn} – ${t.newOut}`);
+    } else if (t.kind === 'clear') {
+      lines.push(`第${t.num}句 清除時間`);
+    } else if (t.startChanged) {
+      lines.push(`第${t.num}句 IN ${t.oldIn} → ${t.newIn}`);
+    } else if (t.endChanged) {
+      lines.push(`第${t.num}句 OUT ${t.oldOut} → ${t.newOut}`);
+    }
+  }
+  lines.push(`…其餘 ${timingDiffs.length - 2} 句時間變更`);
+}
+
+function formatCueStyleSummary(styleDiffs, lines) {
+  if (!styleDiffs.length) return;
+  if (styleDiffs.length === 1) {
+    for (const d of styleDiffs[0].diffs) lines.push(d.text);
+    return;
+  }
+  const byKey = new Map();
+  for (const entry of styleDiffs) {
+    for (const d of entry.diffs) {
+      let group = byKey.get(d.key);
+      if (!group) {
+        group = { label: d.label, froms: new Set(), tos: new Set(), count: 0 };
+        byKey.set(d.key, group);
+      }
+      group.froms.add(d.from);
+      group.tos.add(d.to);
+      group.count++;
+    }
+  }
+  for (const spec of STYLE_DIFF_SPECS) {
+    const group = byKey.get(spec.key);
+    if (!group) continue;
+    if (group.tos.size === 1) {
+      const onlyTo = [...group.tos][0];
+      if (group.froms.size === 1) {
+        lines.push(`${group.label} ${[...group.froms][0]} → ${onlyTo}`);
+      } else {
+        lines.push(`${group.label} 改為 ${onlyTo}`);
+      }
+    } else {
+      lines.push(`${group.label} 變更（${group.count} 句）`);
+    }
+  }
+}
+
+function describeHistoryDetails(prevSnap, nextSnap) {
+  if (!prevSnap || !nextSnap) return [];
+  const lines = [];
+
+  // 1. 影格率 (FPS)
+  if (prevSnap.fps !== nextSnap.fps || !!prevSnap.dropFrame !== !!nextSnap.dropFrame) {
+    const fmtFps = s => `${s.fps}${s.dropFrame ? ' DF' : ''}`;
+    lines.push(`FPS ${fmtFps(prevSnap)} → ${fmtFps(nextSnap)}`);
+  }
+
+  // 2. 專案畫布
+  if (!sameCueData(prevSnap.projectCanvas ?? null, nextSnap.projectCanvas ?? null)) {
+    const fmtCanvas = c => (c && c.width && c.height ? `${c.width}×${c.height}` : '自動');
+    lines.push(`專案畫布 ${fmtCanvas(prevSnap.projectCanvas)} → ${fmtCanvas(nextSnap.projectCanvas)}`);
+  }
+
+  // 3. 輸出範圍 In / Out
+  const prevIn = prevSnap.exportIn ?? null;
+  const nextIn = nextSnap.exportIn ?? null;
+  if (prevIn !== nextIn && (prevIn == null || nextIn == null || Math.abs(prevIn - nextIn) > HISTORY_TIME_EPS)) {
+    if (nextIn == null) lines.push(`輸出 IN 清除（原 ${fmtHistoryTc(prevIn, prevSnap)}）`);
+    else if (prevIn == null) lines.push(`輸出 IN 設為 ${fmtHistoryTc(nextIn, nextSnap)}`);
+    else lines.push(`輸出 IN ${fmtHistoryTc(prevIn, prevSnap)} → ${fmtHistoryTc(nextIn, nextSnap)}`);
+  }
+  const prevOut = prevSnap.exportOut ?? null;
+  const nextOut = nextSnap.exportOut ?? null;
+  if (prevOut !== nextOut && (prevOut == null || nextOut == null || Math.abs(prevOut - nextOut) > HISTORY_TIME_EPS)) {
+    if (nextOut == null) lines.push(`輸出 OUT 清除（原 ${fmtHistoryTc(prevOut, prevSnap)}）`);
+    else if (prevOut == null) lines.push(`輸出 OUT 設為 ${fmtHistoryTc(nextOut, nextSnap)}`);
+    else lines.push(`輸出 OUT ${fmtHistoryTc(prevOut, prevSnap)} → ${fmtHistoryTc(nextOut, nextSnap)}`);
+  }
+
+  // 4. 字幕軌變化（新增、刪除、名稱、鎖定、顯示、高度、軌道預設樣式）
+  const prevTracks = Array.isArray(prevSnap.tracks) ? prevSnap.tracks : [];
+  const nextTracks = Array.isArray(nextSnap.tracks) ? nextSnap.tracks : [];
+  const trackDefaultChanges = new Map();
+  if (nextTracks.length > prevTracks.length) {
+    for (let i = prevTracks.length; i < nextTracks.length; i++) {
+      lines.push(`新增字幕軌：${historyTrackName(nextTracks, i)}`);
+    }
+  } else if (nextTracks.length < prevTracks.length) {
+    const nextNames = new Set(nextTracks.map(t => t?.name));
+    const removedTracks = prevTracks.filter(t => !nextNames.has(t?.name));
+    if (removedTracks.length === prevTracks.length - nextTracks.length) {
+      for (const t of removedTracks) lines.push(`刪除字幕軌：${t?.name || '未命名'}`);
+    } else {
+      lines.push(`刪除 ${prevTracks.length - nextTracks.length} 條字幕軌`);
+    }
+  } else {
+    for (let i = 0; i < nextTracks.length; i++) {
+      const pt = prevTracks[i];
+      const nt = nextTracks[i];
+      if (!pt || !nt || sameCueData(pt, nt)) continue;
+      const tName = historyTrackName(nextTracks, i);
+      if (pt.name !== nt.name) lines.push(`軌道名稱 「${pt.name || ''}」→「${nt.name || ''}」`);
+      if (!!pt.locked !== !!nt.locked) lines.push(`軌道 ${tName} 鎖定 ${pt.locked ? '開' : '關'} → ${nt.locked ? '開' : '關'}`);
+      if ((pt.visible !== false) !== (nt.visible !== false)) {
+        lines.push(`軌道 ${tName} 顯示 ${pt.visible !== false ? '開' : '關'} → ${nt.visible !== false ? '開' : '關'}`);
+      }
+      if ((pt.height || 0) !== (nt.height || 0)) {
+        lines.push(`軌道 ${tName} 高度 ${Math.round(pt.height || 0)} → ${Math.round(nt.height || 0)}px`);
+      }
+      const prevDefault = effStyle(null, pt);
+      const nextDefault = effStyle(null, nt);
+      const styleDiffs = diffStyleFields(prevDefault, nextDefault);
+      if (styleDiffs.length) {
+        trackDefaultChanges.set(i, { prevDefault, nextDefault, keys: new Set(styleDiffs.map(d => d.key)) });
+        for (const d of styleDiffs) lines.push(`軌道 ${tName} 預設 ${d.text}`);
+      }
+    }
+  }
+
+  // 5. 字幕內容、時間、樣式、所屬軌道、增減
+  const prevCues = Array.isArray(prevSnap.cues) ? prevSnap.cues : [];
+  const nextCues = Array.isArray(nextSnap.cues) ? nextSnap.cues : [];
+  const prevById = new Map(prevCues.map(c => [c.id, c]));
+  const nextById = new Map(nextCues.map(c => [c.id, c]));
+  const addedCues = [];
+  const removedCues = [];
+  const timingDiffs = [];
+  const textDiffs = [];
+  const styleDiffs = [];
+  const trackMoves = [];
+  let recognitionChangedCount = 0;
+  let nextCueNums = null;
+  const getNextNum = id => {
+    nextCueNums ??= buildCueNumberMap(nextCues);
+    return nextCueNums.get(id) || 0;
+  };
+
+  for (const cue of nextCues) {
+    const old = prevById.get(cue.id);
+    if (!old) {
+      addedCues.push(cue);
+      continue;
+    }
+    if (cue === old) continue;
+
+    let anyCueDiff = false;
+    const oldTk = old.track || 0;
+    const newTk = cue.track || 0;
+    if (oldTk !== newTk) {
+      anyCueDiff = true;
+      trackMoves.push({
+        num: getNextNum(cue.id),
+        oldTrack: historyTrackName(prevTracks, oldTk),
+        newTrack: historyTrackName(nextTracks, newTk),
+      });
+    }
+
+    const wasTimed = old.timed !== false && Number.isFinite(old.start) && Number.isFinite(old.end);
+    const isTimed = cue.timed !== false && Number.isFinite(cue.start) && Number.isFinite(cue.end);
+    if (!wasTimed && isTimed) {
+      anyCueDiff = true;
+      timingDiffs.push({
+        kind: 'set',
+        num: getNextNum(cue.id),
+        newIn: fmtHistoryTc(cue.start, nextSnap),
+        newOut: fmtHistoryTc(cue.end, nextSnap),
+      });
+    } else if (wasTimed && !isTimed) {
+      anyCueDiff = true;
+      timingDiffs.push({
+        kind: 'clear',
+        num: getNextNum(cue.id),
+        oldIn: fmtHistoryTc(old.start, prevSnap),
+        oldOut: fmtHistoryTc(old.end, prevSnap),
+      });
+    } else if (wasTimed && isTimed) {
+      const startChanged = Math.abs(cue.start - old.start) > HISTORY_TIME_EPS;
+      const endChanged = Math.abs(cue.end - old.end) > HISTORY_TIME_EPS;
+      if (startChanged || endChanged) {
+        anyCueDiff = true;
+        timingDiffs.push({
+          kind: 'change',
+          num: getNextNum(cue.id),
+          startChanged,
+          endChanged,
+          oldStart: old.start,
+          newStart: cue.start,
+          oldEnd: old.end,
+          newEnd: cue.end,
+          oldIn: fmtHistoryTc(old.start, prevSnap),
+          newIn: fmtHistoryTc(cue.start, nextSnap),
+          oldOut: fmtHistoryTc(old.end, prevSnap),
+          newOut: fmtHistoryTc(cue.end, nextSnap),
+        });
+      }
+    }
+
+    const oldText = String(old.text ?? '');
+    const newText = String(cue.text ?? '');
+    if (oldText !== newText) {
+      anyCueDiff = true;
+      textDiffs.push({ num: getNextNum(cue.id), oldText, newText });
+    }
+
+    const oldEff = effStyle(old, prevTracks[oldTk]);
+    const newEff = effStyle(cue, nextTracks[newTk]);
+    let cueStyleDiffs = diffStyleFields(oldEff, newEff);
+    if (cueStyleDiffs.length && oldTk === newTk && trackDefaultChanges.has(newTk)) {
+      const trkCh = trackDefaultChanges.get(newTk);
+      cueStyleDiffs = cueStyleDiffs.filter(d => !(
+        trkCh.keys.has(d.key)
+        && sameStyleVal(oldEff[d.key], trkCh.prevDefault[d.key])
+        && sameStyleVal(newEff[d.key], trkCh.nextDefault[d.key])
+      ));
+    }
+    if (cueStyleDiffs.length) {
+      anyCueDiff = true;
+      styleDiffs.push({ num: getNextNum(cue.id), diffs: cueStyleDiffs });
+    }
+
+    if (!anyCueDiff && !sameCueData(old.recognition ?? null, cue.recognition ?? null)) {
+      recognitionChangedCount++;
+    }
+  }
+  for (const old of prevCues) {
+    if (!nextById.has(old.id)) removedCues.push(old);
+  }
+
+  formatCueTimingSummary(timingDiffs, lines);
+  formatCueStyleSummary(styleDiffs, lines);
+
+  if (textDiffs.length === 1) {
+    lines.push(`文字 「${snipHistoryText(textDiffs[0].oldText)}」→「${snipHistoryText(textDiffs[0].newText)}」`);
+  } else if (textDiffs.length > 1 && textDiffs.length <= 3) {
+    for (const t of textDiffs) {
+      lines.push(`第${t.num}句 文字 「${snipHistoryText(t.oldText, 14)}」→「${snipHistoryText(t.newText, 14)}」`);
+    }
+  } else if (textDiffs.length > 3) {
+    lines.push(`共 ${textDiffs.length} 句文字變更`);
+    for (const t of textDiffs.slice(0, 2)) {
+      lines.push(`第${t.num}句 「${snipHistoryText(t.oldText, 12)}」→「${snipHistoryText(t.newText, 12)}」`);
+    }
+  }
+
+  if (trackMoves.length === 1) {
+    lines.push(`軌道 ${trackMoves[0].oldTrack} → ${trackMoves[0].newTrack}`);
+  } else if (trackMoves.length > 1) {
+    const samePair = trackMoves.every(m => m.oldTrack === trackMoves[0].oldTrack && m.newTrack === trackMoves[0].newTrack);
+    lines.push(samePair
+      ? `共 ${trackMoves.length} 句移軌：${trackMoves[0].oldTrack} → ${trackMoves[0].newTrack}`
+      : `共 ${trackMoves.length} 句變更軌道`);
+  }
+
+  if (addedCues.length === 1) {
+    const c = addedCues[0];
+    const tc = c.timed !== false && Number.isFinite(c.start) && Number.isFinite(c.end)
+      ? `（${fmtHistoryTc(c.start, nextSnap)} – ${fmtHistoryTc(c.end, nextSnap)}）`
+      : '';
+    lines.push(`新增字幕「${snipHistoryText(c.text)}」${tc}`);
+  } else if (addedCues.length > 1 && addedCues.length <= 3) {
+    for (const c of addedCues) {
+      lines.push(`新增第${getNextNum(c.id)}句「${snipHistoryText(c.text, 14)}」`);
+    }
+  } else if (addedCues.length > 3) {
+    lines.push(`新增 ${addedCues.length} 句字幕`);
+  }
+
+  if (removedCues.length === 1) {
+    const c = removedCues[0];
+    const tc = c.timed !== false && Number.isFinite(c.start) && Number.isFinite(c.end)
+      ? `（${fmtHistoryTc(c.start, prevSnap)} – ${fmtHistoryTc(c.end, prevSnap)}）`
+      : '';
+    lines.push(`刪除字幕「${snipHistoryText(c.text)}」${tc}`);
+  } else if (removedCues.length > 1) {
+    lines.push(`刪除 ${removedCues.length} 句字幕`);
+  }
+
+  if (recognitionChangedCount > 0) {
+    lines.push(recognitionChangedCount === 1 ? '更新逐字時間資訊' : `更新 ${recognitionChangedCount} 句逐字時間資訊`);
+  }
+
+  // 6. 備註變化
+  const prevNotes = Array.isArray(prevSnap.notes) ? prevSnap.notes : [];
+  const nextNotes = Array.isArray(nextSnap.notes) ? nextSnap.notes : [];
+  const prevNotesById = new Map(prevNotes.map(n => [n.id, n]));
+  const nextNotesById = new Map(nextNotes.map(n => [n.id, n]));
+  const addedNotes = nextNotes.filter(n => !prevNotesById.has(n.id));
+  const removedNotes = prevNotes.filter(n => !nextNotesById.has(n.id));
+  if (addedNotes.length === 1) {
+    const n = addedNotes[0];
+    const nt = n.time ?? n.t;
+    const textPart = n.text ? `「${snipHistoryText(n.text, 14)}」` : '';
+    lines.push(`新增備註 @ ${fmtHistoryTc(nt, nextSnap)}${textPart}`);
+  } else if (addedNotes.length > 1) {
+    lines.push(`新增 ${addedNotes.length} 則備註`);
+  }
+  if (removedNotes.length === 1) {
+    const n = removedNotes[0];
+    const nt = n.time ?? n.t;
+    const textPart = n.text ? `「${snipHistoryText(n.text, 14)}」` : '';
+    lines.push(`刪除備註 @ ${fmtHistoryTc(nt, prevSnap)}${textPart}`);
+  } else if (removedNotes.length > 1) {
+    lines.push(`刪除 ${removedNotes.length} 則備註`);
+  }
+  let noteDoneChanges = 0;
+  let noteDoneTarget = null;
+  for (const n of nextNotes) {
+    const old = prevNotesById.get(n.id);
+    if (!old || sameCueData(old, n)) continue;
+    const oldT = old.time ?? old.t;
+    const newT = n.time ?? n.t;
+    if (Number.isFinite(oldT) && Number.isFinite(newT) && Math.abs(oldT - newT) > HISTORY_TIME_EPS) {
+      lines.push(`備註時間 ${fmtHistoryTc(oldT, prevSnap)} → ${fmtHistoryTc(newT, nextSnap)}`);
+    }
+    if (String(old.text ?? '') !== String(n.text ?? '')) {
+      lines.push(`備註文字 「${snipHistoryText(old.text)}」→「${snipHistoryText(n.text)}」`);
+    }
+    if (!!old.done !== !!n.done) {
+      noteDoneChanges++;
+      noteDoneTarget = !!n.done;
+    }
+  }
+  if (noteDoneChanges === 1) {
+    lines.push(`備註狀態 ${noteDoneTarget ? '未完成 → 已完成' : '已完成 → 未完成'}`);
+  } else if (noteDoneChanges > 1) {
+    lines.push(`共 ${noteDoneChanges} 則備註變更完成狀態`);
+  }
+
+  // 7. 影片片段 (clipGeo)
+  const prevClips = Array.isArray(prevSnap.clipGeo) ? prevSnap.clipGeo : [];
+  const nextClips = Array.isArray(nextSnap.clipGeo) ? nextSnap.clipGeo : [];
+  const prevClipsById = new Map(prevClips.map(c => [c.id, c]));
+  const nextClipsById = new Map(nextClips.map(c => [c.id, c]));
+  const addedClips = nextClips.filter(c => !prevClipsById.has(c.id));
+  const removedClips = prevClips.filter(c => !nextClipsById.has(c.id));
+  if (addedClips.length === 1) lines.push(`新增片段：${addedClips[0].name || addedClips[0].id}`);
+  else if (addedClips.length > 1) lines.push(`新增 ${addedClips.length} 個片段`);
+  if (removedClips.length === 1) lines.push(`刪除片段：${removedClips[0].name || removedClips[0].id}`);
+  else if (removedClips.length > 1) lines.push(`刪除 ${removedClips.length} 個片段`);
+  for (const c of nextClips) {
+    const old = prevClipsById.get(c.id);
+    if (!old || sameCueData(old, c)) continue;
+    if (Math.abs((c.offset || 0) - (old.offset || 0)) > HISTORY_TIME_EPS) {
+      lines.push(`片段位置 ${fmtHistoryTc(old.offset || 0, prevSnap)} → ${fmtHistoryTc(c.offset || 0, nextSnap)}`);
+    }
+    if (Math.abs((c.in || 0) - (old.in || 0)) > HISTORY_TIME_EPS) {
+      lines.push(`片段修剪 IN ${fmtHistoryTc(old.in || 0, prevSnap)} → ${fmtHistoryTc(c.in || 0, nextSnap)}`);
+    }
+    if (Math.abs((c.out || 0) - (old.out || 0)) > HISTORY_TIME_EPS) {
+      lines.push(`片段修剪 OUT ${fmtHistoryTc(old.out || 0, prevSnap)} → ${fmtHistoryTc(c.out || 0, nextSnap)}`);
+    }
+    if ((c.vtrack || 0) !== (old.vtrack || 0)) {
+      lines.push(`視訊軌 V${(old.vtrack || 0) + 1} → V${(c.vtrack || 0) + 1}`);
+    }
+    if ((c.speed || 1) !== (old.speed || 1)) {
+      lines.push(`速度 ${fmtHistoryNum(old.speed || 1, 2)}x → ${fmtHistoryNum(c.speed || 1, 2)}x`);
+    }
+    if (!!c.reverse !== !!old.reverse) {
+      lines.push(`反轉 ${old.reverse ? '開' : '關'} → ${c.reverse ? '開' : '關'}`);
+    }
+    if (Math.abs((c.fadeIn || 0) - (old.fadeIn || 0)) > HISTORY_STYLE_EPS) {
+      lines.push(`淡入 ${fmtHistoryNum(old.fadeIn || 0, 2)}s → ${fmtHistoryNum(c.fadeIn || 0, 2)}s`);
+    }
+    if (Math.abs((c.fadeOut || 0) - (old.fadeOut || 0)) > HISTORY_STYLE_EPS) {
+      lines.push(`淡出 ${fmtHistoryNum(old.fadeOut || 0, 2)}s → ${fmtHistoryNum(c.fadeOut || 0, 2)}s`);
+    }
+    if (c.type === 'image') {
+      if (Math.abs((c.scale ?? 1) - (old.scale ?? 1)) > HISTORY_STYLE_EPS) {
+        lines.push(`圖片縮放 ${Math.round((old.scale ?? 1) * 100)}% → ${Math.round((c.scale ?? 1) * 100)}%`);
+      }
+      if (Math.abs((c.posX ?? 0.5) - (old.posX ?? 0.5)) > HISTORY_STYLE_EPS
+        || Math.abs((c.posY ?? 0.5) - (old.posY ?? 0.5)) > HISTORY_STYLE_EPS) {
+        lines.push(`圖片位置 (${Math.round((old.posX ?? 0.5) * 100)}%, ${Math.round((old.posY ?? 0.5) * 100)}%) → (${Math.round((c.posX ?? 0.5) * 100)}%, ${Math.round((c.posY ?? 0.5) * 100)}%)`);
+      }
+    }
+    if (!!c.locked !== !!old.locked) {
+      lines.push(`片段鎖定 ${old.locked ? '開' : '關'} → ${c.locked ? '開' : '關'}`);
+    }
+  }
+
+  // 8. 視訊軌 / 音訊 / 詞表 / 鏡頭切換（僅在尚無更細項目或獨立變動時補充）
+  const prevVTracks = Array.isArray(prevSnap.videoTracks) ? prevSnap.videoTracks : [];
+  const nextVTracks = Array.isArray(nextSnap.videoTracks) ? nextSnap.videoTracks : [];
+  if (nextVTracks.length > prevVTracks.length) lines.push(`新增視訊軌 V${nextVTracks.length}`);
+  else if (nextVTracks.length < prevVTracks.length) lines.push(`刪除視訊軌（剩 ${nextVTracks.length} 軌）`);
+  else {
+    for (let i = 0; i < nextVTracks.length; i++) {
+      const pv = prevVTracks[i], nv = nextVTracks[i];
+      if (!pv || !nv || sameCueData(pv, nv)) continue;
+      const vName = nv.name || `V${i + 1}`;
+      if (!!pv.locked !== !!nv.locked) lines.push(`${vName} 鎖定 ${pv.locked ? '開' : '關'} → ${nv.locked ? '開' : '關'}`);
+      if ((pv.visible !== false) !== (nv.visible !== false)) lines.push(`${vName} 顯示 ${pv.visible !== false ? '開' : '關'} → ${nv.visible !== false ? '開' : '關'}`);
+      if (Math.abs((pv.opacity ?? 1) - (nv.opacity ?? 1)) > HISTORY_STYLE_EPS) {
+        lines.push(`${vName} 不透明度 ${Math.round((pv.opacity ?? 1) * 100)}% → ${Math.round((nv.opacity ?? 1) * 100)}%`);
+      }
+    }
+  }
+
+  if (!sameCueData(prevSnap.recognitionTerms || [], nextSnap.recognitionTerms || [])) {
+    lines.push(`辨識詞表 ${(prevSnap.recognitionTerms || []).length} → ${(nextSnap.recognitionTerms || []).length} 項`);
+  }
+  if (!sameCueData(prevSnap.sceneCuts || [], nextSnap.sceneCuts || [])) {
+    const countCuts = list => (list || []).reduce((sum, item) => sum + (item?.cuts?.length || 0), 0);
+    lines.push(`鏡頭切換點 ${countCuts(prevSnap.sceneCuts)} → ${countCuts(nextSnap.sceneCuts)} 處`);
+  }
+
+  // 9. 專案音訊軌與外部音訊
+  const prevBuses = Array.isArray(prevSnap.audioProject?.buses) ? prevSnap.audioProject.buses : [];
+  const nextBuses = Array.isArray(nextSnap.audioProject?.buses) ? nextSnap.audioProject.buses : [];
+  const prevBusesById = new Map(prevBuses.map(b => [b.id, b]));
+  const nextBusesById = new Map(nextBuses.map(b => [b.id, b]));
+  for (const b of nextBuses) {
+    const old = prevBusesById.get(b.id);
+    if (!old) { lines.push(`新增音訊軌：${b.name || b.id}`); continue; }
+    if (sameCueData(old, b)) continue;
+    const bName = b.name || b.id;
+    if (old.name !== b.name) lines.push(`音訊軌名稱 「${old.name || ''}」→「${b.name || ''}」`);
+    if (!!old.muted !== !!b.muted) lines.push(`音訊軌 ${bName} 靜音 ${old.muted ? '開' : '關'} → ${b.muted ? '開' : '關'}`);
+    if (!!old.solo !== !!b.solo) lines.push(`音訊軌 ${bName} 獨奏 ${old.solo ? '開' : '關'} → ${b.solo ? '開' : '關'}`);
+    if (Math.abs((old.volume ?? 1) - (b.volume ?? 1)) > HISTORY_STYLE_EPS) {
+      lines.push(`音訊軌 ${bName} 音量 ${Math.round((old.volume ?? 1) * 100)}% → ${Math.round((b.volume ?? 1) * 100)}%`);
+    }
+  }
+  for (const old of prevBuses) {
+    if (!nextBusesById.has(old.id)) lines.push(`刪除音訊軌：${old.name || old.id}`);
+  }
+  const prevExt = Array.isArray(prevSnap.externalAudioState) ? prevSnap.externalAudioState : [];
+  const nextExt = Array.isArray(nextSnap.externalAudioState) ? nextSnap.externalAudioState : [];
+  const extKey = item => item?.audioSourceId || item?.key || item?.id || item?.name;
+  const prevExtByKey = new Map(prevExt.map(item => [extKey(item), item]));
+  const nextExtByKey = new Map(nextExt.map(item => [extKey(item), item]));
+  for (const item of nextExt) {
+    const old = prevExtByKey.get(extKey(item));
+    if (!old) { lines.push(`新增外部音訊：${item.name || extKey(item)}`); continue; }
+    if (sameCueData(old, item)) continue;
+    const eName = item.name || extKey(item);
+    if (Math.abs((item.offset || 0) - (old.offset || 0)) > HISTORY_TIME_EPS) {
+      lines.push(`外部音訊 ${eName} 位置 ${fmtHistoryTc(old.offset || 0, prevSnap)} → ${fmtHistoryTc(item.offset || 0, nextSnap)}`);
+    }
+    if (Math.abs((item.gain ?? 1) - (old.gain ?? 1)) > HISTORY_STYLE_EPS) {
+      lines.push(`外部音訊 ${eName} 音量 ${Math.round((old.gain ?? 1) * 100)}% → ${Math.round((item.gain ?? 1) * 100)}%`);
+    }
+    if ((old.enabled !== false) !== (item.enabled !== false)) {
+      lines.push(`外部音訊 ${eName} 啟用 ${old.enabled !== false ? '開' : '關'} → ${item.enabled !== false ? '開' : '關'}`);
+    }
+  }
+  for (const old of prevExt) {
+    if (!nextExtByKey.has(extKey(old))) lines.push(`刪除外部音訊：${old.name || extKey(old)}`);
+  }
+
+  if (lines.length > MAX_HISTORY_DETAIL_LINES) {
+    const rest = lines.length - (MAX_HISTORY_DETAIL_LINES - 1);
+    return [...lines.slice(0, MAX_HISTORY_DETAIL_LINES - 1), `…其餘 ${rest} 項變更`];
+  }
+  return lines;
 }
 
 let inspectedHistoryIndex = -1;
@@ -242,7 +853,7 @@ const History = {
     // 切換基準前先讓原 owner 取消自己的欄位及 runtime；媒體 completion 不呼叫 reset。
     cancelPreviews();
     historyEpoch++; projectRestore=null; inspectedHistoryIndex=-1;
-    this.stack=[{label:'初始',snap:this.snap(),focus:null}]; this.hi=0; renderHistory(); syncCompareSnapshot();
+    this.stack=[{label:'初始',snap:this.snap(),focus:null,details:[]}]; this.hi=0; renderHistory(); syncCompareSnapshot();
   },
   // 文件顯示後即提供 Undo；completion 清理未提交預覽，但不清除已提交歷史。
   beginProjectRestore({sourceIds=[]}={}){
@@ -298,7 +909,8 @@ const History = {
     if(old && sameHistorySnapshot(newSnap,old)) return;
     if(this.hi<this.stack.length-1)this.stack=this.stack.slice(0,this.hi+1);
     const focus=resolveHistoryFocusTarget(old, newSnap, State.selectedId);
-    this.stack.push({label,snap:newSnap,focus});
+    const details=describeHistoryDetails(old, newSnap);
+    this.stack.push({label,snap:newSnap,focus,details});
     if(this.stack.length>this.max){ this.stack.shift(); }
     this.hi=this.stack.length-1; inspectedHistoryIndex=-1; renderHistory();
   },
@@ -315,6 +927,7 @@ const History = {
       }
       owner.entry.snap=snapshot;
       owner.entry.focus=resolveHistoryFocusTarget(owner.baseline?.snap, snapshot, State.selectedId);
+      owner.entry.details=describeHistoryDetails(owner.baseline?.snap, snapshot);
       renderHistory(); return owner;
     }
     const previous=this.stack[this.hi];
@@ -382,9 +995,14 @@ function renderHistory(){
     const isFuture=i>History.hi;
     const isInspected=i===inspectedHistoryIndex;
     const cls=['hist-item',isCur?'current':'',isFuture?'future':'',isInspected?'inspected':''].filter(Boolean).join(' ');
+    const details=Array.isArray(h.details)?h.details:[];
+    const detailHtml=details.length
+      ? `<span class="hi-details">${details.map(line=>`<span class="hi-detail-line">${escapeHTML(line)}</span>`).join('')}</span>`
+      : '';
     return `<div class="${cls}" data-hi="${i}"${isCur?' aria-current="step"':''}>`+
       `<button type="button" class="hist-inspect" data-hi="${i}" title="點選前往檢視此動作對應位置（不會還原資料）">`+
-        `<span class="hi-idx" aria-hidden="true">${i}</span><span class="hi-name">${escapeHTML(h.label)}</span>`+
+        `<span class="hi-idx" aria-hidden="true">${i}</span>`+
+        `<span class="hi-main"><span class="hi-name">${escapeHTML(h.label)}</span>${detailHtml}</span>`+
       `</button>`+
       (isCur
         ? '<span class="hi-current">目前</span>'
@@ -423,4 +1041,4 @@ on('media:projectClipRestored',detail=>{
 });
 on('audio:sourceRegistered',rebaseRestoredAudio);
 
-export { History, recordHistory, renderHistory };
+export { History, recordHistory, renderHistory, describeHistoryDetails };

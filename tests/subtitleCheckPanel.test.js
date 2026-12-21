@@ -38,6 +38,8 @@ vi.mock('../src/subtitle-search.js', () => ({
 vi.mock('../src/substyle.js', () => ({
   effStyle: () => ({}), getAllPresets: () => [], STYLE_DEFAULTS: {}, colorName: () => '',
   posToPx: () => ({ x: 0, y: 0 }), styleMatchesPreset: () => false,
+  screenYToSafeFrameY: v => Math.round(((Number(v) - 50) * 2) * 10) / 10,
+  safeFrameYToScreenY: v => Math.round((50 + Number(v) / 2) * 100) / 100,
 }));
 vi.mock('../src/time.js', async importOriginal => {
   const original = await importOriginal();

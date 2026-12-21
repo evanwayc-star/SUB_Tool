@@ -278,4 +278,59 @@ describe('字幕樣式面板選取守衛', () => {
     dial.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
     expect(State.cues[0].style.angle).toBe(25);
   });
+
+  it('修改字幕樣式時動作紀錄會標明修改的軌道與句號（單句／多句／全軌）', () => {
+    State.tracks = [{ name: 'CH', visible: true, locked: false }];
+    State.cues = [
+      { id: 'c1', start: 0, end: 1, text: '一', track: 0 },
+      { id: 'c2', start: 1, end: 2, text: '二', track: 0 },
+      { id: 'c3', start: 2, end: 3, text: '三', track: 0 },
+      { id: 'c4', start: 3, end: 4, text: '四', track: 0 },
+    ];
+    History.reset('初始');
+
+    // 1. 單句修改（預設 posY=90 顯示為安全框比例 80.0；輸入 85 -> 內部 posY=92.5）
+    State.selectedId = 'c2';
+    State.selectedIds = ['c2'];
+    StylePanelController.renderTrackStyle();
+    const posY = document.getElementById('tsPosY');
+    expect(posY.value).toBe('80.0');
+    posY.value = '85';
+    posY.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(State.cues[1].style.posY).toBe(92.5);
+    expect(History.stack.at(-1).label).toBe('修改字幕樣式 - CH - 第2句');
+    expect(History.stack.at(-1).details).toEqual(['座標 Y 80% → 85%']);
+
+    // 2. 多句修改（<= 3 句列出所有句號；輸入 90 -> 白色安全框下緣 posY=95）
+    State.selectedId = 'c1';
+    State.selectedIds = ['c1', 'c3'];
+    StylePanelController.renderTrackStyle();
+    posY.value = '90';
+    posY.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(State.cues[0].style.posY).toBe(95);
+    expect(State.cues[2].style.posY).toBe(95);
+    expect(History.stack.at(-1).label).toBe('修改字幕樣式 - CH - 第1、3句');
+    expect(History.stack.at(-1).details).toEqual(['座標 Y 80% → 90%']);
+
+    // 3. 多句修改（> 3 句顯示首句與總句數，舊值混合時顯示「改為 88%」）
+    State.selectedId = 'c1';
+    State.selectedIds = ['c1', 'c2', 'c3', 'c4'];
+    StylePanelController.renderTrackStyle();
+    posY.value = '88';
+    posY.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(State.cues[0].style.posY).toBe(94);
+    expect(History.stack.at(-1).label).toBe('修改字幕樣式 - CH - 第1句等 4 句');
+    expect(History.stack.at(-1).details).toEqual(['座標 Y 改為 88%']);
+
+    // 4. 切換不同單句不合併，且支援上半部負值（-80 -> 黃框上緣 posY=10、0 -> 正中 posY=50）
+    State.selectedId = 'c4';
+    State.selectedIds = ['c4'];
+    StylePanelController.renderTrackStyle();
+    posY.value = '-80';
+    posY.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(State.cues[3].style.posY).toBe(10);
+    expect(History.stack.at(-1).label).toBe('修改字幕樣式 - CH - 第4句');
+    expect(History.stack.at(-1).details).toEqual(['座標 Y 88% → -80%']);
+    expect(History.stack.at(-2).label).toBe('修改字幕樣式 - CH - 第1句等 4 句');
+  });
 });

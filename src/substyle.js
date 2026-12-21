@@ -24,6 +24,8 @@
 import { State } from './state.js';
 import { projectCanvasSize } from './project-canvas.js';
 import { emit } from './events.js';
+import { ASS_PLAY_RES, assPlayResX, screenYToSafeFrameY, safeFrameYToScreenY } from './preview-guides.js';
+export { ASS_PLAY_RES, assPlayResX, screenYToSafeFrameY, safeFrameYToScreenY };
 
 /* 樣式欄位與預設值（軌道級；逐句覆蓋為其子集）。
    舊專案/既有軌道缺欄位時由 effStyle 後援——newTrack 不需要加欄位、零遷移。 */
@@ -38,13 +40,16 @@ export const STYLE_DEFAULTS = {
   shadow: 0,            // px 陰影（ASS Shadow / CSS text-shadow 右下偏移）
   vertical: false,      // 直書（單列逐字換行；原文換行以全形空格取代）
   bgBox: false, bgColor: '#000000', bgAlpha: 0.5, // 背景色塊（ASS BorderStyle=3；限軌級）
-  // 位置＝畫面座標（內部存百分比＝解析度無關、專案可攜；UI／摘要皆以百分比顯示）。
+  // 位置＝畫面座標（內部存標準畫面百分比 0%～100%＝解析度無關、專案可攜；
+  // UI 顯示與輸入之 Y 軸採「對稱安全框比例 -100%～+100%」：0%=正中、80%=80% 安全框下緣(90%)、90%=90% 安全框下緣(95%)、100%=藍框下緣(100%)）。
   // align/valign＝多行多句的對齊方式，同時也是文字塊對齊到座標的那一側（ASS \an 的語義）：
   //   align=center + valign=middle → 座標正好是文字塊的正中心。
   // 對應 ASS `\pos(x,y)`＋Alignment；HTML 為 left/top＋translate。舊專案的 posPct 自動當 posY。
   posX: 50, posY: 90, align: 'center', valign: 'bottom',
   angle: 0, // 旋轉角度（度，順時針為正；繞文字塊中心）→ ASS Style Angle／\frz（逆時針故取負）、CSS rotate
 };
+
+export const DEFAULT_SAFE_FRAME_Y = screenYToSafeFrameY(STYLE_DEFAULTS.posY);
 
 /* 逐句覆蓋允許的欄位＝樣式面板改得動的全部（v4.31：面板預設就是在改「選取的那一句」）。
    posX/posY 自 v4.30 納入（在預覽窗直接拖某一句＝只挪那一句）。
@@ -142,14 +147,7 @@ export function pruneRedundantCueStyle(cue, track){
   return changed;
 }
 
-/* ASS 虛擬畫布：專案固定基準解析度 (1920x1080)。所有 UI 上的字級、邊界百分比都相對於這個固定尺寸。
-   - 確保不論影片片段是 2.35:1 寬銀幕還是 16:9，字幕在預覽與匯出時大小 100% 絕對固定。 */
-export const ASS_PLAY_RES = { x: 1920, y: 1080 };
-export function assPlayResX(canvasW = ASS_PLAY_RES.x, canvasH = ASS_PLAY_RES.y){
-  const w = Number(canvasW), h = Number(canvasH);
-  if(!(w > 0 && h > 0)) return ASS_PLAY_RES.x;
-  return Math.max(2, Math.round(ASS_PLAY_RES.y * (w / h)));
-}
+/* ASS 虛擬畫布常數與比例換算統一由 preview-guides.js 定義並由本檔 re-export，避免 state ↔ preview-guides ↔ substyle 循環參照。 */
 
 /* 文字塊的錨點（align/valign 決定塊的哪一側貼齊座標）。
    HTML 用它做兩件事：容器的 translate 補償、旋轉支點（transform-origin）。 */

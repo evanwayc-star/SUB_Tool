@@ -1,6 +1,6 @@
 /* 常用樣式管理與草稿編輯：此 module 擁有完整 modal / 非同步匯入生命週期。 */
 import { $ } from './dom.js';
-import { State, DESK, IS_DESKTOP } from './state.js';
+import { State, DESK, IS_DESKTOP, cuesHistorySuffix } from './state.js';
 import { StylePanelController } from './style-panel-controller.js';
 import { openModal, closeModal, showToast } from './ui.js';
 import { requestConfirmation } from './confirmation-dialog.js';
@@ -339,7 +339,7 @@ export function initPresetLibrary({ styleChanged }){
             applyCueStylePatch(c, style);
           }
         } else Object.assign(t.trk,style);
-        styleChanged(); recordHistory('套用常用樣式：'+p.name); showToast('已套用：'+p.name); } return; }
+        styleChanged(); recordHistory('套用常用樣式：'+p.name+cuesHistorySuffix(t.cues, t.trk)); showToast('已套用：'+p.name); } return; }
     if(renB){
       const l=[...getPresets()], p=l[+renB.dataset.preRen]; if(!p)return;
       let update=capturePresetUpdate(p), saving=false;

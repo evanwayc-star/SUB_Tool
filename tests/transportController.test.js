@@ -25,7 +25,8 @@ vi.mock('../src/project.js', async importOriginal => ({
 
 import { State, setSelection } from '../src/state.js';
 import { getExactFps, snapTimeToFrame, secToEncore } from '../src/time.js';
-import { stepFrame, getJklSpeed, setJklSpeed, setExportIn, setExportOut, clearExport, getCueInMinusFrames, setIn, setOut, jumpToAdjacentCue, jumpToCueInMinusFrames } from '../src/transport-controller.js';
+import { stepFrame, getJklSpeed, setJklSpeed, setExportIn, setExportOut, clearExport, getCueInMinusFrames, setIn, setOut, jumpToAdjacentCue, jumpToCueInMinusFrames, jumpToNote } from '../src/transport-controller.js';
+import { setStatus, showToast } from '../src/ui.js';
 import { Media } from '../src/media.js';
 import { ensureProjectSaved } from '../src/project.js';
 import { recordHistory } from '../src/history.js';
@@ -259,5 +260,56 @@ describe('TransportController 與 FPS/時碼不變量', () => {
     expect(seekBar.style.getPropertyValue('--seek-export-ticks')).toBe('');
     expect(rangeEl.hidden).toBe(true);
     expect(rangeEl.textContent).toBe('');
+  });
+});
+
+describe('備註跳轉（Ctrl+左右鍵）邊界提示', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.clearAllMocks();
+    State.fps = 24;
+    State.dropFrame = false;
+    State.notes = [
+      { id: 'n1', time: 10, text: '第一則', done: false },
+      { id: 'n2', time: 20, text: '第二則', done: false },
+      { id: 'n3', time: 30, text: '最後一則', done: false },
+    ];
+  });
+
+  it('跳至最前或最後備註後再繼續往前或往後，應顯示 Toast 與狀態列提示且不移動播放頭', () => {
+    const seekSpy = vi.spyOn(Media, 'seek').mockImplementation(() => {});
+    const timeSpy = vi.spyOn(Media, 'displayTime');
+
+    // 在第二則按 Ctrl+右 -> 跳到第三則（30s），不顯示邊界提示
+    timeSpy.mockReturnValue(20);
+    jumpToNote(1);
+    expect(seekSpy).toHaveBeenCalledWith(30);
+    expect(showToast).not.toHaveBeenCalled();
+
+    // 已在最後一則（含同格些微誤差）再按 Ctrl+右 -> 提示「已經是最後一則備註」
+    seekSpy.mockClear();
+    timeSpy.mockReturnValue(29.99);
+    jumpToNote(1);
+    expect(seekSpy).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith('已經是最後一則備註');
+    expect(setStatus).toHaveBeenCalledWith('已經是最後一則備註', 'ok');
+
+    // 已在最前面一則（含同格些微誤差）再按 Ctrl+左 -> 提示「已經是最前面一則備註」
+    showToast.mockClear();
+    setStatus.mockClear();
+    timeSpy.mockReturnValue(10.01);
+    jumpToNote(-1);
+    expect(seekSpy).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith('已經是最前面一則備註');
+    expect(setStatus).toHaveBeenCalledWith('已經是最前面一則備註', 'ok');
+
+    // 專案無任何備註時 -> 提示「目前沒有備註」
+    showToast.mockClear();
+    setStatus.mockClear();
+    State.notes = [];
+    jumpToNote(1);
+    expect(seekSpy).not.toHaveBeenCalled();
+    expect(showToast).toHaveBeenCalledWith('目前沒有備註');
+    expect(setStatus).toHaveBeenCalledWith('目前沒有備註', '');
   });
 });

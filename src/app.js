@@ -268,7 +268,7 @@ _videoSub?.addEventListener('contextmenu', e => {
       return;
     }
     const changed = preset ? Object.assign(draft, patch) : applyCueStylePatch(cue, patch);
-    if (changed) { styleChanged(); recordHistory(label); }
+    if (changed) { styleChanged(); recordHistory(preset ? label : label + cueSuffix(cue)); }
   };
 
   const items = [];

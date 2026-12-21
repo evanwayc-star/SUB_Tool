@@ -8,7 +8,7 @@
    ============================================================================== */
 import { $, sublist } from './dom.js';
 import { subtitleListViewport } from './subtitle-list-viewport.js';
-import { State, isSel, trackVisible, cueSuffix, setSelection, deselect, pruneSelection } from './state.js';
+import { State, isSel, trackVisible, cueSuffix, cuesHistorySuffix, setSelection, deselect, pruneSelection } from './state.js';
 import { escapeHTML, escapeHTMLWithSpaces } from './util.js';
 import { getSubtitleDictionaryMatcher } from './subtitle-dictionary-dialog.js';
 import { secToEncore, snapTimeToFrame } from './time.js';
@@ -21,7 +21,7 @@ import { Project, ensureProjectSaved } from './project.js';
 import { showToast, openModal, closeModal, setStatus } from './ui.js';
 import { History, recordHistory } from './history.js';
 import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
-import { effStyle, getAllPresets, STYLE_DEFAULTS, colorName, styleMatchesPreset } from './substyle.js';
+import { effStyle, getAllPresets, STYLE_DEFAULTS, colorName, styleMatchesPreset, screenYToSafeFrameY } from './substyle.js';
 import {
   planCueStyleAssignment,
   applyCueStyleAssignment,
@@ -170,7 +170,7 @@ function styleSummaryHtml(c){
   const posX=Number.isFinite(st.posX)?st.posX:(Number.isFinite(STYLE_DEFAULTS.posX)?STYLE_DEFAULTS.posX:50);
   const posY=Number.isFinite(st.posY)?st.posY:(Number.isFinite(STYLE_DEFAULTS.posY)?STYLE_DEFAULTS.posY:90);
   const xPct=Number(posX.toFixed(1));
-  const yPct=Number(posY.toFixed(1));
+  const yPct=screenYToSafeFrameY(posY);
   const xOff=xPct!==50;
   const yOff=yPct!==80;
   const fsCls = st.fontSize !== tSt.fontSize ? 'g sty-size warn' : 'g sty-size';
@@ -184,7 +184,7 @@ function styleSummaryHtml(c){
       `<span class="fn" title="字型：${escapeHTML(st.font)}">${escapeHTML(st.font)}</span>`+
     `</span>`+
     `<span class="r2">`+
-      `<span class="g sty-coord" title="座標（百分比，文字塊${al==='中對齊'&&va==='中對齊'?'中心':'錨點'}；X 基準 50%、Y 基準 80%）">座標(<b class="coord-val coord-x${xOff?' is-off':''}">${xPct}%</b>,<b class="coord-val coord-y${yOff?' is-off':''}">${yPct}%</b>)</span>`+sep+
+      `<span class="g sty-coord" title="座標（文字塊${al==='中對齊'&&va==='中對齊'?'中心':'錨點'}；X 基準 50%、Y 安全框比例基準 80%＝黃色安全框下緣、90%＝白色安全框下緣、0%＝畫面正中）">座標(<b class="coord-val coord-x${xOff?' is-off':''}">${xPct}%</b>,<b class="coord-val coord-y${yOff?' is-off':''}">${yPct}%</b>)</span>`+sep+
       `<span class="g" title="旋轉角度">${lbl('旋轉')}${n(st.angle,'旋轉')}</span>`+sep+
       `<span class="g" title="字距／行距">${lbl('距')}${n(st.letterSpacing,'字距')}<span class="sp2">/</span>${n(st.lineSpacing,'行距')}</span>`+sep+
       `<span class="g" title="框線粗細 ${st.outline}">${cp('框',st.outlineColor,'框線顏色')}${n(st.outline,'框線粗細')}</span>`+sep+
@@ -883,7 +883,7 @@ function refreshSelectionUI(opts={}){
           sublist.scrollTop = targetRow.offsetTop;
         }
       } else {
-        currentRow.scrollIntoView({block:opts.revealBlock || 'nearest'});
+        currentRow.scrollIntoView?.({block:opts.revealBlock || 'nearest'});
       }
     };
     reveal();
@@ -1258,7 +1258,7 @@ function pasteStyleToSelected() {
   const changed = pasteClipboardStyle(selectedCues, State.tracks);
 
   if (changed) {
-    recordHistory('貼上字幕樣式');
+    recordHistory('貼上字幕樣式' + cuesHistorySuffix(selectedCues));
     emit('render:all');
     setStatus('已貼上樣式', 'ok');
   }

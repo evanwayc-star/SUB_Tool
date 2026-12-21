@@ -239,6 +239,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);
 .sf-baseline{position:absolute;left:0;right:0;height:0;border-top:1.5px dashed rgba(236,72,153,.86);pointer-events:none}
 .sf-guide-tag{position:absolute;right:6px;top:4px;padding:1px 5px;border-radius:3px;background:rgba(13,16,23,.82);border:1px solid rgba(56,240,140,.45);color:#86efac;font:600 10px/1.35 "JetBrains Mono",Consolas,monospace;letter-spacing:.03em;pointer-events:none}
 .sf-baseline-tag{top:-18px;border-color:rgba(236,72,153,.5);color:#f9a8d4}
+.sf-baseline.near-top .sf-baseline-tag{top:4px}
 #safeFrameBtn.active{background:var(--accent);border-color:var(--accent);color:#0d0d0d}
 /* 播放器監看時間碼：採現場監看器常見的半透明黑底＋琥珀時間碼；僅預覽，從不送至匯出。 */
 .timecode-watermark{position:absolute;z-index:8;display:none;align-items:center;gap:7px;pointer-events:none;
@@ -486,7 +487,8 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .track-style.selection-disabled .ts-title{color:var(--text-faint)}
 .track-style.selection-disabled :is(button,input,select,textarea){cursor:not-allowed}
 .track-style input[type=number]{width:48px;text-align:center;font-size:11px;padding:2px 3px;font-family:"JetBrains Mono","Cascadia Mono",monospace;font-weight:600}
-#tsPosX, #tsPosY{width:58px;padding:2px 3px;font-size:11.5px}
+#tsPosX{width:58px;padding:2px 3px;font-size:11.5px}
+#tsPosY{width:64px;padding:2px 3px;font-size:11.5px}
 #tsBgAlpha{width:46px}
 .track-style input[type=color]{width:28px;height:22px;padding:1px 2px;cursor:pointer;border-radius:4px;flex-shrink:0;border:1px solid var(--border2)}
 @media(pointer:coarse){.track-style{--control-height:28px}}
@@ -934,11 +936,14 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 }
 .sub-row .sub-sty .sty-size.warn{background:rgba(120,53,15,0.88);border-color:#fbbf24}
 .sub-row .sub-sty .sty-size .sty-size-val{color:#ffffff;font-size:13px;font-weight:800;line-height:1.25}
-/* 上中下（上紅／中藍／下綠）與左中右（左紅／中綠／右藍）對齊底色徽章 */
+/* 上中下（上紅／中藍／下綠）與左中右（左紅／中綠／右藍）對齊底色徽章（柔和淺色底） */
 .sub-row .sub-sty .sty-align{padding:0 6px;border-radius:4px;font-weight:600;line-height:1.55}
-.sub-row .sub-sty .sty-align.align-red{background:#881b1b;border:1px solid rgba(248,113,113,0.62);color:#fee2e2}
-.sub-row .sub-sty .sty-align.align-blue{background:#1d4ed8;border:1px solid rgba(147,197,253,0.60);color:#eff6ff}
-.sub-row .sub-sty .sty-align.align-green{background:#166534;border:1px solid rgba(74,222,128,0.58);color:#dcfce7}
+.sub-row .sub-sty .sty-align.align-red{background:rgba(248,113,113,0.22);border:1px solid rgba(252,165,165,0.45);color:#fecaca}
+.sub-row .sub-sty .sty-align.align-blue{background:rgba(96,165,250,0.22);border:1px solid rgba(147,197,253,0.45);color:#dbeafe}
+.sub-row .sub-sty .sty-align.align-green{background:rgba(74,222,128,0.20);border:1px solid rgba(134,239,172,0.42);color:#dcfce7}
+.sub-row.sel .sub-sty .sty-align.align-red{background:rgba(248,113,113,0.28)}
+.sub-row.sel .sub-sty .sty-align.align-blue{background:rgba(96,165,250,0.28)}
+.sub-row.sel .sub-sty .sty-align.align-green{background:rgba(74,222,128,0.24)}
 /* 座標：深底承載以防與選取底色混色；偏離 X=50% 或 Y=80% 之數值獨立以鮮紅字體標示 */
 .sub-row .sub-sty .sty-coord{
   gap:0;padding:0 5px;border-radius:4px;
@@ -1112,25 +1117,40 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .fp-resize-se::after{width:4px;height:4px;right:3px;bottom:3px}
 .fp-resize-se:hover::before,.fp-resize-se:hover::after,
 .float-panel.is-resizing .fp-resize-se::before,.float-panel.is-resizing .fp-resize-se::after{border-color:var(--accent)}
+#historyList{display:flex;flex-direction:column;gap:2px}
 .hist-item{width:100%;padding:2px 6px 2px 2px;border:1px solid transparent;border-radius:6px;background:transparent;
-  display:flex;align-items:center;gap:6px;color:var(--text-dim);font-size:13px;transition:background .12s ease,border-color .12s ease}
+  display:flex;align-items:flex-start;gap:6px;color:var(--text-dim);font-size:13px;transition:background .12s ease,border-color .12s ease}
 .hist-item:hover{background:var(--panel3);color:var(--text)}
 .hist-item.inspected:not(.current){background:rgba(59,130,246,.12);border-color:rgba(96,165,250,.38);color:var(--text)}
 .hist-item.current{background:rgba(245,158,11,.1);border-color:rgba(245,158,11,.35);color:var(--text)}
 .hist-item.future{opacity:.65}
 .hist-item.future:hover,.hist-item.future.inspected{opacity:1}
 .hist-item .hist-inspect{
-  flex:1;min-width:0;display:flex;align-items:baseline;gap:9px;padding:5px 7px;
+  flex:1;min-width:0;display:flex;align-items:flex-start;gap:9px;padding:5px 7px;
   border:0;border-radius:4px;background:transparent;color:inherit;text-align:left;font-size:inherit;
 }
 .hist-item .hist-inspect:hover{background:transparent;border:0;color:inherit}
 .hist-item .hist-inspect:active{transform:none}
-.hist-item .hi-idx{font-variant-numeric:tabular-nums;flex:0 0 24px;text-align:right;color:var(--text-faint)}
+.hist-item .hi-idx{font-variant-numeric:tabular-nums;flex:0 0 24px;text-align:right;line-height:1.35;color:var(--text-faint)}
 .hist-item.current .hi-idx,.hist-item.inspected .hi-idx{color:inherit}
-.hist-item .hi-name{flex:1;min-width:0;overflow-wrap:anywhere}
-.hist-item .hi-current{flex:none;font-size:11px;font-weight:600;color:#fcd34d;padding:0 4px}
+.hist-item .hi-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.hist-item .hi-name{display:block;min-width:0;line-height:1.35;overflow-wrap:anywhere}
+.hist-item .hi-details{
+  display:flex;flex-direction:column;gap:2px;padding-left:7px;
+  border-left:2px solid rgba(148,163,184,.28);
+}
+.hist-item.current .hi-details{border-left-color:rgba(245,158,11,.55)}
+.hist-item.inspected:not(.current) .hi-details{border-left-color:rgba(96,165,250,.55)}
+.hist-item .hi-detail-line{
+  display:block;font-size:11.5px;line-height:1.38;color:#9aa7b8;
+  font-variant-numeric:tabular-nums;overflow-wrap:anywhere;
+}
+.hist-item:hover .hi-detail-line{color:#cbd5e1}
+.hist-item.current .hi-detail-line{color:#e6d5b8}
+.hist-item.inspected:not(.current) .hi-detail-line{color:#cbd8ee}
+.hist-item .hi-current{flex:none;font-size:11px;font-weight:600;color:#fcd34d;padding:5px 4px 0}
 .hist-item .hist-restore{
-  flex:none;min-height:24px;padding:2px 9px;border-radius:5px;font-size:11.5px;font-weight:600;
+  flex:none;min-height:24px;margin-top:2px;padding:2px 9px;border-radius:5px;font-size:11.5px;font-weight:600;
   background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.18);color:var(--text-dim);
 }
 .hist-item .hist-restore:hover{background:var(--accent);border-color:var(--accent);color:var(--on-accent)}

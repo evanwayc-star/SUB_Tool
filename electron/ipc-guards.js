@@ -147,7 +147,10 @@ function sanitizePreviewGuides(raw, fallback) {
   }
   const y = Number(raw.subtitleBaselineY);
   if (Number.isFinite(y)) {
-    base.subtitleBaselineY = Math.round(Math.min(98, Math.max(5, y)) * 10) / 10;
+    base.subtitleBaselineY = Math.round(Math.min(100, Math.max(-100, y)) * 10) / 10;
+  }
+  if (raw.subtitleBaselineCoord === 'safeFrame') {
+    base.subtitleBaselineCoord = 'safeFrame';
   }
   return base;
 }

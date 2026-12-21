@@ -31,7 +31,7 @@ beforeEach(async () => {
   directoryRead = deferred();
   api = { importDirectory:vi.fn(()=>directoryRead.promise), configLoad:async()=>({subPresets:[]}), configSave:vi.fn() };
   state = { tracks:[{}], cues:[], presetEdit:null };
-  vi.doMock('../src/state.js', () => ({ State:state, DESK:api, IS_DESKTOP:true }));
+  vi.doMock('../src/state.js', () => ({ State:state, DESK:api, IS_DESKTOP:true, cuesHistorySuffix:()=>'' }));
   vi.doMock('../src/media.js', () => ({ Media:{ mpvMode:false } }));
   vi.doMock('../src/media-player-adapter.js', () => ({ getNativePreviewRuntime:()=>({}) }));
   vi.doMock('../src/style-panel-controller.js', () => ({ StylePanelController:{

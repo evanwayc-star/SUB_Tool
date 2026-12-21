@@ -7,7 +7,31 @@
    ============================================================================== */
 
 import { clamp } from './util.js';
-import { ASS_PLAY_RES, assPlayResX } from './substyle.js';
+
+/* ASS 虛擬畫布：專案固定基準解析度 (1920x1080)。所有 UI 上的字級、邊界百分比都相對於這個固定尺寸。
+   - 確保不論影片片段是 2.35:1 寬銀幕還是 16:9，字幕在預覽與匯出時大小 100% 絕對固定。 */
+export const ASS_PLAY_RES = { x: 1920, y: 1080 };
+export function assPlayResX(canvasW = ASS_PLAY_RES.x, canvasH = ASS_PLAY_RES.y) {
+  const w = Number(canvasW), h = Number(canvasH);
+  if (!(w > 0 && h > 0)) return ASS_PLAY_RES.x;
+  return Math.max(2, Math.round(ASS_PLAY_RES.y * (w / h)));
+}
+
+/* 垂直座標轉換（唯一真理）：
+   內部儲存與 ASS/HTML 渲染維持標準畫面百分比（0%=頂端、50%=正中、90%=黃色 80% 安全框下緣、95%=白色 90% 安全框下緣、100%=底端），
+   UI 與字幕基準線採用以畫面正中央為 0% 的「對稱安全框比例（-100%～+100%）」，
+   確保舊專案字幕位置完全不位移且 80%/90%/100% 精準對齊黃/白/藍安全框下緣。 */
+export function screenYToSafeFrameY(screenY) {
+  const v = Number(screenY);
+  if (!Number.isFinite(v)) return 80;
+  const mapped = Math.round(((v - 50) * 2) * 10) / 10;
+  return mapped === 0 ? 0 : mapped;
+}
+export function safeFrameYToScreenY(safeY) {
+  const v = Number(safeY);
+  if (!Number.isFinite(v)) return 90;
+  return Math.round((50 + v / 2) * 100) / 100;
+}
 
 export const ASPECT_GUIDE_PRESETS = Object.freeze([
   { id: 'none', label: '無遮幅', ratio: null },
@@ -31,7 +55,8 @@ export const DEFAULT_PREVIEW_GUIDES = Object.freeze({
   aspectRatio: 'none',
   aspectMask: true,
   subtitleBaseline: false,
-  subtitleBaselineY: 88,
+  subtitleBaselineY: 80,
+  subtitleBaselineCoord: 'safeFrame',
 });
 
 export function normalizePreviewGuides(raw = {}) {
@@ -39,9 +64,12 @@ export function normalizePreviewGuides(raw = {}) {
   const aspectRatio = typeof src.aspectRatio === 'string' && VALID_ASPECT_IDS.has(src.aspectRatio)
     ? src.aspectRatio
     : DEFAULT_PREVIEW_GUIDES.aspectRatio;
+  const isSafeFrameCoord = src.subtitleBaselineCoord === 'safeFrame';
   const rawY = Number(src.subtitleBaselineY);
-  const subtitleBaselineY = Number.isFinite(rawY)
-    ? Math.round(clamp(rawY, 5, 98) * 10) / 10
+  // 舊版預設值 88（畫面百分比）平滑遷移為新版預設 80（安全框比例，貼齊 80% 黃色安全框下緣）
+  const migratedLegacyDefault = !isSafeFrameCoord && rawY === 88;
+  const subtitleBaselineY = Number.isFinite(rawY) && !migratedLegacyDefault
+    ? Math.round(clamp(rawY, -100, 100) * 10) / 10
     : DEFAULT_PREVIEW_GUIDES.subtitleBaselineY;
   return {
     frame100: typeof src.frame100 === 'boolean' ? src.frame100 : DEFAULT_PREVIEW_GUIDES.frame100,
@@ -53,6 +81,7 @@ export function normalizePreviewGuides(raw = {}) {
     aspectMask: typeof src.aspectMask === 'boolean' ? src.aspectMask : DEFAULT_PREVIEW_GUIDES.aspectMask,
     subtitleBaseline: typeof src.subtitleBaseline === 'boolean' ? src.subtitleBaseline : DEFAULT_PREVIEW_GUIDES.subtitleBaseline,
     subtitleBaselineY,
+    subtitleBaselineCoord: 'safeFrame',
   };
 }
 
@@ -213,7 +242,7 @@ export function buildMpvPreviewGuideEvents({
     pushEvent(1, assFilledRect(0, cy - 1, W, cy + 1, 'FFFFFF', '77'));
   }
   if (g.subtitleBaseline) {
-    const by = Math.round((g.subtitleBaselineY / 100) * H);
+    const by = Math.round((safeFrameYToScreenY(g.subtitleBaselineY) / 100) * H);
     pushEvent(2, assFilledRect(0, by - 1, W, by + 1, '9948EC', '35'));
   }
 

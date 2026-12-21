@@ -530,15 +530,15 @@ it('鎖定音訊區塊的完整左鍵點擊不改變既有影片選取，也不�
   document.getElementById('tlScroll').removeEventListener('mousedown', onTimelineMouseDown);
 });
 
-it('字幕列樣式摘要依規格顯示醒目字級、上中下與左中右對齊底色，以及百分比座標與 X=50%／Y=80% 獨立紅字標示', () => {
+it('字幕列樣式摘要依規格顯示醒目字級、上中下與左中右對齊底色，以及安全框比例 Y 座標與 X=50%／Y=80% 獨立紅字標示', () => {
   state.State.listTrack = 0;
   state.State.cues = [
-    // 下對齊(綠) + 中對齊(綠) + X=50%(原樣) + Y=80%(原樣)
-    { id: 's-ok', text: '基準句', start: 0, end: 2, track: 0, timed: true, style: { fontSize: 80, valign: 'bottom', align: 'center', posX: 50, posY: 80 } },
-    // 上對齊(紅) + 左對齊(紅) + X=25.5%(偏離→紅) + Y=90%(偏離80%→紅)
-    { id: 's-tl', text: '上左句', start: 2, end: 4, track: 0, timed: true, style: { fontSize: 96, valign: 'top', align: 'left', posX: 25.5, posY: 90 } },
-    // 中對齊(藍) + 右對齊(藍) + X=50%(原樣) + Y=90%(偏離80%→紅)
-    { id: 's-mr', text: '中右句', start: 4, end: 6, track: 0, timed: true, style: { fontSize: 80, valign: 'middle', align: 'right', posX: 50, posY: 90 } },
+    // 下對齊(綠) + 中對齊(綠) + X=50%(原樣) + 內部 posY=90(安全框比例 Y=80%＝黃色 80% 安全框下緣→原樣)
+    { id: 's-ok', text: '基準句', start: 0, end: 2, track: 0, timed: true, style: { fontSize: 80, valign: 'bottom', align: 'center', posX: 50, posY: 90 } },
+    // 上對齊(紅) + 左對齊(紅) + X=25.5%(偏離→紅) + 內部 posY=10(安全框比例 Y=-80%＝黃色 80% 安全框上緣→偏離80%→紅)
+    { id: 's-tl', text: '上左句', start: 2, end: 4, track: 0, timed: true, style: { fontSize: 96, valign: 'top', align: 'left', posX: 25.5, posY: 10 } },
+    // 中對齊(藍) + 右對齊(藍) + X=50%(原樣) + 內部 posY=95(安全框比例 Y=90%＝白色 90% 安全框下緣→偏離80%→紅)
+    { id: 's-mr', text: '中右句', start: 4, end: 6, track: 0, timed: true, style: { fontSize: 80, valign: 'middle', align: 'right', posX: 50, posY: 95 } },
   ];
   subtitles.renderSubList();
 
@@ -573,7 +573,7 @@ it('字幕列樣式摘要依規格顯示醒目字級、上中下與左中右對�
     vaClasses: ['sty-align', 'align-red'],
     alText: '左對齊',
     alClasses: ['sty-align', 'align-red'],
-    coordText: '座標(25.5%,90%)',
+    coordText: '座標(25.5%,-80%)',
     xOff: true,
     yOff: true,
   });

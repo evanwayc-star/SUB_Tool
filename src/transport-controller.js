@@ -22,7 +22,7 @@ import { renderExportRangeIndicators } from './timeline-interaction-engine.js';
 import { recordHistory } from './history.js';
 import { updateNoteActive } from './notes.js';
 import { emit, on } from './events.js';
-import { setStatus, showOsd, renderCurrentTimecode } from './ui.js';
+import { setStatus, showOsd, showToast, renderCurrentTimecode } from './ui.js';
 import {
   getActiveTimelineSceneCutTimes,
   hasDetectedSceneCuts,
@@ -567,8 +567,19 @@ function seekEnd() {
 
 /* ===== 備註與字幕跳轉 ===================================================== */
 function jumpToNote(dir) {
-  const targetTime = getNoteJump({ notes: State.notes, currentTime: Media.displayTime(), dir });
-  if (targetTime === null) return;
+  if (!State.notes || !State.notes.length) {
+    const msg = '目前沒有備註';
+    showToast(msg);
+    setStatus(msg, '');
+    return;
+  }
+  const targetTime = getNoteJump({ notes: State.notes, currentTime: Media.displayTime(), dir, fps: State.fps });
+  if (targetTime === null) {
+    const msg = dir > 0 ? '已經是最後一則備註' : '已經是最前面一則備註';
+    showToast(msg);
+    setStatus(msg, 'ok');
+    return;
+  }
   Media.seek(targetTime);
   updatePlayhead();
   emit('playhead:ensure');
@@ -1005,9 +1016,9 @@ export {
    時間軸導航計算純函式 (Timeline Navigation Logic)
    ============================================================================== */
 
-export function getNoteJump({ notes, currentTime, dir }) {
+export function getNoteJump({ notes, currentTime, dir, fps = 0 }) {
   if (!notes || !notes.length) return null;
-  const EPS = 1e-4;
+  const EPS = Number(fps) > 0 ? 0.45 / getExactFps(fps) : 1e-4;
   let target = null;
   if (dir > 0) {
     for (const n of notes) {

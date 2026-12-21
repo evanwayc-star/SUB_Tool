@@ -426,4 +426,75 @@ describe('即時預覽與背景 History 的隔離',()=>{
       unsub?.();
     }
   });
+
+  it('動作紀錄會自動產生多行修改明細（樣式、時間 IN/OUT、文字、輸出範圍、合併編輯）並渲染於列表', () => {
+    State.fps = 25;
+    State.dropFrame = false;
+    State.tracks = [{ name: 'CH', visible: true, locked: false, fontSize: 45 }];
+    State.cues = [
+      { id: 'c8', start: 8, end: 10, text: '舊字幕', track: 0, timed: true },
+      { id: 'c9', start: 12, end: 14, text: '第九句', track: 0, timed: true },
+    ];
+    History.reset();
+
+    // 1. 初始步驟沒有變更明細
+    const list = document.getElementById('historyList');
+    expect(History.stack[0].details).toEqual([]);
+    expect(list.querySelector('.hist-item[data-hi="0"] .hi-details')).toBeNull();
+
+    // 2. 調整時間 IN（單行）
+    State.cues[0].start = 8.48; // 25fps => 00:00:08:12
+    History.record('調整字幕時間 - CH - 第1句');
+    expect(History.stack[1].details).toEqual(['時間 IN 00:00:08:00 → 00:00:08:12']);
+
+    // 3. 移動字幕（IN 與 OUT 同時變更 → 兩行明細）
+    State.cues[0].start = 9;
+    State.cues[0].end = 10.52; // 25fps => 00:00:10:13
+    History.record('移動字幕 - CH - 第1句');
+    expect(History.stack[2].details).toEqual([
+      '時間 IN 00:00:08:12 → 00:00:09:00',
+      '時間 OUT 00:00:10:00 → 00:00:10:13',
+    ]);
+    const moveLines = [...list.querySelectorAll('.hist-item[data-hi="2"] .hi-detail-line')].map(el => el.textContent);
+    expect(moveLines).toEqual([
+      '時間 IN 00:00:08:12 → 00:00:09:00',
+      '時間 OUT 00:00:10:00 → 00:00:10:13',
+    ]);
+
+    // 4. 連續合併編輯樣式（字體 45 → 60 → 80 且座標 Y 80% → 90%，對應內部 posY 90 → 95）→ 以基準快照計算最終多行差異
+    State.cues[0].style = { fontSize: 60 };
+    let owner = History.recordCoalesced('修改字幕樣式 - CH - 第1句', null);
+    State.cues[0].style = { fontSize: 80, posY: 95 };
+    owner = History.recordCoalesced('修改字幕樣式 - CH - 第1句', owner);
+    expect(owner).not.toBeNull();
+    expect(History.stack[3].details).toEqual([
+      '字體 45 → 80',
+      '座標 Y 80% → 90%',
+    ]);
+    const styleLines = [...list.querySelectorAll('.hist-item[data-hi="3"] .hi-detail-line')].map(el => el.textContent);
+    expect(styleLines).toEqual([
+      '字體 45 → 80',
+      '座標 Y 80% → 90%',
+    ]);
+
+    // 5. 編輯文字
+    State.cues[0].text = '新字幕內容';
+    History.record('編輯字幕文字 - CH - 第1句');
+    expect(History.stack[4].details).toEqual(['文字 「舊字幕」→「新字幕內容」']);
+
+    // 6. 設定輸出 In / Out
+    State.exportIn = 2;
+    State.exportOut = 15;
+    History.record('設定輸出範圍');
+    expect(History.stack[5].details).toEqual([
+      '輸出 IN 設為 00:00:02:00',
+      '輸出 OUT 設為 00:00:15:00',
+    ]);
+
+    // 7. 多句統一樣式變更（不同舊字體一起改為 72 → 彙整為單行「字體 改為 72」）
+    State.cues[0].style = { ...State.cues[0].style, fontSize: 72 };
+    State.cues[1].style = { fontSize: 72 };
+    History.record('修改字幕樣式 - CH - 第1、2句');
+    expect(History.stack[6].details).toEqual(['字體 改為 72']);
+  });
 });

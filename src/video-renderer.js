@@ -6,7 +6,7 @@ import { Seq } from './sequence.js';
 import { mpvSubtitleTiming } from './sequence-time.js';
 import { emit, on } from './events.js';
 import { getExactFps, secToASS, secToEncore } from './time.js';
-import { effStyle, styleToCss, ASS_PLAY_RES, assPlayResX, anchorPct, subtitleFontRevision } from './substyle.js';
+import { effStyle, styleToCss, ASS_PLAY_RES, assPlayResX, anchorPct, subtitleFontRevision, safeFrameYToScreenY } from './substyle.js';
 import { escapeHTML } from './util.js';
 import { getPlayerAdapter, getNativePreviewRuntime } from './media-player-adapter.js';
 import { toASSFromState } from './subio.js';
@@ -247,7 +247,9 @@ export function drawSafeFrame(){
 
   const baseEl = setHidden('sfBaseline', !on || !g.subtitleBaseline);
   if (on && g.subtitleBaseline && baseEl) {
-    baseEl.style.top = `${g.subtitleBaselineY}%`;
+    const screenTopPct = safeFrameYToScreenY(g.subtitleBaselineY);
+    baseEl.style.top = `${screenTopPct}%`;
+    baseEl.classList.toggle('near-top', screenTopPct < 6);
     const baseTag = $('sfBaselineTag');
     if (baseTag) baseTag.textContent = `Y ${g.subtitleBaselineY}%`;
   }

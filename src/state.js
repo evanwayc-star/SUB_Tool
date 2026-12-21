@@ -533,7 +533,11 @@ function applyConfig(conf) {
   if (typeof conf.clipRippleMove === 'boolean') State.clipRippleMove = conf.clipRippleMove;
   if (typeof conf.safeFrame === 'boolean') State.safeFrame = conf.safeFrame;
   if (conf.previewGuides && typeof conf.previewGuides === 'object') {
-    State.previewGuides = normalizePreviewGuides({ ...State.previewGuides, ...conf.previewGuides });
+    State.previewGuides = normalizePreviewGuides({
+      ...State.previewGuides,
+      ...conf.previewGuides,
+      subtitleBaselineCoord: conf.previewGuides.subtitleBaselineCoord,
+    });
   }
   if (typeof conf.timecodeWatermark === 'boolean') State.timecodeWatermark = conf.timecodeWatermark;
   if (typeof conf.sceneCutGuides === 'boolean') State.sceneCutGuides = conf.sceneCutGuides;
@@ -850,9 +854,38 @@ function cueSuffix(c){
   return ` - ${name} - 第${idx+1}句`;
 }
 
+function cuesHistorySuffix(cues, trk = null){
+  const list = Array.isArray(cues) ? cues.filter(Boolean) : [];
+  if(list.length === 1) return cueSuffix(list[0]);
+  if(list.length > 1){
+    const trackIds = [...new Set(list.map(c => c.track || 0))];
+    if(trackIds.length === 1){
+      const tk = trackIds[0];
+      const name = State.tracks[tk]?.name || ('軌道 ' + (tk + 1));
+      const sorted = State.cues.filter(x => (x.track || 0) === tk);
+      const nums = list
+        .map(c => sorted.findIndex(x => x.id === c.id) + 1)
+        .filter(n => n > 0)
+        .sort((a, b) => a - b);
+      if(nums.length){
+        return nums.length <= 3
+          ? ` - ${name} - 第${nums.join('、')}句`
+          : ` - ${name} - 第${nums[0]}句等 ${list.length} 句`;
+      }
+    }
+    return `（${list.length} 句）`;
+  }
+  if(trk){
+    const idx = State.tracks.indexOf(trk);
+    const name = trk.name || (idx >= 0 ? '軌道 ' + (idx + 1) : '軌道');
+    return ` - ${name}（全軌）`;
+  }
+  return '';
+}
+
 export { State, newTrack, syncTrackCount, newVideoTrack, ensureVideoTrackCount, videoTrackVisible, resetVideoTracks,
   newAudioBus, normalizeAudioProject, resetAudioProject, ensureAudioBusCount, ensureAudioExportDefaults,
   ensureAudioSourceMap, registerAudioSource, routeForChannel, pruneRemovedAudioBuses,
   FPS_SET, snapFps, applyFps, setFps, getFpsRevision, ensureTrackCount, trackVisible, newId, DESK, IS_DESKTOP, isSel, isClipSel,
-  setSelection, clearSelection, deselect, pruneSelection, focusTrackKind, cueSuffix,
-  loadConfig, saveConfig, loadKeys, saveKeys };
+  setSelection, clearSelection, deselect, pruneSelection, focusTrackKind, cueSuffix, cuesHistorySuffix,
+  applyConfig, loadConfig, saveConfig, loadKeys, saveKeys };
