@@ -41,7 +41,7 @@ export const STYLE_DEFAULTS = {
   vertical: false,      // 直書（單列逐字換行；原文換行以全形空格取代）
   bgBox: false, bgColor: '#000000', bgAlpha: 0.5, // 背景色塊（ASS BorderStyle=3；限軌級）
   // 位置＝畫面座標（內部存標準畫面百分比 0%～100%＝解析度無關、專案可攜；
-  // UI 顯示與輸入之 Y 軸採「對稱安全框比例 -100%～+100%」：0%=正中、80%=80% 安全框下緣(90%)、90%=90% 安全框下緣(95%)、100%=藍框下緣(100%)）。
+  // UI 顯示與輸入之 Y 軸採 0%～100% 安全框對齊刻度：10%=白框上緣(5%)、20%=黃框上緣(10%)、50%=中間線(50%)、80%=黃框下緣(90%)、90%=白框下緣(95%)）。
   // align/valign＝多行多句的對齊方式，同時也是文字塊對齊到座標的那一側（ASS \an 的語義）：
   //   align=center + valign=middle → 座標正好是文字塊的正中心。
   // 對應 ASS `\pos(x,y)`＋Alignment；HTML 為 left/top＋translate。舊專案的 posPct 自動當 posY。

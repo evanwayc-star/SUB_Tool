@@ -322,15 +322,22 @@ describe('字幕樣式面板選取守衛', () => {
     expect(History.stack.at(-1).label).toBe('修改字幕樣式 - CH - 第1句等 4 句');
     expect(History.stack.at(-1).details).toEqual(['座標 Y 改為 88%']);
 
-    // 4. 切換不同單句不合併，且支援上半部負值（-80 -> 黃框上緣 posY=10、0 -> 正中 posY=50）
+    // 4. 切換不同單句不合併，且 20% 對應黃框上緣 (posY=10)、10% 對應白框上緣 (posY=5)、50% 對應中間線 (posY=50)
     State.selectedId = 'c4';
     State.selectedIds = ['c4'];
     StylePanelController.renderTrackStyle();
-    posY.value = '-80';
+    posY.value = '20';
     posY.dispatchEvent(new Event('input', { bubbles: true }));
     expect(State.cues[3].style.posY).toBe(10);
     expect(History.stack.at(-1).label).toBe('修改字幕樣式 - CH - 第4句');
-    expect(History.stack.at(-1).details).toEqual(['座標 Y 88% → -80%']);
+    expect(History.stack.at(-1).details).toEqual(['座標 Y 88% → 20%']);
     expect(History.stack.at(-2).label).toBe('修改字幕樣式 - CH - 第1句等 4 句');
+
+    posY.value = '10';
+    posY.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(State.cues[3].style.posY).toBe(5);
+    posY.value = '50';
+    posY.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(State.cues[3].style.posY).toBe(50);
   });
 });

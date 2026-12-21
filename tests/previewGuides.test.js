@@ -6,6 +6,8 @@ import {
   computeAspectGuideBox,
   describePreviewGuidesSummary,
   buildMpvPreviewGuideEvents,
+  screenYToSafeFrameY,
+  safeFrameYToScreenY,
 } from '../src/preview-guides.js';
 import { renderASS } from '../src/formats.js';
 import { assPlayResX, ASS_PLAY_RES } from '../src/substyle.js';
@@ -31,7 +33,7 @@ describe('preview-guides 播放器安全框與遮幅參考線', () => {
       subtitleBaseline: true,
       subtitleBaselineY: 100,
     });
-    expect(normalizePreviewGuides({ subtitleBaselineY: -150 }).subtitleBaselineY).toBe(-100);
+    expect(normalizePreviewGuides({ subtitleBaselineY: -150 }).subtitleBaselineY).toBe(0);
     expect(DEFAULT_PREVIEW_GUIDES.subtitleBaselineY).toBe(80);
     // 舊版設定檔留下的預設值 88（無 subtitleBaselineCoord）應自動遷移為 80；新版刻意設 88 則保留
     expect(normalizePreviewGuides({ subtitleBaseline: false, subtitleBaselineY: 88 }).subtitleBaselineY).toBe(80);
@@ -44,6 +46,27 @@ describe('preview-guides 播放器安全框與遮幅參考線', () => {
     expect(State.previewGuides.subtitleBaselineCoord).toBe('safeFrame');
     applyConfig({ previewGuides: { subtitleBaseline: true, subtitleBaselineY: 88, subtitleBaselineCoord: 'safeFrame' } });
     expect(State.previewGuides.subtitleBaselineY).toBe(88);
+  });
+
+  it('Y 座標 0%～100% 安全框對齊刻度精準映射 10/20/50/80/90 且全區間 0.1% 往返無損', () => {
+    const landmarks = [
+      [0, 0],     // 藍框上緣
+      [10, 5],    // 白框上緣
+      [20, 10],   // 黃框上緣
+      [50, 50],   // 中間水平線
+      [80, 90],   // 黃框下緣
+      [90, 95],   // 白框下緣
+      [100, 100], // 藍框下緣
+    ];
+    for (const [safeY, screenY] of landmarks) {
+      expect(safeFrameYToScreenY(safeY)).toBe(screenY);
+      expect(screenYToSafeFrameY(screenY)).toBe(safeY);
+    }
+    // 全區間 0.0%～100.0% 每 0.1% 步進雙向無損往返
+    for (let tenths = 0; tenths <= 1000; tenths++) {
+      const y = tenths / 10;
+      expect(screenYToSafeFrameY(safeFrameYToScreenY(y))).toBe(y);
+    }
   });
 
   it('在 16:9 畫布精確計算寬銀幕上下遮幅（Letterbox）與 4:3 左右遮幅（Pillarbox）', () => {
@@ -95,22 +118,18 @@ describe('preview-guides 播放器安全框與遮幅參考線', () => {
     expect(lines.some(line => line.includes('m 240 0 l 1680 0 l 1680 1080 l 240 1080'))).toBe(true);
     // 三分線：640, 1280 與 360, 720
     expect(lines.some(line => line.includes('m 639 0 l 641 0'))).toBe(true);
-    // 字幕基準線 Y=80%（安全框比例）-> 畫面 90% -> round(0.90 * 1080) = 972（貼齊黃色 80% 安全框下緣）
+    // 字幕基準線 Y=80% -> 畫面 90% -> round(0.90 * 1080) = 972（貼齊黃色 80% 安全框下緣）
     expect(lines.some(line => line.includes('m 0 971 l 1920 971 l 1920 973 l 0 973'))).toBe(true);
 
-    // 驗證 Y=90%（白色 90% 安全框下緣 -> 畫面 95% = 1026）與 Y=-80%（黃框上緣 -> 畫面 10% = 108）
-    const lines90 = buildMpvPreviewGuideEvents({
-      guides: { ...DEFAULT_PREVIEW_GUIDES, subtitleBaseline: true, subtitleBaselineY: 90 },
-      canvasWidth: 1920,
-      canvasHeight: 1080,
-    });
-    expect(lines90.some(line => line.includes('m 0 1025 l 1920 1025 l 1920 1027 l 0 1027'))).toBe(true);
-    const linesTop80 = buildMpvPreviewGuideEvents({
-      guides: { ...DEFAULT_PREVIEW_GUIDES, subtitleBaseline: true, subtitleBaselineY: -80 },
-      canvasWidth: 1920,
-      canvasHeight: 1080,
-    });
-    expect(linesTop80.some(line => line.includes('m 0 107 l 1920 107 l 1920 109 l 0 109'))).toBe(true);
+    // 驗證 Y=90%（白框下緣=1026）、Y=50%（中間線=540）、Y=20%（黃框上緣=108）、Y=10%（白框上緣=54）
+    for (const [baselineY, expectedPy] of [[90, 1026], [50, 540], [20, 108], [10, 54]]) {
+      const evs = buildMpvPreviewGuideEvents({
+        guides: { ...DEFAULT_PREVIEW_GUIDES, subtitleBaseline: true, subtitleBaselineY: baselineY },
+        canvasWidth: 1920,
+        canvasHeight: 1080,
+      });
+      expect(evs.some(line => line.includes(`m 0 ${expectedPy - 1} l 1920 ${expectedPy - 1} l 1920 ${expectedPy + 1} l 0 ${expectedPy + 1}`))).toBe(true);
+    }
   });
 
   it('安全框檢視關閉時仍常駐 100% 藍色畫布外框，且不輸出其他參考線；多比例畫布依 PlayResX 貼齊邊界', () => {
@@ -181,7 +200,7 @@ describe('preview-guides 播放器安全框與遮幅參考線', () => {
         previewGuides: {
           thirdsGrid: true,
           aspectRatio: '2.39:1',
-          subtitleBaselineY: -80.24,
+          subtitleBaselineY: 20.24,
           injectedField: 'blocked',
         },
         arbitraryKey: 'blocked',
@@ -198,7 +217,7 @@ describe('preview-guides 播放器安全框與遮幅參考線', () => {
     expect(merged.previewGuides).toEqual({
       thirdsGrid: true,
       aspectRatio: '2.39:1',
-      subtitleBaselineY: -80.2,
+      subtitleBaselineY: 20.2,
     });
     expect(merged).not.toHaveProperty('arbitraryKey');
   });

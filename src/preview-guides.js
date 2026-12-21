@@ -18,19 +18,29 @@ export function assPlayResX(canvasW = ASS_PLAY_RES.x, canvasH = ASS_PLAY_RES.y) 
 }
 
 /* 垂直座標轉換（唯一真理）：
-   內部儲存與 ASS/HTML 渲染維持標準畫面百分比（0%=頂端、50%=正中、90%=黃色 80% 安全框下緣、95%=白色 90% 安全框下緣、100%=底端），
-   UI 與字幕基準線採用以畫面正中央為 0% 的「對稱安全框比例（-100%～+100%）」，
-   確保舊專案字幕位置完全不位移且 80%/90%/100% 精準對齊黃/白/藍安全框下緣。 */
+   內部儲存與 ASS／HTML 渲染維持標準畫面百分比（0%=頂端、5%=白框上緣、10%=黃框上緣、50%=中間線、90%=黃框下緣、95%=白框下緣、100%=底端），
+   UI 與字幕基準線採用 0%～100% 安全框對齊刻度（無負值）：
+     0%=藍框上緣(0%)、10%=白框上緣(5%)、20%=黃框上緣(10%)、50%=中間線(50%)、
+     80%=黃框下緣(90%)、90%=白框下緣(95%)、100%=藍框下緣(100%)。
+   分段線性、嚴格遞增且中心對稱，確保舊專案字幕位置完全不位移且 0.1% 精度無損往返。 */
 export function screenYToSafeFrameY(screenY) {
   const v = Number(screenY);
   if (!Number.isFinite(v)) return 80;
-  const mapped = Math.round(((v - 50) * 2) * 10) / 10;
-  return mapped === 0 ? 0 : mapped;
+  let safeY;
+  if (v <= 10) safeY = v * 2;
+  else if (v < 90) safeY = 20 + (v - 10) * 0.75;
+  else safeY = 80 + (v - 90) * 2;
+  const rounded = Math.round(safeY * 10) / 10;
+  return rounded === 0 ? 0 : rounded;
 }
 export function safeFrameYToScreenY(safeY) {
   const v = Number(safeY);
   if (!Number.isFinite(v)) return 90;
-  return Math.round((50 + v / 2) * 100) / 100;
+  let screenY;
+  if (v <= 20) screenY = v * 0.5;
+  else if (v < 80) screenY = 10 + ((v - 20) * 4) / 3;
+  else screenY = 90 + (v - 80) * 0.5;
+  return Math.round(screenY * 10000) / 10000;
 }
 
 export const ASPECT_GUIDE_PRESETS = Object.freeze([
@@ -69,7 +79,7 @@ export function normalizePreviewGuides(raw = {}) {
   // 舊版預設值 88（畫面百分比）平滑遷移為新版預設 80（安全框比例，貼齊 80% 黃色安全框下緣）
   const migratedLegacyDefault = !isSafeFrameCoord && rawY === 88;
   const subtitleBaselineY = Number.isFinite(rawY) && !migratedLegacyDefault
-    ? Math.round(clamp(rawY, -100, 100) * 10) / 10
+    ? Math.round(clamp(rawY, 0, 100) * 10) / 10
     : DEFAULT_PREVIEW_GUIDES.subtitleBaselineY;
   return {
     frame100: typeof src.frame100 === 'boolean' ? src.frame100 : DEFAULT_PREVIEW_GUIDES.frame100,

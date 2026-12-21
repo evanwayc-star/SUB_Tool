@@ -184,7 +184,7 @@ function styleSummaryHtml(c){
       `<span class="fn" title="字型：${escapeHTML(st.font)}">${escapeHTML(st.font)}</span>`+
     `</span>`+
     `<span class="r2">`+
-      `<span class="g sty-coord" title="座標（文字塊${al==='中對齊'&&va==='中對齊'?'中心':'錨點'}；X 基準 50%、Y 安全框比例基準 80%＝黃色安全框下緣、90%＝白色安全框下緣、0%＝畫面正中）">座標(<b class="coord-val coord-x${xOff?' is-off':''}">${xPct}%</b>,<b class="coord-val coord-y${yOff?' is-off':''}">${yPct}%</b>)</span>`+sep+
+      `<span class="g sty-coord" title="座標（文字塊${al==='中對齊'&&va==='中對齊'?'中心':'錨點'}；X 基準 50%；Y：10%=白框上緣、20%=黃框上緣、50%=中間線、基準 80%=黃框下緣、90%=白框下緣）">座標(<b class="coord-val coord-x${xOff?' is-off':''}">${xPct}%</b>,<b class="coord-val coord-y${yOff?' is-off':''}">${yPct}%</b>)</span>`+sep+
       `<span class="g" title="旋轉角度">${lbl('旋轉')}${n(st.angle,'旋轉')}</span>`+sep+
       `<span class="g" title="字距／行距">${lbl('距')}${n(st.letterSpacing,'字距')}<span class="sp2">/</span>${n(st.lineSpacing,'行距')}</span>`+sep+
       `<span class="g" title="框線粗細 ${st.outline}">${cp('框',st.outlineColor,'框線顏色')}${n(st.outline,'框線粗細')}</span>`+sep+
