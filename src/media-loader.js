@@ -154,7 +154,8 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
       }
       if(!owns()) return;
       State.duration=maxKnownSourceDuration(dur,getPlayerAdapter().sourceDuration(video.duration,nativeUrl));
-      const primary=ctx._registerPrimary({ name:State.mediaName, path:p, web:{url:video.src}, dur:State.duration||0, fps:info?.video?.fps||0 },projectRestore);
+      const shouldBuildProxy=autoBuildPreviewProxy({codec:vCodec,extension:ext,size:State.mediaSize});
+      const primary=ctx._registerPrimary({ name:State.mediaName, path:p, web:{url:video.src,originalUrl:video.src}, dur:State.duration||0, fps:info?.video?.fps||0 },projectRestore);
       const ownsPrimary=()=>owns()&&ctx._sourceStillReferenced(primary);
       AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio));
       if(separateAudio){
@@ -170,7 +171,7 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
             : ctx._expandChannels(audio).slice(liveTracks.length).map(label=>({label,ready:false}));
           ctx.syncMuteState(); emit('media:audioTracks'); emit('duration:known');
           setStatus('媒體已載入（原生直讀）','ok');
-          void ctx._bgAudioIngest(p,audio,State.duration||dur,primary,{needsProxy:false});
+          void ctx._bgAudioIngest(p,audio,State.duration||dur,primary,{needsProxy:shouldBuildProxy});
           return;
         }
       }
@@ -182,11 +183,11 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
         ctx.pendingChannels=ctx._expandChannels(audio).map(label=>({label,ready:false}));
         emit('media:audioTracks'); emit('duration:known');
         setStatus('媒體已載入（原生直讀）','ok');
-        void ctx._bgAudioIngest(p,audio,State.duration||dur,primary,{needsProxy:false});
+        void ctx._bgAudioIngest(p,audio,State.duration||dur,primary,{needsProxy:shouldBuildProxy});
         return;
       }
-      // 原生播放繼續直讀；聲道 cache 在背景準備，供專案路由匯出使用。
-      ctx.cacheNativeRoutingAudio(primary,p,State.duration||dur,audio);
+      // 原生播放繼續直讀；聲道與跨平台 Proxy 快取在背景準備，完成後可於「Proxy 預覽／原始畫質」切換。
+      ctx.cacheNativeRoutingAudio(primary,p,State.duration||dur,audio,{needsProxy:shouldBuildProxy});
       if(audio.length>0){
         if(DESK.prepareSourceWaveform){
           // 與原生聲道路由工作共用優先波形；專案可先開啟，波形繼續分段顯示。

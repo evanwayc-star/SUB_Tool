@@ -7,6 +7,59 @@ const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const { execFileSync } = require('child_process');
+
+let macSmbMountCache = { expiresAt: 0, mounts: [] };
+
+function decodeMountSegment(value) {
+  try { return decodeURIComponent(value); } catch (_) { return value; }
+}
+
+// 解析 macOS `/sbin/mount` 的 smbfs 掛載，將 `/Volumes/<share>` 對應回與 Windows UNC
+// 同源的 `['unc', host, share]`，讓跨平台存取同一 NAS 檔案可共用同一組 Proxy 快取。
+function parseMacSmbMounts(output) {
+  if (typeof output !== 'string' || !output) return [];
+  const mounts = [];
+  for (const rawLine of output.split(/\r?\n/)) {
+    const match = /^\/\/(?:[^@\s/]+@)?([^/\s:]+)(?::\d+)?\/([^\s]+)\s+on\s+(.+?)\s+\(smbfs(?:,|\))/.exec(rawLine.trim());
+    if (!match) continue;
+    const host = decodeMountSegment(match[1]).replace(/\.local$/i, '').toLowerCase();
+    const share = decodeMountSegment(match[2].split('/')[0]).toLowerCase();
+    const mountPoint = match[3].replace(/\/+$/, '');
+    if (host && share && mountPoint) mounts.push({ host, share, mountPoint });
+  }
+  mounts.sort((left, right) => right.mountPoint.length - left.mountPoint.length);
+  return mounts;
+}
+
+function readMacSmbMounts(readMounts = null) {
+  if (typeof readMounts === 'function') {
+    const raw = readMounts();
+    return Array.isArray(raw) ? raw : parseMacSmbMounts(raw);
+  }
+  const now = Date.now();
+  if (now < macSmbMountCache.expiresAt) return macSmbMountCache.mounts;
+  try {
+    const output = execFileSync('/sbin/mount', [], { encoding: 'utf8', timeout: 1000 });
+    const mounts = parseMacSmbMounts(output);
+    macSmbMountCache = { expiresAt: now + 2000, mounts };
+    return mounts;
+  } catch (_) {
+    macSmbMountCache = { expiresAt: now + 2000, mounts: [] };
+    return [];
+  }
+}
+
+function resolveMacSmbScope(normalizedPath, { platform = process.platform, readMounts = null } = {}) {
+  if (platform !== 'darwin' && typeof readMounts !== 'function') return null;
+  if (!normalizedPath.startsWith('/Volumes/')) return null;
+  for (const entry of readMacSmbMounts(readMounts)) {
+    if (normalizedPath === entry.mountPoint || normalizedPath.startsWith(entry.mountPoint + '/')) {
+      return ['unc', entry.host, entry.share];
+    }
+  }
+  return null;
+}
 
 function fileEvidence(stat) {
   return [stat.size, stat.mtimeMs, stat.ctimeMs, stat.dev, stat.ino];
@@ -150,13 +203,14 @@ async function motherSourceFingerprint(source, {
 // 同一 NAS 檔案可由不同 client/mount 開啟；dev 與絕對路徑不是共享身分。
 // 這是有檔案身分的快速 freshness 證據，並非另一種全文 checksum。
 // 非 UNC 路徑只在同一主機／裝置內有效；無法確認的掛載別名安全 miss。
-function sharedSourceFingerprintSync(source, { fileSystem = fs, networkOnly = false } = {}) {
+function sharedSourceFingerprintSync(source, { fileSystem = fs, networkOnly = false, platform = process.platform, readMounts = null } = {}) {
   const resolved = path.resolve(source), physical = fileSystem.realpathSync.native(resolved);
   let normalized = physical.replaceAll('\\', '/');
   if (normalized.toLowerCase().startsWith('//?/unc/')) normalized = '//' + normalized.slice(8);
   // Device namespaces such as //?/C:/ and //./ are never NAS servers.
   const unc = /^\/\/(?![?.]\/)([^/]+)\/([^/]+)\//.exec(normalized);
-  if (networkOnly && !unc) return null;
+  const macSmbScope = unc ? null : resolveMacSmbScope(normalized, { platform, readMounts });
+  if (networkOnly && !unc && !macSmbScope) return null;
   const file = fileSystem.openSync(resolved, 'r');
   try {
     const stat = fileSystem.fstatSync(file, { bigint: true });
@@ -166,8 +220,8 @@ function sharedSourceFingerprintSync(source, { fileSystem = fs, networkOnly = fa
       || stat.mtimeNs <= 0n || stat.ctimeNs <= 0n || stat.birthtimeNs <= 0n
       || stat.size < 0n || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) return null;
     const evidence = ['dev', ...fields].map(field => String(stat[field]));
-    const scope = unc ? ['unc', unc[1].toLowerCase(), unc[2].toLowerCase()]
-      : ['local', os.hostname(), String(stat.dev)];
+    const scope = unc ? ['unc', unc[1].replace(/\.local$/i, '').toLowerCase(), unc[2].toLowerCase()]
+      : (macSmbScope || ['local', os.hostname(), String(stat.dev)]);
     const hash = crypto.createHash('sha256').update(JSON.stringify([
       'shared-source-file-v1', scope, normalized.split('/').at(-1).toLowerCase(),
       ...fields.map(field => String(stat[field])),
@@ -192,4 +246,4 @@ function sharedSourceFingerprintSync(source, { fileSystem = fs, networkOnly = fa
   } finally { fileSystem.closeSync(file); }
 }
 
-module.exports = { motherSourceFingerprintSync, motherSourceFingerprint, portableSourceFingerprint, sharedSourceFingerprintSync };
+module.exports = { motherSourceFingerprintSync, motherSourceFingerprint, portableSourceFingerprint, sharedSourceFingerprintSync, parseMacSmbMounts };

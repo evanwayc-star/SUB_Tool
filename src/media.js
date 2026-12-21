@@ -857,7 +857,7 @@ const Media = {
     const clip=this._previewClip(),record=clip?this._previewSources?.get(clipSourceFingerprint(clip)):null;
     const preparation=clip?.path&&!record?MediaIntakeJobs.proxyState(clip.path):null;
     const path=this.mpvMode?this._mpvPath:clip?.path;
-    const htmlSource=!this.mpvMode&&clip?.web&&clip.web.url===(video?.currentSrc||video?.src)?clip.web.previewKind:null;
+    const htmlSource=!this.mpvMode&&clip?.web&&this._sameMediaUrl(clip.web.url,video?.currentSrc||video?.src)?clip.web.previewKind:null;
     const proxy=this.mpvMode?!!path&&path!==clip?.path:htmlSource==='proxy'||htmlSource==='stream';
     const position=this.displayTime();
     let streamPreview=null;
@@ -882,7 +882,8 @@ const Media = {
     const phase=this._previewFailure?'error':this.presentationPending()||this.mpvSourceTransitionPending()||this._seqSwitching?'seeking':
       this._nativeBufferingPending()?(this._nativeBuffering.resuming?'audio':'video'):start?(start.phase==='waiting'?'video':'audio'):
       this.playing?'playing':clip?'paused':'idle';
-    return {mode:State.previewMode==='original'?'original':'smooth',available:!!this.mpvMode&&!!clip?.path&&!Seq.isStill(clip)
+    const htmlSwitchable=this._htmlPreviewSwitchable(clip);
+    return {mode:State.previewMode==='original'?'original':'smooth',available:(!!this.mpvMode||htmlSwitchable)&&!!clip?.path&&!Seq.isStill(clip)
         &&!clip.reverse&&!this._nativeReverse&&!this._reverseShuttleMuted,
       sourceKind:proxy?(htmlSource==='stream'&&!this.mpvMode?'stream':'proxy'):'original',
       compositePreview,
@@ -917,12 +918,13 @@ const Media = {
             if(catalog.get(record.key)!==record||!result?.proxy)return;
             const url=await DESK.fileURL(result.proxy);
             if(catalog.get(record.key)!==record)return;
+            getPlayerAdapter().registerSourceClock(url,null);
             const live=this._liveClipForSource(clip);
             if(!live)return;
-            live.proxyUrl=url;
+            this._syncClipProxyUrl(live,url);
             if(this._wcProxyPath===clip.path)this._wcProxyUrl=url;
             if(this._reverseProxySourcePath===clip.path)this._reverseProxyPath=result.proxy;
-            this._publishPreviewAssets(live,{...record.assets,proxy:result.proxy},record.owns);
+            this._publishPreviewAssets(live,{...record.assets,proxy:result.proxy,proxyUrl:url},record.owns);
           })().finally(()=>{record.repair=null;});
         }
         await record.repair;
@@ -930,7 +932,8 @@ const Media = {
     }
     this._publishPreviewState();
     if(version!==this._previewModeVersion||!ownsTarget())return false;
-    if(!this.mpvMode||!clip?.path||Seq.isStill(clip)||clip.reverse)return true;
+    const htmlSwitchable=this._htmlPreviewSwitchable(clip);
+    if((!this.mpvMode&&!htmlSwitchable)||!clip?.path||Seq.isStill(clip)||clip.reverse)return true;
     if(mode==='smooth'&&!this._previewSources?.get(clipSourceFingerprint(clip))){
       const retryId=MediaIntakeJobs.proxyState(clip.path)?.retryId;
       if(retryId){
@@ -940,9 +943,14 @@ const Media = {
         if(version!==this._previewModeVersion||!ownsTarget())return false;
       }
     }
-    const path=this._clipPreviewPath(clip);
-    if(path===this._mpvPath&&!this._seqSwitching&&!this.presentationPending()
-      &&getPlayerAdapter().ownsNativeSourcePath?.(path))return true;
+    if(this.mpvMode){
+      const path=this._clipPreviewPath(clip);
+      if(path===this._mpvPath&&!this._seqSwitching&&!this.presentationPending()
+        &&getPlayerAdapter().ownsNativeSourcePath?.(path))return true;
+    }else{
+      const url=this._clipPreviewUrl(clip);
+      if(url&&this._sameMediaUrl(url,video.currentSrc||video.src)&&!this._seqSwitching&&!this.presentationPending())return true;
+    }
     this.cancelPresentation('preview-mode-changed');
     const pending=this.seek(target,{resumePlayback:this.playing}),seekVersion=this._seekIntentVersion;
     const result=await pending;
@@ -963,8 +971,12 @@ const Media = {
     // playback. The seek/pause terminal retries this one handoff at the latest position.
     if(this.playing||this.presentationPending()||this._seqSwitching||this._nativeReverse||this._reverseShuttleMuted)return;
     this._previewRefreshPending=null;
-    if(this.mpvMode&&this._clipPreviewPath(active)!==this._mpvPath)
-      void this.seek(this.displayTime());
+    if(this.mpvMode){
+      if(this._clipPreviewPath(active)!==this._mpvPath) void this.seek(this.displayTime());
+    }else if(this._htmlPreviewSwitchable(active)){
+      const url=this._clipPreviewUrl(active);
+      if(url&&!this._sameMediaUrl(url,video.currentSrc||video.src)) void this.seek(this.displayTime());
+    }
   },
   _publishPreviewAssets(clip,result,owns){
     if(!result?.proxy||!owns())return;
@@ -1306,45 +1318,101 @@ const Media = {
      沒有 asset metadata 的舊 ext-* runtime track 保持原本「從 0 秒跟 timeline」行為。 */
   /* 原生直讀的影片平常不需要 ffmpeg 音訊快取；但多聲道路由匯出必須有各聲道檔案。
      因此在背景補抽，不改變原生播放路徑，只把 cache file 掛回既有 L/R runtime track。 */
-  async cacheNativeRoutingAudio(clip, path, duration, audio){
-    if(!DESK?.ingest || !clip || !path || !(audio||[]).length) return;
+  async cacheNativeRoutingAudio(clip, path, duration, audio, { needsProxy = false } = {}){
+    const hasAudio=(audio||[]).length>0;
+    if(!DESK?.ingest || !clip || !path || (!hasAudio && !needsProxy)) return;
     const myVer=this._bgVersion;
     const fingerprint=clipSourceFingerprint(clip),sourceCurrent=()=>clipSourceFingerprint(clip)===fingerprint&&!!this._liveClipForSource(clip);
     const current=()=>this._bgVersion===myVer&&sourceCurrent();
-    const recovery=this._registerIntakeRecovery(path,()=>this.cacheNativeRoutingAudio(clip,path,duration,audio),sourceCurrent);
+    const recovery=this._registerIntakeRecovery(path,()=>this.cacheNativeRoutingAudio(clip,path,duration,audio,{needsProxy}),sourceCurrent);
+    let stagedElements=[],stagedTracks=[];
     try{
-      const preparation=DESK.prepareSourceWaveform?await this._prepareWaveformForIngest(clip,path,audio,duration,current,recovery):true;
+      const preparation=hasAudio&&DESK.prepareSourceWaveform?await this._prepareWaveformForIngest(clip,path,audio,duration,current,recovery):true;
       if(!preparation||!current()) return;
       // 與解除影音／外部音檔共用 ingest 佇列，避免同一路徑同時寫入 cache。
-      const res=await MediaIntakeJobs.ingest({path,duration,needsProxy:false,audio,queue:true});
+      const res=await MediaIntakeJobs.ingest({path,duration,needsProxy,audio,queue:true});
       const liveClip=this._liveClipForSource(clip);
       if(!current() || !liveClip) return;
+      let proxyUrl=null;
+      if(res?.proxy){
+        try{
+          proxyUrl=await DESK.fileURL(res.proxy);
+          if(!current()) return;
+          if(proxyUrl){
+            getPlayerAdapter().registerSourceClock(proxyUrl,null);
+            this._syncClipProxyUrl(liveClip,proxyUrl);
+            this._wcProxyUrl=proxyUrl;
+            this._wcProxyPath=path;
+            this._reverseProxyPath=res.proxy;
+            this._reverseProxySourcePath=path;
+          }
+        }catch(e){ if(!current()) return; console.warn('native proxy url:',e); }
+      }
       const chs=res?.channels||[];
-      const descriptors=AudioPipeline.registerSource(liveClip,chs,chs.length);
-      // The original graph may now be retained behind an installed effect.
-      // A late mother cache belongs to those originals, never the currently
-      // audible processed WAV (also used as the reverse-playback locator).
-      const originals=new Set([...this.tracks,...(this._effectOriginalTracks.get(liveClip.audioSourceId)||[])]);
-      const cached=descriptors.map((descriptor,index)=>({descriptor,file:chs[index]?.file}));
-      const byChannel=new Map(cached.map(entry=>[
-        `${entry.descriptor.sourceStream}:${entry.descriptor.sourceChannel}`,entry,
-      ]));
-      for(const track of originals){
-        if(track._audioEffect||(track.source||'video')!=='video'||track.audioSourceId!==liveClip.audioSourceId) continue;
-        // Native L/R are fixed browser splitter outputs, initially carrying
-        // provisional stream-0 coordinates. Ingest may reveal another stream;
-        // preserve their playback channel while adopting its source descriptor.
-        const entry=track.kind==='native'&&Number.isInteger(track._nativeChannel)
-          ?cached[track._nativeChannel]:byChannel.get(`${track.sourceStream}:${track.sourceChannel}`);
-        if(entry?.file){
-          track.file=entry.file;
-          Object.assign(track,AudioPipeline.sourceDescriptorFor(liveClip,entry.descriptor));
+      const descriptors=hasAudio?AudioPipeline.registerSource(liveClip,chs,chs.length):[];
+      if(proxyUrl && chs.length){
+        // 切換至單聲道混音的 Proxy 影片前，先改由獨立單聲道聲道檔出聲，保留完整立體聲分離。
+        const els=await this._intakeSession.materializeAudioElements(chs,{
+          owns:current,
+          resolveFileURL:file=>DESK.fileURL(file),
+          createAudio:()=>new Audio(),
+        });
+        if(!els||!current()) return;
+        stagedElements=els;
+        const incoming=stagedTracks;
+        for(let i=0;i<chs.length;i++){
+          const el=els[i]; if(!el) continue;
+          const node=AudioEngine.createMediaElementSource(el);
+          const g=AudioEngine.createGain(); node.connect(g); AudioEngine.connectToMaster(g);
+          const sourceClip=this._liveClipForSource(clip);
+          if(!sourceClip) return;
+          const tr=this.bindTrackRouting({id:'el'+i,name:chs[i].label||('音軌 '+(i+1)),kind:'element',source:'video',el,gain:g,muted:!!sourceClip.muted,solo:false,volume:1,file:chs[i].file},sourceClip,descriptors[i],i);
+          this.attachMeter(tr,node); incoming.push(tr);
+        }
+        this._commitOriginalAudioTracks(liveClip,incoming,{replace:true});
+        stagedElements=[];stagedTracks=[];
+        this.usingWebAudio=true; this.syncMuteState();
+        if(this.playing&&!this.playbackTransitionPending()) void this._startPresenterPlayback({pauseBeforePrepare:true,
+          started:(sourceTime,timelineTime,prepared)=>this._playback.startFollowers(sourceTime,timelineTime,prepared)});
+        notifyAudioTracks();
+      } else if(hasAudio) {
+        // The original graph may now be retained behind an installed effect.
+        // A late mother cache belongs to those originals, never the currently
+        // audible processed WAV (also used as the reverse-playback locator).
+        const originals=new Set([...this.tracks,...(this._effectOriginalTracks.get(liveClip.audioSourceId)||[])]);
+        const cached=descriptors.map((descriptor,index)=>({descriptor,file:chs[index]?.file}));
+        const byChannel=new Map(cached.map(entry=>[
+          `${entry.descriptor.sourceStream}:${entry.descriptor.sourceChannel}`,entry,
+        ]));
+        for(const track of originals){
+          if(track._audioEffect||(track.source||'video')!=='video'||track.audioSourceId!==liveClip.audioSourceId) continue;
+          // Native L/R are fixed browser splitter outputs, initially carrying
+          // provisional stream-0 coordinates. Ingest may reveal another stream;
+          // preserve their playback channel while adopting its source descriptor.
+          const entry=track.kind==='native'&&Number.isInteger(track._nativeChannel)
+            ?cached[track._nativeChannel]:byChannel.get(`${track.sourceStream}:${track.sourceChannel}`);
+          if(entry?.file){
+            track.file=entry.file;
+            Object.assign(track,AudioPipeline.sourceDescriptorFor(liveClip,entry.descriptor));
+          }
         }
       }
-      const waveReady=DESK.prepareSourceWaveform&&res?.wave&&this._loadOriginalWave(clip,res,current,{sourceWaveform:preparation==='rebuild'});
-      if(!await this._finishIngestWave(clip,audio,preparation,waveReady,current,recovery)||!current())return;
-      emit('media:waveform',{controls:true});
-    }catch(e){ if(current())recovery.fail(e);console.warn('native audio cache:',e); }
+      if(current() && res?.proxy) this._publishPreviewAssets(liveClip,{...res,...(proxyUrl?{proxyUrl}:{})},current);
+      if(hasAudio){
+        const waveReady=DESK.prepareSourceWaveform&&res?.wave&&this._loadOriginalWave(clip,res,current,{sourceWaveform:preparation==='rebuild'});
+        if(!await this._finishIngestWave(clip,audio,preparation,waveReady,current,recovery)||!current())return;
+        if(res?.proxy) setMediaProcessingStatus('轉檔 Proxy 與音軌波形已就緒','ok');
+        emit('media:waveform',{controls:true});
+      }else if(current()){
+        recovery.complete();
+        if(res?.proxy) setMediaProcessingStatus('Proxy 預覽已就緒','ok');
+      }
+    }catch(e){
+      for(const element of stagedElements) this._disposeMediaElement(element);
+      for(const track of stagedTracks){try{track.gain?.disconnect();track.analyser?.disconnect?.();}catch(_){} }
+      if(current())recovery.fail(e);
+      console.warn('native audio cache:',e);
+    }
   },
   /* 外部音檔初次以原檔快速播放；背景 ingest 完成後改用每條單聲道快取。
      如此預覽、來源聲道路由與 export audioPlan 都對到同一組 descriptor/file。 */
@@ -1897,11 +1965,16 @@ const Media = {
       failureLabel=intakeCacheLabel({proxy:needsProxy,audio:audio.length>0})+'未完成';
       res=await MediaIntakeJobs.ingest({path:p,duration:dur,needsProxy,audio,queue:true});
       if(!current()) return; // 使用者已換另一個檔，丟棄結果
+      let bgProxyUrl=null;
       if(res.proxy){
         failureLabel='Proxy 預覽載入失敗';
         try{
           const u=await DESK.fileURL(res.proxy);
           if(!current()) return;
+          bgProxyUrl=u;
+          if(u) getPlayerAdapter().registerSourceClock(u,null);
+          const liveForProxy=this._liveClipForSource(primary);
+          if(liveForProxy&&u) this._syncClipProxyUrl(liveForProxy,u);
           this._wcProxyUrl=u;
           this._wcProxyPath=p;
           // 倒帶用同一支短 GOP preview cache；它只負責監看，匯出仍只讀母素材。
@@ -1955,9 +2028,9 @@ const Media = {
         started:(sourceTime,timelineTime,prepared)=>this._playback.startFollowers(sourceTime,timelineTime,prepared)});
       notifyAudioTracks();
 
-      // Single-file Proxy embeds audio for direct playback, while mpv switches
+      // Single-file Proxy embeds audio for direct playback, while mpv/HTML switches
       // only after every original channel is committed to the mixer.
-      if(current())this._publishPreviewAssets(primary,res,current);
+      if(current())this._publishPreviewAssets(primary,{...res,...(bgProxyUrl?{proxyUrl:bgProxyUrl}:{})},current);
       failureLabel='波形準備失敗';
       if(await this._finishIngestWave(primary,audio,preparation,waveReady,current,recovery)&&current())
         setMediaProcessingStatus(needsProxy?'轉檔 Proxy 與音軌波形已就緒':'音軌波形已就緒','ok');
@@ -2988,6 +3061,29 @@ const Media = {
     if(!this.mpvMode) video.style.visibility = '';
     emit('mpv:sync');
   },
+  _sameMediaUrl(a, b){
+    if(!a||!b) return false;
+    if(a===b) return true;
+    try{ return new URL(a).href===new URL(b).href; }catch(_){ return false; }
+  },
+  _syncClipProxyUrl(clip, url){
+    if(!clip||!url) return;
+    clip.proxyUrl=url;
+    const fp=clipSourceFingerprint(clip);
+    if(!fp) return;
+    for(const item of State.clips){
+      if(clipSourceFingerprint(item)===fp) item.proxyUrl=url;
+    }
+  },
+  _htmlPreviewSwitchable(clip){
+    return !this.mpvMode&&!!DESK&&!!clip?.path&&!!clip.web?.originalUrl;
+  },
+  _clipPreviewUrl(clip){
+    if(!clip) return null;
+    const record=!clip.reverse&&State.previewMode!=='original'?this._previewSources?.get(clipSourceFingerprint(clip)):null;
+    if(record&&!record.failed&&record.assets?.proxyUrl) return record.assets.proxyUrl;
+    return clip.web?.originalUrl||clip.web?.url||null;
+  },
   _clipPreviewPath(clip){
     if(!clip?.reverse) return this._forwardPreviewPath(clip);
     return this._reverseProxySourcePath===clip.path ? this._reverseProxyPath : null;
@@ -2998,7 +3094,10 @@ const Media = {
   },
   _needsClipActivation(clip){
     if(clip.id!==this.activeClipId||this._gap)return true;
-    if(!this.mpvMode)return !!clip.web?.url&&clip.web.url!==video.src;
+    if(!this.mpvMode){
+      const url=this._clipPreviewUrl(clip);
+      return !!url&&!this._sameMediaUrl(url,video.currentSrc||video.src);
+    }
     const path=this._clipPreviewPath(clip);
     return !!clip.path&&(path!==this._mpvPath||!getPlayerAdapter().ownsNativeSourcePath?.(path));
   },
@@ -3037,9 +3136,10 @@ const Media = {
     // requestPlayback 明確傳 false，確保畫格證明到達前永不偷跑。
     const shouldResume=()=>resume!==false&&this.playing&&
       (this._presentationSession?.playbackIntent?.()??true);
+    const htmlUrl=!this.mpvMode?this._clipPreviewUrl(c):null;
     const activeSourceReady=this.mpvMode
       ?(!c.path||(this._mpvPath===previewPath&&getPlayerAdapter().ownsNativeSourcePath?.(previewPath)))
-      :(!c.web?.url||video.src===c.web.url);
+      :(!htmlUrl||this._sameMediaUrl(htmlUrl,video.currentSrc||video.src));
     const rejectDirection=()=>{
       this.activeClipId=null;
       this.pause({seekOnPause:false});
@@ -3151,14 +3251,24 @@ const Media = {
           else getPlayerAdapter().pause().catch(()=>{});
         }
       } else {
-        const url = c.web && c.web.url;
-        if(url && video.src !== url){
+        let url = htmlUrl;
+        const catalog=this._previewSources;
+        const record=!c.reverse&&url&&!this._sameMediaUrl(url,c.web?.originalUrl)?catalog?.get(clipSourceFingerprint(c)):null;
+        if(url && !this._sameMediaUrl(video.currentSrc||video.src,url)){
           this.stopElementSources();
           await activateHtml5Transport(video);
           if(!owns()) return;
           setMediaElementSource(video,url);
-          const metadata=await waitForOwnedMediaMetadata(video,{owns,timeoutMs:8000});
+          let metadata=await waitForOwnedMediaMetadata(video,{owns,timeoutMs:8000});
           if(!owns()) return;
+          if(metadata!=='ready'&&record&&this._sameMediaUrl(record.assets?.proxyUrl,url)&&catalog.get(record.key)===record&&c.web?.originalUrl){
+            catalog.setFailed(record,true);
+            if(!owns()) return;
+            url=c.web.originalUrl;
+            setMediaElementSource(video,url);
+            metadata=await waitForOwnedMediaMetadata(video,{owns,timeoutMs:8000});
+            if(!owns()) return;
+          }
           if(metadata!=='ready'){
             retryIfSuperseded=false;
             setStatus(`無法載入影片段「${c.name}」`,'err',false,`metadata ${metadata}`);
@@ -3167,12 +3277,24 @@ const Media = {
             this._enterGap(_tl);
             return;
           }
-          if(video.duration) Seq.observeSourceDuration(c, maxKnownSourceDuration(c.dur,getPlayerAdapter().sourceDuration(video.duration,url)));
+          const isProxy=!!record&&!record.failed&&this._sameMediaUrl(url,record.assets?.proxyUrl);
+          const resolvedUrl=video.currentSrc||video.src||url;
+          if(c.web?.originalUrl){
+            const fp=clipSourceFingerprint(c);
+            for(const item of State.clips){
+              if(clipSourceFingerprint(item)!==fp||!item.web?.originalUrl) continue;
+              const nextWeb={url:resolvedUrl,originalUrl:item.web.originalUrl};
+              if(isProxy) nextWeb.previewKind='proxy';
+              item.web=nextWeb;
+            }
+          }
+          if(video.duration&&!isProxy) Seq.observeSourceDuration(c, maxKnownSourceDuration(c.dur,getPlayerAdapter().sourceDuration(video.duration,resolvedUrl)));
         }
         if(!owns()) return;
         // Chromium resets playbackRate when src changes. Read the current rate
         // after metadata so a choice made while loading also reaches this clip.
         this._applyClipRate(c);
+        this.syncMuteState();
         const ownsSeek=()=>owns()&&(resume!==true||shouldResume());
         try{
           const pending=getPlayerAdapter().seekElement(video,localT,{signal:work.signal,owns:ownsSeek});
@@ -3548,7 +3670,7 @@ const Media = {
       const fileUrl=await DESK.fileURL(p);
       if(!owns()) return null;
       getPlayerAdapter().registerSourceClock(fileUrl,info?.video);
-      meta.web={url:fileUrl};
+      meta.web={url:fileUrl,originalUrl:fileUrl};
     }catch(e){}
     if(!owns()) return null;
     let overrides = {};
@@ -3601,7 +3723,7 @@ const Media = {
           liveClip=this._liveClipForSource(c);
           if(!liveClip) return;
           getPlayerAdapter().registerSourceClock(fileUrl,info?.video);
-          liveClip.web={url:fileUrl};
+          liveClip.web={url:fileUrl,originalUrl:fileUrl};
         }catch(error){}
       }
       if(!owns()) return;
@@ -3664,11 +3786,14 @@ const Media = {
       return;
     }
     if(!res || !owns()) return;
+    let clipProxyUrl=null;
     if(res.proxy){
       try{ const u = await DESK.fileURL(res.proxy);
         if(owns()){
+          clipProxyUrl=u;
+          if(u) getPlayerAdapter().registerSourceClock(u,null);
           const sourceClip=this._liveClipForSource(c);
-          if(sourceClip) sourceClip.proxyUrl=u;
+          if(sourceClip) this._syncClipProxyUrl(sourceClip,u);
           // WCPreview.tick 在暫停與播放時都會讀取此 URL，無需打斷目前播放。
         }
       }catch(e){ console.warn('clip proxy url:', e); }
@@ -3706,7 +3831,7 @@ const Media = {
       }
     }
     // Keep mother audio available until the cached playback channels can take over.
-    if(owns())this._publishPreviewAssets(c,res,owns);
+    if(owns())this._publishPreviewAssets(c,{...res,...(clipProxyUrl?{proxyUrl:clipProxyUrl}:{})},owns);
     notifyAudioTracks();
     if(await this._finishIngestWave(c,info?.audio,preparation,waveReady,owns,recovery)&&owns())
       setMediaProcessingStatus(`影音預覽已就緒：${this._liveClipForSource(c)?.name||c.name}`, 'ok');
@@ -4617,7 +4742,10 @@ const Media = {
     if(replaced()) return cancelled();
     const targetClip=this.seqOn()?Seq.clipAt(t):null;
     if(targetClip){
-      if(this.mpvMode&&this._clipPreviewPath(targetClip)!==this._mpvPath){
+      const sourceDiff=this.mpvMode
+        ? this._clipPreviewPath(targetClip)!==this._mpvPath
+        : (()=>{ const u=this._clipPreviewUrl(targetClip); return !!u&&!this._sameMediaUrl(u,video.currentSrc||video.src); })();
+      if(sourceDiff){
         previewChanged=true;
         this.cancelPresentation('preview-source-changed');
       }
@@ -4721,7 +4849,7 @@ const Media = {
     video.muted = this._reverseShuttleMuted||mix||silent ? true : (State.muted || !!active?.audioDetached || !!active?.reverse);
     const provisional=this._previewMix;
     if(provisional)provisional.gain.gain.value=0;
-    if(!this.mpvMode&&active?.web?.previewKind){
+    if(!this.mpvMode&&(active?.web?.previewKind==='proxy'||active?.web?.previewKind==='stream')){
       // A rendered mono mix cannot isolate one of its original channels.
       // Only use it while every source channel has the same effective gain.
       const gains=routedChannels.map(track=>interpretation.trackState(track)).map(state=>state.audible?state.gain:0);

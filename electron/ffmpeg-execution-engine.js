@@ -514,7 +514,7 @@ function previewFallbackAllowed(candidate, error, stderr = '') {
   if (!candidate || candidate.encoder === 'libx264' || error?.code !== 'FFMPEG_EXIT' || error.signal) return false;
   const detail = `${stderr}\n${error.message || ''}`;
   if (/permission denied|access (?:is )?denied|no space left|disk (?:is )?full|input\/output error|invalid data found when processing input/i.test(detail)) return false;
-  if (/CUDA_ERROR_|cannot load[^\n]*(?:cuda|nvenc|nvencode)|no (?:cuda capable|capable) devices|(?:openencodesessionex|initializeencoder) failed|(?:cuda|nvenc|qsv|amf)[^\n]*(?:initiali[sz].*(?:fail|error)|not supported|unsupported|device.*(?:fail|error))|driver[^\n]*(?:nvenc|cuda)|(?:failed|error)[^\n]*(?:initiali[sz].*)?(?:cuda|nvenc|qsv|amf)/i.test(detail)) return true;
+  if (/CUDA_ERROR_|cannot load[^\n]*(?:cuda|nvenc|nvencode)|no (?:cuda capable|capable) devices|(?:openencodesessionex|initializeencoder) failed|(?:cuda|nvenc|qsv|amf|videotoolbox)[^\n]*(?:initiali[sz].*(?:fail|error)|not supported|unsupported|device.*(?:fail|error)|cannot create compression session|error creating compression session)|driver[^\n]*(?:nvenc|cuda)|(?:failed|error)[^\n]*(?:initiali[sz].*)?(?:cuda|nvenc|qsv|amf|videotoolbox)/i.test(detail)) return true;
   return ['cuda', 'cuda-upload'].includes(candidate.mode)
     && /no device available for decoder: device type cuda needed for codec|no such filter[^\n]*(?:scale_cuda|hwupload_cuda)|impossible to convert between the formats|failed to configure output pad|error reinitializing filters/i.test(detail);
 }

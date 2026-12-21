@@ -397,8 +397,17 @@ describe('本機畫面文字辨識防卡頓：固定緩衝組格、FFmpeg 裁切
     try {
       // 送出兩次極小空白格：第一次視窗失敗後應平滑改走背景 Worker，且第二次不可再 new BrowserWindow
       const blank = new Uint8Array(32 * 32 * 3);
-      const r1 = await engine.recognizeRgbaFrame({ rgb: blank, width: 32, height: 32 });
-      const r2 = await engine.recognizeRgbaFrame({ rgb: blank, width: 32, height: 32 });
+      const hasDetectorModel = fs.existsSync(path.resolve('electron/frame-ocr/paddle/detector.onnx'));
+      if (hasDetectorModel) {
+        const r1 = await engine.recognizeRgbaFrame({ rgb: blank, width: 32, height: 32 });
+        const r2 = await engine.recognizeRgbaFrame({ rgb: blank, width: 32, height: 32 });
+        expect(r1.backend).toBe('CPU SIMD');
+        expect(r2.backend).toBe('CPU SIMD');
+      } else {
+        // CI 環境不追蹤大型 .onnx 模型檔；兩次呼叫應都只走 CPU Worker 且不重複建立 GPU 視窗
+        await expect(engine.recognizeRgbaFrame({ rgb: blank, width: 32, height: 32 })).rejects.toThrow(/ENOENT|detector\.onnx/i);
+        await expect(engine.recognizeRgbaFrame({ rgb: blank, width: 32, height: 32 })).rejects.toThrow(/ENOENT|detector\.onnx/i);
+      }
       expect(createdOpts).toHaveLength(1);
       expect(createdOpts[0].webPreferences.partition).toBe(GPU_VISION_PARTITION);
       expect(beforeReqFilter).toBeTypeOf('function');
@@ -407,8 +416,6 @@ describe('本機畫面文字辨識防卡頓：固定緩衝組格、FFmpeg 裁切
         netBlocked = Boolean(res.cancel);
       });
       expect(netBlocked).toBe(true);
-      expect(r1.backend).toBe('CPU SIMD');
-      expect(r2.backend).toBe('CPU SIMD');
       expect(engine.getBackendLabel()).toBe('CPU SIMD');
     } finally {
       await engine.stop();

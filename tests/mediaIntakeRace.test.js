@@ -382,7 +382,7 @@ describe('desktop mother-source intake ownership', () => {
       if(outcome==='save-failure'){
         wave.reject(new Error('checkpoint save failed'));
         if(native){
-          await vi.waitFor(()=>expect(deskMock.ingest).toHaveBeenCalledWith(expect.objectContaining({path:'C:/media/B2.mov',needsProxy:false})));
+          await vi.waitFor(()=>expect(deskMock.ingest).toHaveBeenCalledWith(expect.objectContaining({path:'C:/media/B2.mov',needsProxy:true})));
           expect(State.clips[0].web.url).toBe(domMock.video.src);
         }else{
           pending.get('C:/media/B2.mov').resolve({proxy:'C:/cache/proxy.mp4',channels:[]});
@@ -395,7 +395,7 @@ describe('desktop mother-source intake ownership', () => {
         const savedPeaks=waveformPeaks();
         wave.resolve({wave:'shared/wave.wav',sourceKey:key,start:0,duration:2,complete:true,temporary:false});
         await vi.waitFor(()=>expect(deskMock.ingest).toHaveBeenCalledOnce());
-        expect(deskMock.ingest.mock.calls[0][0]).toMatchObject({path:'C:/media/B2.mov',needsProxy:!native});
+        expect(deskMock.ingest.mock.calls[0][0]).toMatchObject({path:'C:/media/B2.mov',needsProxy:true});
         // 舊 bridge 的 batch 回覆不含 sourceKey；metadata 就緒後重新核對波形來源。
         pending.get('C:/media/B2.mov').resolve({proxy:native?null:'C:/cache/proxy.mp4',channels:[],wave:'shared/wave.wav'});
         await loading;

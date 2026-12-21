@@ -122,7 +122,7 @@ describe('dialog:openMedia 父視窗歸屬、獨立子行程隔離與取消後�
             const resFile = resArg.slice('--subtool-dialog-res='.length);
             fs.writeFileSync(resFile, JSON.stringify({
               ok: true,
-              result: { canceled: false, filePaths: [path.join(reqData.options.defaultPath || 'C:\\', 'picked.mov')] },
+              result: { canceled: false, filePaths: [path.win32.join(reqData.options.defaultPath || 'C:\\', 'picked.mov')] },
             }), 'utf8');
             proc.emit('close', 0);
           }

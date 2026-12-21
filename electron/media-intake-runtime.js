@@ -518,8 +518,10 @@ function createMediaIntakeRuntime(options = {}) {
     const root = realDirectory || realCacheDirectory(dir);
     const resolveFile = file => {
       if (!file) return file;
-      // 舊 meta 只存 basename；補建的完整元件可位於同一 cache 的 generation。
-      const relative = path.isAbsolute(file) ? path.basename(file) : file;
+      // 跨平台快取統一以 POSIX 相對路徑保存；若讀到舊版 Windows 反斜線或絕對路徑，先正規化再解析。
+      const normalized = String(file).replaceAll('\\', '/');
+      const isForeignAbsolute = path.isAbsolute(normalized) || /^[a-zA-Z]:\//.test(normalized) || normalized.startsWith('//');
+      const relative = isForeignAbsolute ? path.posix.basename(normalized) : normalized;
       const resolved = path.resolve(dir, relative);
       if (!resolved.startsWith(path.resolve(dir) + path.sep)) throw new Error('快取元件超出目錄');
       checkCacheComponent(root, resolved);
@@ -2614,7 +2616,15 @@ function createMediaIntakeRuntime(options = {}) {
       }
       // Padding plus -shortest on the Proxy output lets the video determine
       // its end even if the caller only knows an approximate duration.
-      audioPlan.filters.push(`${label}aresample=48000,apad=packet_size=480[previewmix]`);
+      // FFmpeg 6.x（如 macOS 內建版本）在同一個 filtergraph 同時輸出多條獨立聲道時，
+      // 無上限的 apad 不會隨 Proxy 的 -shortest 停止，會無限吐出靜音卡在 99%。
+      // 加上 whole_dur=duration+2（超過原音時不截斷，不足時仍由 -shortest 對齊影像結尾）可兩端安全收尾。
+      const knownDuration = Number(duration);
+      const hasExtraAudioOutputs = buildChannels.length > 0 || !reuseWave;
+      const previewPad = Number.isFinite(knownDuration) && knownDuration > 0
+        ? `,apad=packet_size=480:whole_dur=${(knownDuration + 2).toFixed(3)}`
+        : (hasExtraAudioOutputs ? '' : ',apad=packet_size=480');
+      audioPlan.filters.push(`${label}aresample=48000${previewPad}[previewmix]`);
     } else if (reuseWave && audioPlan.waveLabel) audioPlan.filters.push(`${audioPlan.waveLabel}anullsink`);
     const proxy = reuseFile(hit?.meta.proxy) || (buildProxy ? path.join(outputDir, 'proxy.mp4') : null);
     let waveCopy = null;
