@@ -9,7 +9,8 @@ import { State, saveKeys, DESK, IS_DESKTOP } from './state.js';
 import { setStatus, showToast } from './ui.js';
 import { emit } from './events.js';
 import { downloadBytes, pickFile, readFile, decodeText, bytesToB64, encodeUTF16LE } from './util.js';
-import { bindFromEvent, findConflict, formatBind, mergeImportedKeymap, stripEmptyBinds } from './keybinding-engine.js';
+import { bindFromEvent, bindFromWheelEvent, bindFromMouseEvent, findConflict, formatBind, mergeImportedKeymap, stripEmptyBinds } from './keybinding-engine.js';
+import { RotaryMidi } from './rotary-input.js';
 
 const actionCategories = [
   {
@@ -33,6 +34,16 @@ const actionCategories = [
       'next_scene_cut': '跳至下一個鏡頭切換點',
       'seek_home': '回到開頭',
       'seek_end': '到達影片結尾',
+    }
+  },
+  {
+    name: '旋鈕／飛梭（Betacam）',
+    actions: {
+      'jog_shuttle_back': '旋鈕往後（JOG 退 1 格 ／ SHTL 往倒帶一檔）',
+      'jog_shuttle_fwd': '旋鈕往前（JOG 進 1 格 ／ SHTL 往正播一檔）',
+      'toggle_jog_shuttle': '切換旋鈕模式（JOG 逐格 ／ SHTL 變速）',
+      'shuttle_step_down': 'Betacam 穿梭：往倒帶方向一檔（-5x ～ +5x）',
+      'shuttle_step_up': 'Betacam 穿梭：往正播方向一檔（-5x ～ +5x）',
     }
   },
   {
@@ -129,7 +140,7 @@ const actionCategories = [
 let tempKeymap = null;
 let activeSettingsClose = null;
 
-function renderSettingsTable(tbody, isCurrent, onChange, onConflict) {
+function renderSettingsTable(tbody, isCurrent, onChange, onConflict, inputRecorders) {
   tbody.innerHTML = '';
   
   // Flat map for looking up labels
@@ -208,6 +219,40 @@ function renderSettingsTable(tbody, isCurrent, onChange, onConflict) {
         updateStyle();
         
         if (!isFixed) {
+          const applyBind = (bind) => {
+            if (!bind) return;
+            const dupInfo = checkDuplicate(bind);
+            if (dupInfo) {
+              onConflict(`「${formatBind(bind)}」已指派給「${dupInfo.label}」，請改用其他按鍵，或先清除原綁定。`);
+              input.setAttribute('aria-invalid','true');
+              input.blur();
+              const targetRow = document.getElementById('settings-row-' + dupInfo.action);
+              if (targetRow) {
+                targetRow.scrollIntoView?.({ block: 'nearest' });
+              }
+              const targetInput = document.getElementById(`settings-input-${dupInfo.action}-${dupInfo.index}`);
+              if (targetInput) {
+                targetInput.classList.add('flash-duplicate');
+              }
+              return;
+            }
+            binds[i] = bind;
+            tempKeymap[action] = binds;
+            input.value = formatBind(bind);
+            updateStyle();
+            onChange();
+            input.blur();
+          };
+          inputRecorders?.set(input, applyBind);
+
+          input.addEventListener('focus', () => {
+            if (!isCurrent()) return;
+            input.placeholder = '請按按鍵或轉動旋鈕…';
+          });
+          input.addEventListener('blur', () => {
+            input.placeholder = '點此設定...';
+          });
+
           input.addEventListener('keydown', (e) => {
             if (!isCurrent()) return;
             if (e.isComposing || e.keyCode === 229) return;
@@ -218,50 +263,27 @@ function renderSettingsTable(tbody, isCurrent, onChange, onConflict) {
               input.blur();
               return;
             }
-          
-          if (e.key === 'Escape') {
-            input.blur();
-            return;
-          }
 
-          if (e.key === 'Backspace' || e.key === 'Delete') {
-            binds[i] = null;
-            // 草稿索引對應畫面的三個欄位；儲存時才壓縮空位，避免衝突提示指錯欄。
-            tempKeymap[action] = binds;
-            input.value = '';
-            updateStyle();
-            onChange();
-            return;
-          }
-
-          // 單獨的修飾鍵不算一個綁定（判斷同樣在 keybinding-engine.js）
-          const bind = bindFromEvent(e);
-          if (!bind) return;
-
-          // Check for duplicate
-          const dupInfo = checkDuplicate(bind);
-          if (dupInfo) {
-            onConflict(`「${formatBind(bind)}」已指派給「${dupInfo.label}」，請改用其他按鍵，或先清除原綁定。`);
-            input.setAttribute('aria-invalid','true');
-            input.blur();
-            const targetRow = document.getElementById('settings-row-' + dupInfo.action);
-            if (targetRow) {
-              targetRow.scrollIntoView?.({ block: 'nearest' });
+            if (e.key === 'Escape') {
+              input.blur();
+              return;
             }
-            const targetInput = document.getElementById(`settings-input-${dupInfo.action}-${dupInfo.index}`);
-            if (targetInput) {
-              targetInput.classList.add('flash-duplicate');
-            }
-            return;
-          }
 
-          binds[i] = bind;
-          tempKeymap[action] = binds;
-          input.value = formatBind(bind);
-          updateStyle();
-          onChange();
-          input.blur();
-        });
+            if (e.key === 'Backspace' || e.key === 'Delete') {
+              binds[i] = null;
+              // 草稿索引對應畫面的三個欄位；儲存時才壓縮空位，避免衝突提示指錯欄。
+              tempKeymap[action] = binds;
+              input.value = '';
+              updateStyle();
+              onChange();
+              return;
+            }
+
+            // 單獨的修飾鍵不算一個綁定（判斷同樣在 keybinding-engine.js）
+            const bind = bindFromEvent(e);
+            if (!bind) return;
+            applyBind(bind);
+          });
         } // End of if(!isFixed)
 
         tdKey.appendChild(input);
@@ -293,7 +315,8 @@ export function showSettingsModal() {
         <div class="settings-search-controls"><input id="settingsSearch" type="search" aria-label="搜尋快捷鍵" placeholder="搜尋動作或按鍵（如：播放、Ctrl+S）" autocomplete="off" aria-controls="settingsTbody" aria-describedby="settingsResultCount"><button id="settingsSearchClear" class="btn" type="button" hidden>清除</button></div>
         <span id="settingsResultCount" role="status" aria-live="polite"></span>
       </div>
-      <p id="settingsKeyboardHelp" class="settings-keyboard-help">點擊欄位按鍵錄製 · Delete／Backspace 清除 · Esc 結束 · 「固定」不可修改</p>
+      <p id="settingsKeyboardHelp" class="settings-keyboard-help">點擊欄位後按下按鍵、轉動旋鈕／滾輪（含水平滾輪、滑鼠中／側鍵、MIDI 旋鈕）即可錄製 · Delete／Backspace 清除 · Esc 結束 · 「固定」不可修改</p>
+      <div id="settingsMidiStatus" class="settings-midi-status" role="status" aria-live="polite" hidden></div>
       <div class="settings-table-container">
         <table class="settings-table">
           <thead>
@@ -326,6 +349,9 @@ export function showSettingsModal() {
   background.forEach(({element})=>{element.inert=true;});
   emit('mpv:sync'); // mpv 是 OS 層子視窗會蓋住本對話框，開啟期間讓 mpv 讓位
 
+  const inputRecorders = new WeakMap();
+  let unsubMidiDevices = null;
+  let suppressedAuxButton = null;
   const isCurrent = () => activeSettingsClose === close && document.getElementById('settingsModal') === modal;
   const canEdit = () => isCurrent() && !saving;
   const close = () => {
@@ -334,6 +360,9 @@ export function showSettingsModal() {
     emit('contextmenu:dismiss');
     document.removeEventListener('keydown', onEsc, true);
     document.removeEventListener('focusin', containFocus, true);
+    RotaryMidi.setRecorder(null);
+    unsubMidiDevices?.();
+    unsubMidiDevices = null;
     if (activeSettingsClose === close) activeSettingsClose = null;
     modal.remove();
     background.forEach(({element,inert})=>{element.inert=inert;});
@@ -342,6 +371,58 @@ export function showSettingsModal() {
     return true;
   };
   activeSettingsClose = close;
+
+  const midiStatusEl = modal.querySelector('#settingsMidiStatus');
+  const syncMidiStatus = devices => {
+    if (!midiStatusEl) return;
+    if (Array.isArray(devices) && devices.length) {
+      midiStatusEl.textContent = `已偵測到 MIDI 旋鈕裝置：${devices.join('、')}`;
+      midiStatusEl.hidden = false;
+    } else {
+      midiStatusEl.textContent = '';
+      midiStatusEl.hidden = true;
+    }
+  };
+  unsubMidiDevices = RotaryMidi.onDevicesChanged(syncMidiStatus);
+  syncMidiStatus(RotaryMidi.getDevices());
+  void RotaryMidi.init();
+
+  const activeRecorder = () => {
+    if (!canEdit()) return null;
+    const el = document.activeElement;
+    return el && modal.contains(el) ? (inputRecorders.get(el) || null) : null;
+  };
+  RotaryMidi.setRecorder(decoded => {
+    const record = activeRecorder();
+    if (record && decoded?.bind) record(decoded.bind);
+  });
+  modal.addEventListener('wheel', e => {
+    const record = activeRecorder();
+    if (!record) return;
+    const bind = bindFromWheelEvent(e);
+    if (!bind) return;
+    e.preventDefault();
+    e.stopPropagation();
+    record(bind);
+  }, { passive: false });
+  modal.addEventListener('mousedown', e => {
+    if (e.button !== 1 && e.button !== 3 && e.button !== 4) return;
+    const record = activeRecorder();
+    if (!record) return;
+    const bind = bindFromMouseEvent(e);
+    if (!bind) return;
+    suppressedAuxButton = e.button;
+    e.preventDefault();
+    e.stopPropagation();
+    record(bind);
+  }, true);
+  modal.addEventListener('auxclick', e => {
+    if (suppressedAuxButton !== null && e.button === suppressedAuxButton) {
+      suppressedAuxButton = null;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
 
   const tbody = document.getElementById('settingsTbody');
   const search = modal.querySelector('#settingsSearch');
@@ -364,7 +445,7 @@ export function showSettingsModal() {
   }, message=>{
     for(const input of tbody.querySelectorAll('[aria-invalid],.flash-duplicate')) {input.removeAttribute('aria-invalid');input.classList.remove('flash-duplicate');}
     search.value='';filterRows();showError(message);
-  });filterRows();};
+  }, inputRecorders);filterRows();};
   const dialog = modal.querySelector('[role="dialog"]');
   const containFocus = event => { if(isCurrent()&&!modal.contains(event.target)) dialog.focus({preventScroll:true}); };
   document.addEventListener('focusin', containFocus, true);

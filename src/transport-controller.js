@@ -195,7 +195,8 @@ function createReverseShuttleSession({
       if (observed <= 0.5 / exactFps()) finishAtStart(token, Math.max(0, observed));
       return;
     }
-    const allowedStall = nativeProgressSeen ? nativeStallMs : nativeStartupGraceMs;
+    const frameAwareStallMs = Math.max(nativeStallMs, Math.ceil((3 / exactFps()) / Math.max(0.1, rate) * 1000));
+    const allowedStall = nativeProgressSeen ? frameAwareStallMs : nativeStartupGraceMs;
     if (currentWallTime - lastNativeProgressAt >= allowedStall) {
       beginFallback(token, { restoreDirection: true });
     }
@@ -303,10 +304,12 @@ function createReverseShuttleSession({
   return { start, update, stop, isActive, stopPromise };
 }
 
-/* ===== JKL 穿梭輪狀態與定時器 ============================================== */
+/* ===== JKL 與 Betacam 旋鈕穿梭狀態 ========================================= */
+const BETACAM_SHUTTLE_STEPS = Object.freeze([-5, -3, -2, -1.5, -1, -0.5, -0.25, 0, 0.25, 0.5, 1, 1.5, 2, 3, 5]);
 let _jklSpeed = 0;
 let _jklIntentVersion = 0;
 let _pendingForwardPlay = null;
+let _jogShuttleMode = 'jog'; // 'jog'（逐格微調） | 'shuttle'（Betacam 變速穿梭）
 
 function reportShuttleRestoreFailure() {
   _jklIntentVersion += 1;
@@ -373,15 +376,21 @@ function jklClear() {
 function updateSpeedIndicator() {
   const el = document.getElementById('speedIndicator');
   if (!el) return;
+  const shuttlePrefix = _jogShuttleMode === 'shuttle' ? 'SHTL ' : '';
   if (_jklSpeed === 0 || _jklSpeed === 1) {
     const rate = _jklSpeed || State.monitorPlaybackRate;
-    el.textContent = rate + 'x';
-    el.style.color = Math.abs(rate - 1) < 0.001 ? 'var(--text-faint)' : 'var(--accent)';
+    if (_jogShuttleMode === 'shuttle' && _jklSpeed === 0) {
+      el.textContent = 'SHTL 0x';
+      el.style.color = 'var(--accent)';
+    } else {
+      el.textContent = shuttlePrefix + rate + 'x';
+      el.style.color = (_jogShuttleMode === 'shuttle' || Math.abs(rate - 1) >= 0.001) ? 'var(--accent)' : 'var(--text-faint)';
+    }
   } else if (_jklSpeed < 0) {
-    el.textContent = _jklSpeed + 'x';
+    el.textContent = shuttlePrefix + _jklSpeed + 'x';
     el.style.color = '#ff4444';
   } else {
-    el.textContent = _jklSpeed + 'x';
+    el.textContent = shuttlePrefix + _jklSpeed + 'x';
     el.style.color = '#44ff44';
   }
 }
@@ -472,6 +481,70 @@ function shuttleForward() {
   jklApply();
 }
 
+function nextShuttleSpeed(currentSpeed, dir) {
+  const cur = Number.isFinite(Number(currentSpeed)) ? Number(currentSpeed) : 0;
+  if (dir > 0) {
+    for (const step of BETACAM_SHUTTLE_STEPS) {
+      if (step > cur + 1e-6) return step;
+    }
+    return BETACAM_SHUTTLE_STEPS[BETACAM_SHUTTLE_STEPS.length - 1];
+  }
+  if (dir < 0) {
+    for (let i = BETACAM_SHUTTLE_STEPS.length - 1; i >= 0; i--) {
+      if (BETACAM_SHUTTLE_STEPS[i] < cur - 1e-6) return BETACAM_SHUTTLE_STEPS[i];
+    }
+    return BETACAM_SHUTTLE_STEPS[0];
+  }
+  return cur;
+}
+
+function shuttleStep(dir) {
+  const stepDir = dir > 0 ? 1 : -1;
+  const currentSpeed = _jklSpeed !== 0
+    ? _jklSpeed
+    : (Media.playing ? (Number(State.monitorPlaybackRate) || 1) : 0);
+  _jklSpeed = nextShuttleSpeed(currentSpeed, stepDir);
+  jklApply();
+  return _jklSpeed;
+}
+
+function getJogShuttleMode() {
+  return _jogShuttleMode;
+}
+
+function setJogShuttleMode(mode, { announce = false } = {}) {
+  const next = mode === 'shuttle' ? 'shuttle' : 'jog';
+  const changed = _jogShuttleMode !== next;
+  _jogShuttleMode = next;
+  if (next === 'jog' && _jklSpeed !== 0) {
+    _jklSpeed = 0;
+    jklApply();
+  } else {
+    updateSpeedIndicator();
+  }
+  if (announce && changed) {
+    if (next === 'shuttle') {
+      showOsd('SHTL 變速');
+      setStatus('旋鈕模式：SHTL（Betacam 變速穿梭）', 'ok');
+    } else {
+      showOsd('JOG 逐格');
+      setStatus('旋鈕模式：JOG（逐格微調）', 'ok');
+    }
+  }
+  return _jogShuttleMode;
+}
+
+function toggleJogShuttleMode() {
+  return setJogShuttleMode(_jogShuttleMode === 'jog' ? 'shuttle' : 'jog', { announce: true });
+}
+
+function jogShuttleTurn(dir) {
+  const stepDir = dir > 0 ? 1 : -1;
+  if (_jogShuttleMode === 'shuttle') return shuttleStep(stepDir);
+  stepFrame(stepDir, false, { rotary: true });
+  return 0;
+}
+
 function togglePlayPause() {
   const wasPlaying = Media.playing;
   const wasShuttling = _jklSpeed > 0 || (_jklSpeed < 0 && _reverseSession.isActive());
@@ -488,15 +561,17 @@ function togglePlayPause() {
 
 let _lastRepeatDir = 0;
 let _lastRepeatTime = 0;
+let _lastRotaryScrubAt = 0;
 
-function stepFrame(dir, repeat = false) {
+function stepFrame(dir, repeat = false, options = {}) {
+  const rotary = !!options?.rotary;
   if (_jklSpeed !== 0) resetPlaybackSpeed();
   if (Media.playing) Media.pause({ seekOnPause: false });
 
+  const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
   // 方向鍵長按 (repeat=true) 維持純粹的連續逐格步進，節流在 50ms（約 20fps），
   // 嚴禁切換成 JKL 倒帶/快轉穿梭，徹底消除誤轉倒播與放開按鍵時 loadfile 造成的劇烈抖動。
   if (repeat) {
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     if (dir === _lastRepeatDir && now - _lastRepeatTime < 50) return;
     _lastRepeatDir = dir;
     _lastRepeatTime = now;
@@ -517,9 +592,12 @@ function stepFrame(dir, repeat = false) {
   emit('playhead:ensure');
   updateNoteActive(t);
   // 長按連續逐格（repeat=true）期間專注於畫面極速切換，不堆疊音訊切片；
-  // 單次按鍵逐格（repeat=false）保留 0.08 秒短促 scrub 音訊反饋。
+  // 外接旋鈕高速連續轉動時以 85ms 節流 scrub 音訊，慢轉仍保留逐格聽氣口手感。
   if (!Media.playing && !repeat) {
-    Media.scrubAudio(t, 0.08);
+    if (!rotary || now - _lastRotaryScrubAt >= 85) {
+      if (rotary) _lastRotaryScrubAt = now;
+      Media.scrubAudio(t, 0.08);
+    }
   }
 }
 
@@ -978,6 +1056,7 @@ function clearExport() {
 }
 
 export {
+  BETACAM_SHUTTLE_STEPS,
   createReverseShuttleSession,
   jklClear,
   jklApply,
@@ -989,6 +1068,12 @@ export {
   shuttlePause,
   pauseForPointerSeek,
   shuttleForward,
+  nextShuttleSpeed,
+  shuttleStep,
+  getJogShuttleMode,
+  setJogShuttleMode,
+  toggleJogShuttleMode,
+  jogShuttleTurn,
   togglePlayPause,
   stepFrame,
   resetPlaybackSpeed,

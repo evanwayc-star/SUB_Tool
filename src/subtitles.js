@@ -693,6 +693,9 @@ function renderSubRow(id){
    if(timed)times.innerHTML=`<span class="tin">${secToEncore(c.start,State.fps,State.dropFrame)}</span> → <span class="tout">${secToEncore(c.end,State.fps,State.dropFrame)}</span><span class="dur">${(c.end-c.start).toFixed(2)}s</span>`;
    else times.innerHTML=`<span class="tin untimed">--:--:--:--</span> → <span class="tout untimed">--:--:--:--</span>`;
   }
+  const rc = _rowClass(c);
+  row.classList.remove('no-time', 'blank', 'two-line', 'multi-line');
+  if (rc) rc.split(' ').filter(Boolean).forEach(cls => row.classList.add(cls));
   const txt=row.querySelector('.txt');
   if(txt&&txt.contentEditable!=='true') txt.innerHTML=_txtInner(c.text);
   refreshIdenticalGroupMarkers();

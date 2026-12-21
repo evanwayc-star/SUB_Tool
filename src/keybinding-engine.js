@@ -15,6 +15,17 @@ export function isNumpadCode(code) {
 }
 
 const STANDALONE_MODIFIERS = ['Control', 'Shift', 'Alt', 'Meta'];
+const WHEEL_DIRS = new Set(['up', 'down', 'left', 'right']);
+const MOUSE_BUTTONS = { 1: 'middle', 3: 'back', 4: 'forward' };
+const VALID_MOUSE_BUTTONS = new Set(Object.values(MOUSE_BUTTONS));
+const MIDI_ID_RE = /^(?:cc:(?:[1-9]|1[0-6]):(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-7]):(?:inc|dec)|note:(?:[1-9]|1[0-6]):(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-7]))$/;
+
+function applyModifiers(bind, e) {
+  if (e?.ctrlKey || e?.metaKey) bind.ctrl = true;
+  if (e?.shiftKey) bind.shift = true;
+  if (e?.altKey) bind.alt = true;
+  return bind;
+}
 
 /**
  * 從一個 keydown 事件錄出綁定；單獨的修飾鍵回 null。
@@ -23,10 +34,39 @@ export function bindFromEvent(e) {
   if (!e || typeof e.key !== 'string') return null;
   if (STANDALONE_MODIFIERS.includes(e.key)) return null;
   const bind = isNumpadCode(e.code) ? { code: e.code } : { key: e.key.toLowerCase() };
-  if (e.ctrlKey || e.metaKey) bind.ctrl = true;
-  if (e.shiftKey) bind.shift = true;
-  if (e.altKey) bind.alt = true;
-  return bind;
+  return applyModifiers(bind, e);
+}
+
+/**
+ * 從滑鼠滾輪／水平滾輪／旋鈕 wheel 事件錄出綁定；無有效位移回 null。
+ */
+export function bindFromWheelEvent(e) {
+  if (!e) return null;
+  const dx = Number(e.deltaX) || 0;
+  const dy = Number(e.deltaY) || 0;
+  let wheel = null;
+  if (Math.abs(dx) > Math.abs(dy) && dx !== 0) wheel = dx < 0 ? 'left' : 'right';
+  else if (dy !== 0) wheel = dy < 0 ? 'up' : 'down';
+  if (!wheel) return null;
+  return applyModifiers({ wheel }, e);
+}
+
+/**
+ * 從滑鼠中鍵／側鍵 mousedown 事件錄出綁定；左右鍵不攔截並回 null。
+ */
+export function bindFromMouseEvent(e) {
+  if (!e || typeof e.button !== 'number') return null;
+  const mouse = MOUSE_BUTTONS[e.button];
+  if (!mouse) return null;
+  return applyModifiers({ mouse }, e);
+}
+
+/**
+ * 從標準 MIDI 訊號識別碼建立綁定（`cc:ch:num:inc|dec` 或 `note:ch:num`）。
+ */
+export function bindFromMidiId(midiId) {
+  if (typeof midiId !== 'string' || !MIDI_ID_RE.test(midiId)) return null;
+  return { midi: midiId };
 }
 
 /** 兩個綁定是同一個按鍵組合嗎？（沒寫的修飾鍵 ≡ false） */
@@ -36,7 +76,10 @@ export function sameBind(a, b) {
     && !!a.shift === !!b.shift
     && !!a.alt === !!b.alt
     && (a.key || null) === (b.key || null)
-    && (a.code || null) === (b.code || null);
+    && (a.code || null) === (b.code || null)
+    && (a.wheel || null) === (b.wheel || null)
+    && (a.mouse || null) === (b.mouse || null)
+    && (a.midi || null) === (b.midi || null);
 }
 
 /**
@@ -69,9 +112,42 @@ const KEY_LABELS = {
   arrowdown: '↓',
   arrowleft: '←',
   arrowright: '→',
+  audiovolumeup: '音量 +',
+  audiovolumedown: '音量 -',
+  audiovolumemute: '靜音鍵',
+  mediatracknext: '下一首',
+  mediatrackprevious: '上一首',
+  mediaplaypause: '媒體播放',
+  mediastop: '媒體停止',
+  browserback: '瀏覽器上一頁',
+  browserforward: '瀏覽器下一頁',
 };
 
-/** 顯示成 `Ctrl + Shift + ↑` 這種字串；空綁定回空字串。 */
+const WHEEL_LABELS = {
+  up: '滾輪 ↑',
+  down: '滾輪 ↓',
+  left: '滾輪 ←',
+  right: '滾輪 →',
+};
+
+const MOUSE_LABELS = {
+  middle: '滑鼠中鍵',
+  back: '滑鼠側鍵 1',
+  forward: '滑鼠側鍵 2',
+};
+
+function formatMidiId(id) {
+  const parts = String(id).split(':');
+  if (parts[0] === 'cc' && parts.length === 4) {
+    return `MIDI Ch${parts[1]} CC${parts[2]} ${parts[3] === 'inc' ? '↻' : '↺'}`;
+  }
+  if (parts[0] === 'note' && parts.length === 3) {
+    return `MIDI Ch${parts[1]} Note ${parts[2]}`;
+  }
+  return id;
+}
+
+/** 顯示成 `Ctrl + Shift + ↑`、`滾輪 ←`、`MIDI Ch1 CC16 ↻` 這種字串；空綁定回空字串。 */
 export function formatBind(bind) {
   bind = normalizeKeyBinding(bind);
   if (!bind) return '';
@@ -79,7 +155,13 @@ export function formatBind(bind) {
   if (bind.ctrl) parts.push('Ctrl');
   if (bind.shift) parts.push('Shift');
   if (bind.alt) parts.push('Alt');
-  if (isNumpadCode(bind.code)) {
+  if (bind.wheel) {
+    parts.push(WHEEL_LABELS[bind.wheel] || bind.wheel);
+  } else if (bind.mouse) {
+    parts.push(MOUSE_LABELS[bind.mouse] || bind.mouse);
+  } else if (bind.midi) {
+    parts.push(formatMidiId(bind.midi));
+  } else if (isNumpadCode(bind.code)) {
     parts.push(NUMPAD_LABELS[bind.code] || bind.code.replace('Numpad', 'Num '));
   } else if (bind.code) {
     parts.push(bind.code);
@@ -119,8 +201,53 @@ export function matchAction(keymap, ev) {
   for (const [action, binds] of Object.entries(keymap)) {
     if (!Array.isArray(binds)) continue;
     for (const bind of binds) {
-      if (!bind || bind.code || !bind.key) continue;
+      if (!bind || bind.code || bind.wheel || bind.mouse || bind.midi || !bind.key) continue;
       if (modifiersMatch(bind, mods) && bind.key === key) return action;
+    }
+  }
+  return null;
+}
+
+/** 比對滾輪／水平滾輪事件命中的動作。 */
+export function matchWheelAction(keymap, ev) {
+  if (!keymap || !ev) return null;
+  const target = bindFromWheelEvent(ev);
+  if (!target) return null;
+  const mods = modifiersOf(ev);
+  for (const [action, binds] of Object.entries(keymap)) {
+    if (!Array.isArray(binds)) continue;
+    for (const bind of binds) {
+      if (!bind || !bind.wheel) continue;
+      if (modifiersMatch(bind, mods) && bind.wheel === target.wheel) return action;
+    }
+  }
+  return null;
+}
+
+/** 比對滑鼠中鍵／側鍵事件命中的動作。 */
+export function matchMouseAction(keymap, ev) {
+  if (!keymap || !ev) return null;
+  const target = bindFromMouseEvent(ev);
+  if (!target) return null;
+  const mods = modifiersOf(ev);
+  for (const [action, binds] of Object.entries(keymap)) {
+    if (!Array.isArray(binds)) continue;
+    for (const bind of binds) {
+      if (!bind || !bind.mouse) continue;
+      if (modifiersMatch(bind, mods) && bind.mouse === target.mouse) return action;
+    }
+  }
+  return null;
+}
+
+/** 比對外接 MIDI 旋鈕／按鈕訊號命中的動作。 */
+export function matchMidiAction(keymap, midiId) {
+  if (!keymap || typeof midiId !== 'string' || !midiId) return null;
+  for (const [action, binds] of Object.entries(keymap)) {
+    if (!Array.isArray(binds)) continue;
+    for (const bind of binds) {
+      if (!bind || !bind.midi) continue;
+      if (bind.midi === midiId) return action;
     }
   }
   return null;
@@ -131,12 +258,29 @@ export function matchAction(keymap, ev) {
  */
 export function normalizeKeyBinding(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  if (['ctrl', 'shift', 'alt'].some(key => value[key] != null && typeof value[key] !== 'boolean')) return null;
+
+  const hasWheel = typeof value.wheel === 'string' && WHEEL_DIRS.has(value.wheel);
+  const hasMouse = typeof value.mouse === 'string' && VALID_MOUSE_BUTTONS.has(value.mouse);
+  const hasMidi = typeof value.midi === 'string' && MIDI_ID_RE.test(value.midi);
   const hasKey = typeof value.key === 'string' && value.key.length > 0;
   const hasCode = typeof value.code === 'string' && value.code.length > 0;
-  if (!hasKey && !hasCode) return null;
-  if (['ctrl', 'shift', 'alt'].some(key => value[key] != null && typeof value[key] !== 'boolean')) return null;
-  const bind = hasCode ? { code: value.code } : { key: value.key.toLowerCase() };
-  for (const key of ['ctrl', 'shift', 'alt']) if (value[key]) bind[key] = true;
+
+  if (value.wheel != null && !hasWheel) return null;
+  if (value.mouse != null && !hasMouse) return null;
+  if (value.midi != null && !hasMidi) return null;
+
+  let bind = null;
+  if (hasWheel) bind = { wheel: value.wheel };
+  else if (hasMouse) bind = { mouse: value.mouse };
+  else if (hasMidi) bind = { midi: value.midi };
+  else if (hasCode) bind = { code: value.code };
+  else if (hasKey) bind = { key: value.key.toLowerCase() };
+  else return null;
+
+  if (!hasMidi) {
+    for (const key of ['ctrl', 'shift', 'alt']) if (value[key]) bind[key] = true;
+  }
   return bind;
 }
 
@@ -153,6 +297,7 @@ export function mergeImportedKeymap(defaults, imported) {
       const bindings = source[action].map(normalizeKeyBinding).filter(Boolean);
       if (source[action].length && !bindings.length) continue;
       merged[action] = bindings.filter(bind => {
+        if (bind.wheel || bind.mouse || bind.midi) return true;
         if (bind.ctrl || bind.alt) return true;
         const key = (bind.code || bind.key).toLowerCase();
         return key !== 'tab' && (bind.shift || (key !== 'enter' && key !== 'numpadenter'));

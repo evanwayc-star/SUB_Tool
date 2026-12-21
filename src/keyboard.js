@@ -22,7 +22,14 @@ import { addNote } from './notes.js';
 import { emit } from './events.js';
 import { setStatus, openModal, closeModal, showToast } from './ui.js';
 import { openProcessMonitorDialog } from './process-monitor-dialog.js';
-import { matchAction } from './keybinding-engine.js';
+import {
+  bindFromWheelEvent,
+  matchAction,
+  matchWheelAction,
+  matchMouseAction,
+  matchMidiAction,
+} from './keybinding-engine.js';
+import { createWheelDetentAccumulator, RotaryMidi } from './rotary-input.js';
 import {
   jklClear,
   jklApply,
@@ -33,6 +40,9 @@ import {
   shuttleRewind,
   shuttlePause,
   shuttleForward,
+  shuttleStep,
+  toggleJogShuttleMode,
+  jogShuttleTurn,
   togglePlayPause,
   stepFrame,
   resetPlaybackSpeed,
@@ -53,7 +63,10 @@ import {
 } from './transport-controller.js';
 
 const _keysPressed = new Set();
+const _wheelDetent = createWheelDetentAccumulator();
+let _suppressedAuxButton = null;
 const ACTION_CONTROL = 'button, a[href], summary, [role="button"], [role="menuitem"], input[type="button"], input[type="submit"], input[type="reset"]';
+const SCROLLABLE_PANEL_SELECTOR = '#sublist, .float-panel, .track-style, .menu-dropdown, #ctxmenu';
 
 function consumeKey(event) {
   event.preventDefault();
@@ -149,7 +162,7 @@ if (typeof window !== 'undefined') {
     if (scope?.hasAttribute('tabindex')) scope.focus({preventScroll:true});
     else control.blur();
   }, true);
-  window.addEventListener('blur', () => _keysPressed.clear());
+  window.addEventListener('blur', () => { _keysPressed.clear(); _wheelDetent.reset(); _suppressedAuxButton = null; });
   window.addEventListener('keyup', e => {
     _keysPressed.delete(e.key.toLowerCase());
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
@@ -158,6 +171,61 @@ if (typeof window !== 'undefined') {
   });
 
   window.addEventListener('keydown', handleWorkspaceKey);
+  window.addEventListener('wheel', handleWorkspaceWheel, { capture: true, passive: false });
+  window.addEventListener('mousedown', handleWorkspaceMouseButton, true);
+  window.addEventListener('auxclick', e => {
+    if (_suppressedAuxButton !== null && e.button === _suppressedAuxButton) {
+      _suppressedAuxButton = null;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
+  RotaryMidi.onMidi(handleWorkspaceMidi);
+  void RotaryMidi.init();
+}
+
+function handleWorkspaceWheel(e) {
+  if (e.defaultPrevented) return;
+  if (activeModal()) return;
+  if (e.target?.matches?.('input, select, textarea') || isTextEntry(e.target)) return;
+  if (e.target?.closest?.('.mx-fader-val')) return;
+
+  const action = matchWheelAction(State.keymap, e);
+  if (!action) return;
+
+  const bind = bindFromWheelEvent(e);
+  const isPlainVertical = !!bind && (bind.wheel === 'up' || bind.wheel === 'down') && !bind.ctrl && !bind.shift && !bind.alt;
+  if (isPlainVertical && e.target?.closest?.(SCROLLABLE_PANEL_SELECTOR)) return;
+
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  const detent = _wheelDetent.consume(e);
+  if (!detent) return;
+  dispatchWorkspaceAction(action, { rotary: true });
+}
+
+function handleWorkspaceMouseButton(e) {
+  if (e.button !== 1 && e.button !== 3 && e.button !== 4) return;
+  if (e.defaultPrevented || activeModal()) return;
+  if (e.target?.matches?.('input, select, textarea') || isTextEntry(e.target)) return;
+
+  const action = matchMouseAction(State.keymap, e);
+  if (!action) return;
+
+  _suppressedAuxButton = e.button;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  dispatchWorkspaceAction(action, { rotary: true });
+}
+
+function handleWorkspaceMidi(decoded) {
+  if (!decoded?.midi || activeModal()) return;
+  const active = document.activeElement;
+  if (active && (active.matches?.('input, select, textarea') || isTextEntry(active))) return;
+
+  const action = matchMidiAction(State.keymap, decoded.midi);
+  if (!action) return;
+  dispatchWorkspaceAction(action, { rotary: decoded.kind === 'rotary' });
 }
 
 function handleWorkspaceKey(e) {
@@ -205,191 +273,197 @@ function handleWorkspaceKey(e) {
   const action = matchAction(State.keymap, e);
   if (!action) return;
 
+  if (dispatchWorkspaceAction(action, e)) {
+    e.preventDefault();
+  }
+}
+
+function dispatchWorkspaceAction(action, ev = {}) {
+  const rotary = !!ev.rotary;
   switch (action) {
     case 'toggle_play_pause':
-      e.preventDefault();
-      if (!e.repeat) togglePlayPause();
-      break;
+      if (!ev.repeat) togglePlayPause();
+      return true;
     case 'rewind':
-      e.preventDefault();
       shuttleRewind();
-      break;
+      return true;
     case 'pause':
-      e.preventDefault();
       shuttlePause();
-      break;
+      return true;
     case 'forward':
-      e.preventDefault();
       shuttleForward();
-      break;
-    case 'zoom_out': e.preventDefault(); setZoom(State.pxPerSec * 0.77); break;
-    case 'zoom_in': e.preventDefault(); setZoom(State.pxPerSec * 1.3); break;
+      return true;
+    case 'jog_shuttle_back':
+      jogShuttleTurn(-1);
+      return true;
+    case 'jog_shuttle_fwd':
+      jogShuttleTurn(1);
+      return true;
+    case 'toggle_jog_shuttle':
+      if (!ev.repeat) toggleJogShuttleMode();
+      return true;
+    case 'shuttle_step_down':
+      shuttleStep(-1);
+      return true;
+    case 'shuttle_step_up':
+      shuttleStep(1);
+      return true;
+    case 'zoom_out': setZoom(State.pxPerSec * 0.77); return true;
+    case 'zoom_in': setZoom(State.pxPerSec * 1.3); return true;
     case 'zoom_fit':
-      e.preventDefault();
       if (window._lastZoomMode === 'fit') { zoomFitVideo(); window._lastZoomMode = 'video'; }
       else { zoomFit(); window._lastZoomMode = 'fit'; }
-      break;
-    case 'prev_cue_5f': e.preventDefault(); jumpToCueInMinusFrames(-1, 5); break;
-    case 'next_cue_5f': e.preventDefault(); jumpToCueInMinusFrames(1, 5); break;
-    case 'toggle_history': e.preventDefault(); emit('action', 'history'); break;
-    case 'toggle_notes': e.preventDefault(); emit('action', 'notes'); break;
-    case 'toggle_check_panel': e.preventDefault(); emit('action', 'check-panel'); break;
-    case 'search':
-      e.preventDefault();
+      return true;
+    case 'prev_cue_5f': jumpToCueInMinusFrames(-1, 5); return true;
+    case 'next_cue_5f': jumpToCueInMinusFrames(1, 5); return true;
+    case 'toggle_history': emit('action', 'history'); return true;
+    case 'toggle_notes': emit('action', 'notes'); return true;
+    case 'toggle_check_panel': emit('action', 'check-panel'); return true;
+    case 'search': {
       const sd = document.getElementById('searchDialog');
       if (sd) emit('action', sd.style.display === 'none' || !sd.style.display ? 'search-open' : 'search-close');
-      break;
-    case 'toggle_sub_mode': e.preventDefault(); emit('action', 'sub-mode'); break;
+      return true;
+    }
+    case 'toggle_sub_mode': emit('action', 'sub-mode'); return true;
     case 'toggle_safe_frame':
-      e.preventDefault();
-      if (!e.repeat) emit('action', 'safe-frame');
-      break;
+      if (!ev.repeat) emit('action', 'safe-frame');
+      return true;
     case 'toggle_timecode_watermark':
-      e.preventDefault();
-      if (!e.repeat) emit('action', 'timecode-watermark');
-      break;
-    case 'screenshot': e.preventDefault(); emit('action', 'screenshot'); break;
-    case 'screenshot_tc': e.preventDefault(); emit('action', 'screenshot_tc'); break;
+      if (!ev.repeat) emit('action', 'timecode-watermark');
+      return true;
+    case 'screenshot': emit('action', 'screenshot'); return true;
+    case 'screenshot_tc': emit('action', 'screenshot_tc'); return true;
     case 'playhead_ocr':
-      e.preventDefault();
-      if (!e.repeat) emit('action', 'playhead-ocr');
-      break;
-    case 'toggle_mixer': e.preventDefault(); emit('action', 'mixer'); break;
-    case 'scroll_playhead': e.preventDefault(); alignTimelineToPlayhead(); break;
-    case 'export_video': e.preventDefault(); emit('action', 'exp-video'); break;
-    case 'open_queue_monitor': e.preventDefault(); emit('action', 'queue-monitor'); break;
-    case 'set_in': e.preventDefault(); setIn(); break;
-    case 'set_out': e.preventDefault(); setOut(); break;
+      if (!ev.repeat) emit('action', 'playhead-ocr');
+      return true;
+    case 'toggle_mixer': emit('action', 'mixer'); return true;
+    case 'scroll_playhead': alignTimelineToPlayhead(); return true;
+    case 'export_video': emit('action', 'exp-video'); return true;
+    case 'open_queue_monitor': emit('action', 'queue-monitor'); return true;
+    case 'set_in': setIn(); return true;
+    case 'set_out': setOut(); return true;
     case 'nudge_left_1f':
-      e.preventDefault();
-      stepFrame(-1, e.repeat);
-      break;
-    case 'nudge_left_1s': e.preventDefault(); nudge(-1); break;
-    case 'nudge_left_5s': e.preventDefault(); nudge(-5); break;
+      stepFrame(-1, !!ev.repeat, { rotary });
+      return true;
+    case 'nudge_left_1s': nudge(-1); return true;
+    case 'nudge_left_5s': nudge(-5); return true;
     case 'nudge_right_1f':
-      e.preventDefault();
-      stepFrame(1, e.repeat);
-      break;
-    case 'nudge_right_1s': e.preventDefault(); nudge(1); break;
-    case 'nudge_right_5s': e.preventDefault(); nudge(5); break;
-    case 'prev_note': e.preventDefault(); jumpToNote(-1); break;
-    case 'next_note': e.preventDefault(); jumpToNote(1); break;
-    case 'prev_scene_cut': e.preventDefault(); jumpToSceneCut(-1); break;
-    case 'next_scene_cut': e.preventDefault(); jumpToSceneCut(1); break;
-    case 'seek_home': e.preventDefault(); seekHome(); break;
-    case 'seek_end': e.preventDefault(); seekEnd(); break;
-    case 'prev_frame': e.preventDefault(); stepFrame(-1, false); break;
-    case 'next_frame': e.preventDefault(); stepFrame(1, false); break;
+      stepFrame(1, !!ev.repeat, { rotary });
+      return true;
+    case 'nudge_right_1s': nudge(1); return true;
+    case 'nudge_right_5s': nudge(5); return true;
+    case 'prev_note': jumpToNote(-1); return true;
+    case 'next_note': jumpToNote(1); return true;
+    case 'prev_scene_cut': jumpToSceneCut(-1); return true;
+    case 'next_scene_cut': jumpToSceneCut(1); return true;
+    case 'seek_home': seekHome(); return true;
+    case 'seek_end': seekEnd(); return true;
+    case 'prev_frame': stepFrame(-1, false, { rotary }); return true;
+    case 'next_frame': stepFrame(1, false, { rotary }); return true;
     case 'step_boundary_prev':
-      e.preventDefault();
       if (Media.playing) Media.pause();
-      if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
         stepMediaBoundary(-1);
       } else {
         stepBoundary(-1);
       }
-      break;
+      return true;
     case 'step_boundary_next':
-      e.preventDefault();
       if (Media.playing) Media.pause();
-      if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if ((ev.key === 'ArrowUp' || ev.key === 'ArrowDown') && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
         stepMediaBoundary(1);
       } else {
         stepBoundary(1);
       }
-      break;
-    case 'first_cue': e.preventDefault(); jumpToFirstLastCue(-1); break;
-    case 'last_cue': e.preventDefault(); jumpToFirstLastCue(1); break;
-    case 'prev_cue': e.preventDefault(); jumpToAdjacentCue(-1); break;
-    case 'next_cue': e.preventDefault(); jumpToAdjacentCue(1); break;
+      return true;
+    case 'first_cue': jumpToFirstLastCue(-1); return true;
+    case 'last_cue': jumpToFirstLastCue(1); return true;
+    case 'prev_cue': jumpToAdjacentCue(-1); return true;
+    case 'next_cue': jumpToAdjacentCue(1); return true;
     case 'jump_cue_start':
-      e.preventDefault();
       if (State.selectedId) {
         const c = State.cues.find(x => x.id === State.selectedId);
         if (c && c.timed !== false) { Media.seek(c.start); updatePlayhead(); emit('playhead:ensure'); emit('render:videoSub'); }
       }
-      break;
+      return true;
     case 'jump_cue_end':
-      e.preventDefault();
       if (State.selectedId) {
         const c = State.cues.find(x => x.id === State.selectedId);
         if (c && c.timed !== false) { Media.seek(c.end); updatePlayhead(); emit('playhead:ensure'); emit('render:videoSub'); }
       }
-      break;
-    case 'select_all':
-      e.preventDefault();
-      if(State.tracks[State.listTrack]?.locked) break;
+      return true;
+    case 'select_all': {
+      if (State.tracks[State.listTrack]?.locked) return true;
       const tkCues = filteredSubtitleCues();
       if (tkCues.length) {
         setSelection({ kind: 'sub', ids: tkCues.map(c => c.id), primary: tkCues[0].id });
         refreshSelectionUI();
       }
-      break;
-    case 'copy_style':
-      e.preventDefault();
-      emit('action', 'copy-style');
-      break;
-    case 'paste_style':
-      e.preventDefault();
-      emit('action', 'paste-style');
-      break;
-    case 'save_project': e.preventDefault(); Project.save(); break;
-    case 'save_as': e.preventDefault(); Project.saveAs(); break;
-    case 'delete_selected': if (State.selectedIds.length || State.selectedId) { e.preventDefault(); deleteSelected(); } break;
-    case 'cancel':
+      return true;
+    }
+    case 'copy_style': emit('action', 'copy-style'); return true;
+    case 'paste_style': emit('action', 'paste-style'); return true;
+    case 'save_project': Project.save(); return true;
+    case 'save_as': Project.saveAs(); return true;
+    case 'delete_selected':
+      if (State.selectedIds.length || State.selectedId) { deleteSelected(); return true; }
+      return false;
+    case 'cancel': {
       cancelSwapMode();
-      if (State.subMode) { e.preventDefault(); emit('action', 'sub-mode'); jklReset(); }
+      let handled = false;
+      if (State.subMode) { emit('action', 'sub-mode'); jklReset(); handled = true; }
       if (State.selectedId || State.selectedIds.length) {
-        e.preventDefault();
         deselect('sub');
         refreshSelectionUI();
         const stSel = document.getElementById('stSel');
         if (stSel) stSel.textContent = '';
+        handled = true;
       }
-      break;
-    case 'shift_timecode': e.preventDefault(); {
+      return handled;
+    }
+    case 'shift_timecode': {
       const ids = State.selectedIds.length ? State.selectedIds : [State.selectedId].filter(Boolean);
-      if (!ids.length) break;
+      if (!ids.length) return true;
       const jCues = ids.map(id => State.cues.find(c => c.id === id)).filter(c => c && c.timed !== false);
-      if (!jCues.length) break;
+      if (!jCues.length) return true;
       const minStart = Math.min(...jCues.map(c => c.start));
       const jt = Media.displayTime(), delta = jt - minStart;
-      if(!shiftCueTimes(jCues,delta)) break;
+      if (!shiftCueTimes(jCues, delta)) return true;
       // v4.2.0 政策：位移不自動裁切/刪除被重疊的鄰居（與 subio.js applyTcShift 一致）
       sortCues(); emit('render:all'); drawTimeline();
       recordHistory('時間碼位移 P');
       setStatus(`P 位移 ${delta >= 0 ? '+' : ''}${delta.toFixed(3)}s（${jCues.length} 條）`, 'ok');
-    } break;
-    case 'undo': e.preventDefault(); History.undo(); break;
-    case 'redo': e.preventDefault(); History.redo(); break;
-    case 'toggle_auto_select': e.preventDefault(); emit('action', 'toggle-auto-select'); break;
-    case 'toggle_overwrite': e.preventDefault(); emit('action', 'toggle-overwrite'); break;
-    case 'toggle_overwrite_keep': e.preventDefault(); emit('action', 'toggle-ow-keep'); break;
-    case 'exp_in': 
-      e.preventDefault();
-      emit('action', exportBracketChord(e) ? 'exp-clear' : 'exp-in');
-      break;
-    case 'exp_out': 
-      e.preventDefault();
-      emit('action', exportBracketChord(e) ? 'exp-clear' : 'exp-out');
-      break;
-    case 'exp_clear': e.preventDefault(); emit('action', 'exp-clear'); break;
-    case 'copy_cues': e.preventDefault(); copyCues(); break;
-    case 'paste_cues': e.preventDefault(); pasteCues(); break;
-    case 'select_current':
-      e.preventDefault();
+      return true;
+    }
+    case 'undo': History.undo(); return true;
+    case 'redo': History.redo(); return true;
+    case 'toggle_auto_select': emit('action', 'toggle-auto-select'); return true;
+    case 'toggle_overwrite': emit('action', 'toggle-overwrite'); return true;
+    case 'toggle_overwrite_keep': emit('action', 'toggle-ow-keep'); return true;
+    case 'exp_in':
+      emit('action', (ev.key && exportBracketChord(ev)) ? 'exp-clear' : 'exp-in');
+      return true;
+    case 'exp_out':
+      emit('action', (ev.key && exportBracketChord(ev)) ? 'exp-clear' : 'exp-out');
+      return true;
+    case 'exp_clear': emit('action', 'exp-clear'); return true;
+    case 'copy_cues': copyCues(); return true;
+    case 'paste_cues': pasteCues(); return true;
+    case 'select_current': {
       const t = Media.displayTime();
       const tk = State.listTrack || 0;
-      const cx = State.cues.find(cx => (cx.track || 0) === tk && cx.timed !== false && cx.start <= t && cx.end > t);
+      const cx = State.cues.find(item => (item.track || 0) === tk && item.timed !== false && item.start <= t && item.end > t);
       if (cx) { selectCueSingle(cx.id, false); setStatus('已選取目前字幕', 'ok'); }
       else { setStatus('目前時間點沒有字幕', ''); }
-      break;
-    case 'add_note': e.preventDefault(); addNote(); break;
+      return true;
+    }
+    case 'add_note': addNote(); return true;
     case 'split_clip':
-      e.preventDefault();
       if (State.selectedAudioClipId && typeof Media.splitExternalAudio === 'function') void Media.splitExternalAudio(State.selectedAudioClipId, Media.displayTime());
       else Media.splitClipAt(Media.displayTime());
-      break;
+      return true;
+    default:
+      return false;
   }
 }
 

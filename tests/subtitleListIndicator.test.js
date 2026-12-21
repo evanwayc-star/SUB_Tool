@@ -97,4 +97,13 @@ describe('字幕列表目前播放與選取提示', () => {
   it('窄側欄樣式展開按鈕在 hover 時維持透明底色，不會遮蓋底下的樣式名稱膠囊', () => {
     expect(css).toMatch(/\.sub-row\s+\.style-disclosure:hover:not\(:disabled\)\s*\{[^}]*background\s*:\s*transparent/);
   });
+
+  it('字幕列表兩行套用淺紫色底色，三行以上套用淺紅色底色且不覆蓋選取條', () => {
+    const row = document.querySelector('.sub-row');
+    row.className = 'sub-row two-line';
+    expect(getComputedStyle(row).backgroundColor).toBe('rgba(192, 132, 252, 0.22)');
+
+    row.className = 'sub-row multi-line';
+    expect(getComputedStyle(row).backgroundColor).toBe('rgba(248, 113, 113, 0.24)');
+  });
 });

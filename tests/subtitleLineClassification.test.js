@@ -52,6 +52,29 @@ it.each([
   expect(audit.multiNums).toEqual(lines >= 3 ? [1] : []);
   if (text.startsWith('https://')) {
     expect(row.querySelector('.txt').textContent).toContain('https://example.com/a//b');
-    if (lines === 1) expect(getComputedStyle(row.querySelector('.txt')).color).not.toBe('rgb(221, 68, 68)');
+    if (lines === 1) expect(getComputedStyle(row.querySelector('.txt')).color).not.toBe('rgb(254, 202, 202)');
   }
+});
+
+it('renderSubRow 更新單列文字時同步切換 two-line 與 multi-line class', () => {
+  State.cues = [{ id: 'sync-row', track: 0, start: 1, end: 2, text: '單行字幕', timed: true }];
+  Subtitles.renderSubList();
+  const row = document.querySelector('#sublist .sub-row[data-id="sync-row"]');
+  expect(row.classList.contains('two-line')).toBe(false);
+  expect(row.classList.contains('multi-line')).toBe(false);
+
+  State.cues[0].text = '第一行\n第二行';
+  Subtitles.renderSubRow('sync-row');
+  expect(row.classList.contains('two-line')).toBe(true);
+  expect(row.classList.contains('multi-line')).toBe(false);
+
+  State.cues[0].text = '第一行\n第二行\n第三行';
+  Subtitles.renderSubRow('sync-row');
+  expect(row.classList.contains('two-line')).toBe(false);
+  expect(row.classList.contains('multi-line')).toBe(true);
+
+  State.cues[0].text = '回到單行';
+  Subtitles.renderSubRow('sync-row');
+  expect(row.classList.contains('two-line')).toBe(false);
+  expect(row.classList.contains('multi-line')).toBe(false);
 });

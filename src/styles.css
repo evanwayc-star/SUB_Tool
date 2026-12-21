@@ -1522,21 +1522,21 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .sub-row.blank:hover{background:rgba(50,180,80,.20)}
 .sub-row.blank.sel{background:rgba(50,180,80,.22)}
 
-/* 2. Blue: 兩行 */
-.sub-row.two-line{background:rgba(40,130,240,.13)}
-.sub-row.two-line:hover{background:rgba(40,130,240,.20)}
-.sub-row.two-line.sel{background:rgba(40,130,240,.22)}
+/* 2. Light Purple: 兩行 */
+.sub-row.two-line{background:rgba(192,132,252,.22)}
+.sub-row.two-line:hover{background:rgba(192,132,252,.30)}
+.sub-row.two-line.sel{background:rgba(192,132,252,.32)}
 
 /* 3. Brown: 缺少 In/Out */
 .sub-row.no-time{background:rgba(180,120,50,.25)}
 .sub-row.no-time:hover{background:rgba(180,120,50,.35)}
 .sub-row.no-time.sel{background:rgba(180,120,50,.45)}
-/* 4. Red: 超過三行 / 重疊 */
-.sub-row.multi-line{background:rgba(240,100,120,.15)}
-.sub-row.multi-line:hover{background:rgba(240,100,120,.22)}
-.sub-row.multi-line.sel{background:rgba(240,100,120,.28)}
-.sub-row.multi-line .txt{color:#d44}
-.sub-row.multi-line:is(.sel,.active) .txt{color:var(--red)}
+/* 4. Light Red: 三行以上 / 重疊 */
+.sub-row.multi-line{background:rgba(248,113,113,.24)}
+.sub-row.multi-line:hover{background:rgba(248,113,113,.32)}
+.sub-row.multi-line.sel{background:rgba(248,113,113,.34)}
+.sub-row.multi-line .txt{color:#fecaca}
+.sub-row.multi-line:is(.sel,.active) .txt{color:#fca5a5}
 .sub-row.overlap{background:rgba(230,80,80,.15) !important}
 .sub-row.overlap:hover{background:rgba(230,80,80,.22) !important}
 .sub-row.overlap.active{background:rgba(230,80,80,.40) !important}
@@ -1942,7 +1942,9 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .key-input:hover::placeholder,.key-input:focus::placeholder{color:rgba(148,163,184,0.62)}
 .settings-search-controls button{flex-shrink:0}
 #settingsResultCount{color:var(--text-dim);font-size:12px;font-variant-numeric:tabular-nums}
-.settings-keyboard-help{margin:0;padding:0 18px 10px;color:var(--text-faint);font-size:11.5px;line-height:1.5;flex-shrink:0}
+.settings-keyboard-help{margin:0;padding:0 18px 8px;color:var(--text-faint);font-size:11.5px;line-height:1.5;flex-shrink:0}
+.settings-midi-status{margin:0 18px 8px;padding:4px 10px;border:1px solid rgba(56,189,248,.35);border-radius:5px;background:rgba(14,116,144,.16);color:#bae6fd;font-size:11.5px;line-height:1.45;flex-shrink:0}
+.settings-midi-status[hidden]{display:none}
 .settings-error{margin:8px 18px 0;padding:8px 11px;border:1px solid var(--toast-outline);border-radius:6px;color:#fecaca;background:#321414;white-space:pre-wrap;flex-shrink:0;line-height:1.45}
 .settings-error[hidden]{display:none}
 .settings-table-container { flex:1 1 auto; min-height:80px; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; padding:0 12px 10px; border-top:1px solid var(--border2); }
