@@ -496,3 +496,62 @@ it('依專案 FPS 顯示 MAX／MID／MIN 快速取樣檔位按鈕，點擊可一
     sampleFps: 24,
   });
 });
+
+it('畫面框選於按住左鍵拖曳途中即時顯示橘色框選範圍，取消或誤觸微移時還原既有區域', async () => {
+  getScreenTextPlan.mockImplementation(() => ({
+    range: { start: 0, end: 30 },
+    windows: [{ clip, path: 'D:/redshoes.mp4', start: 0, end: 30, placement: { in: 0, out: 30, offset: 0, speed: 1, reverse: false } }],
+    fps: 29.97,
+    dropFrame: false,
+  }));
+  window.subtool.previewScreenTextFrame = vi.fn(async ({ time }) => ({
+    previewJpeg: Buffer.from(`jpeg:${time.toFixed(2)}`).toString('base64'),
+    previewTime: time,
+  }));
+
+  await openDialog(clip, () => true);
+  element('ocrCropFrame').click();
+  await vi.waitFor(() => expect(element('ocrPreviewFrame').hidden).toBe(false));
+  expect(element('ocrPreviewFrame').classList.contains('is-croppable')).toBe(true);
+
+  const img = element('ocrPreviewImage');
+  img.getBoundingClientRect = () => ({ left: 100, top: 200, width: 400, height: 200 });
+  const rectEl = element('ocrRegionRect');
+  expect(rectEl.hidden).toBe(true);
+
+  const dispatchPointer = (type, clientX, clientY, extra = {}) => {
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    Object.assign(ev, { clientX, clientY, button: 0, pointerId: 1, isPrimary: true, ...extra });
+    img.dispatchEvent(ev);
+  };
+
+  // 1. 按下左鍵並拖曳至畫面右下（尚未放開左鍵）：應即時顯示橘色框並隨滑鼠更新座標
+  dispatchPointer('pointerdown', 125.6, 357.4); // x=6.4%, y=78.7%
+  dispatchPointer('pointermove', 300, 378);     // x=50%, y=89%
+  expect(rectEl.hidden).toBe(false);
+  expect(parseFloat(rectEl.style.left)).toBeCloseTo(6.4, 1);
+  expect(parseFloat(rectEl.style.top)).toBeCloseTo(78.7, 1);
+  expect(parseFloat(rectEl.style.width)).toBeCloseTo(43.6, 1);
+  expect(parseFloat(rectEl.style.height)).toBeCloseTo(10.3, 1);
+  // 拖曳途中尚未提交欄位
+  expect(element('ocrUseRegion').checked).toBe(false);
+
+  // 繼續拖曳至目標位置並放開滑鼠左鍵：正式提交框選區域
+  dispatchPointer('pointermove', 488.8, 388.4); // x=97.2% (width=90.8%), y=94.2% (height=15.5%)
+  expect(parseFloat(rectEl.style.width)).toBeCloseTo(90.8, 1);
+  expect(parseFloat(rectEl.style.height)).toBeCloseTo(15.5, 1);
+  dispatchPointer('pointerup', 488.8, 388.4);
+  expect(element('ocrUseRegion').checked).toBe(true);
+  expect([0, 1, 2, 3].map(i => element('ocrRegion' + i).valueAsNumber)).toEqual([6.4, 78.7, 90.8, 15.5]);
+  expect(rectEl.hidden).toBe(false);
+
+  // 2. 再次拖曳但中途觸發 pointercancel：應立即還原回已提交的 6.4% / 78.7% / 90.8% / 15.5%
+  dispatchPointer('pointerdown', 140, 220);
+  dispatchPointer('pointermove', 340, 300);
+  expect(parseFloat(rectEl.style.top)).toBeCloseTo(10, 1);
+  dispatchPointer('pointercancel', 340, 300);
+  expect(parseFloat(rectEl.style.left)).toBeCloseTo(6.4, 1);
+  expect(parseFloat(rectEl.style.top)).toBeCloseTo(78.7, 1);
+  expect(parseFloat(rectEl.style.width)).toBeCloseTo(90.8, 1);
+  expect(parseFloat(rectEl.style.height)).toBeCloseTo(15.5, 1);
+});

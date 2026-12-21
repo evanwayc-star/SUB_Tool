@@ -1455,6 +1455,7 @@ export function alignTimelineToPlayhead(){
   State.viewStart=tlScroll.scrollLeft/scale; // preserve the browser's end clamp
   drawRuler();drawWave();renderCueBlocks();updatePlayhead();
 }
+_onEvent('playhead:align', alignTimelineToPlayhead);
 function drawTimeline(){
   syncVideoTracks(); layoutTimeline(); drawRuler(); drawWave(); renderVtrackGutter(); renderAtrackGutter(); renderTrackRows(); updatePlayhead();
 }

@@ -60,6 +60,23 @@ function captureTrackStyleConfirmation({i,trk,cue}){
 
 const CUE_SOURCE_CONTROL_IDS=new Set(['tsPresetSel','tsPresetSave','tsPresetMgr','tsUnify','tsUnifyExclude']);
 
+function normalizeAngleDeg(value){
+  const [lo,hi]=styleNumberBounds('angle')||[-180,180];
+  const raw=Number.isFinite(value)?value:0;
+  const clamped=clamp(raw,lo,hi);
+  return Object.is(clamped,-0)||clamped===0?0:clamped;
+}
+
+function syncAngleDial(angle){
+  const dial=$('tsAngleDial');
+  if(!dial)return;
+  const deg=normalizeAngleDeg(Number(angle));
+  dial.style.setProperty('--angle',`${deg}deg`);
+  dial.classList.toggle('is-rotated',deg!==0);
+  dial.setAttribute('aria-valuenow',String(deg));
+  dial.setAttribute('aria-valuetext',`${deg}°`);
+}
+
 function setStylePanelInteractivity(panel, { hasCue, editingPreset }){
   const enabled=hasCue || editingPreset;
   panel.classList.toggle('selection-disabled', !enabled);
@@ -97,6 +114,7 @@ function renderTrackStyle(){
   setV('tsSize',st.fontSize); setV('tsColor',(st.color||'#ffffff').toLowerCase());
   setV('tsPosX',(st.posX!=null?st.posX:STYLE_DEFAULTS.posX).toFixed(1)); setV('tsPosY',(st.posY!=null?st.posY:STYLE_DEFAULTS.posY).toFixed(1)); // 座標改為百分比呈現
   setV('tsAngle',st.angle);
+  syncAngleDial(st.angle);
   setV('tsOutline',st.outline); setV('tsOutlineColor',st.outlineColor); setV('tsShadow',st.shadow);
   setV('tsSpacing',st.letterSpacing); setV('tsLineSp',st.lineSpacing);
   setV('tsBgColor',st.bgColor); setV('tsBgAlpha',Math.round(st.bgAlpha*100));
@@ -298,12 +316,19 @@ export function bindStylePanelEvents(deps) {
 let _tsSetTimer = null;
 let _tsSetOwner = null;
 let _tsSetTarget = null;
+let _tsDialDragging = false;
+  const scheduleTsSetFlush = () => {
+    clearTimeout(_tsSetTimer);
+    if (_tsDialDragging) return;
+    _tsSetTimer = setTimeout(() => { _tsSetOwner = null; _tsSetTarget = null; }, 500);
+  };
   const tsSet=(k,v)=>{
     const t=styleTarget(); if(!t)return;
     const changed = t.cues.length
       ? t.cues.reduce((anyChanged, cue) => applyCueStylePatch(cue, { [k]: v }) || anyChanged, false)
       : t.trk[k] !== v;
     if(!t.cues.length && changed) t.trk[k]=v;
+    if(k==='angle') syncAngleDial(v);
     if(!changed) return;
     styleChanged();
     // History 立即擁有這筆已提交輸入；只能合併仍是目前 head 的那一步。
@@ -313,8 +338,7 @@ let _tsSetTarget = null;
     _tsSetOwner = History.recordCoalesced('修改字幕樣式', sameTarget ? _tsSetOwner : null);
     _tsSetTarget={trk:t.trk,cues:[...t.cues]};
     syncCompareSnapshot();
-    clearTimeout(_tsSetTimer);
-    _tsSetTimer = setTimeout(() => { _tsSetOwner = null; _tsSetTarget = null; }, 500);
+    scheduleTsSetFlush();
   };
   // 座標改為直接輸入百分比
   ['tsPosX','tsPosY'].forEach(id=>{
@@ -342,6 +366,77 @@ let _tsSetTarget = null;
     }); };
   tsNum('tsSize','fontSize'); tsNum('tsOutline','outline'); tsNum('tsShadow','shadow');
   tsNum('tsAngle','angle'); // 旋轉角度（度，順時針為正；繞錨點）
+  const angleDial=$('tsAngleDial');
+  if(angleDial){
+    const applyAngleFromControl=(nextDeg)=>{
+      const deg=normalizeAngleDeg(nextDeg);
+      const input=$('tsAngle');
+      if(input) input.value=String(deg);
+      syncAngleDial(deg);
+      tsSet('angle',deg);
+    };
+    const angleFromPointer=(ev,minRadius=0)=>{
+      const rect=angleDial.getBoundingClientRect();
+      const cx=rect.left+rect.width/2, cy=rect.top+rect.height/2;
+      const dx=ev.clientX-cx, dy=ev.clientY-cy;
+      if(Math.hypot(dx,dy)<minRadius) return null;
+      let deg=Math.atan2(dx,-dy)*180/Math.PI; // 12 點鐘為 0°，順時針為正
+      deg=ev.shiftKey ? Math.round(deg/15)*15 : Math.round(deg);
+      return normalizeAngleDeg(deg);
+    };
+    let activePointerId=null;
+    const endDialDrag=(ev)=>{
+      if(activePointerId===null) return;
+      if(ev && ev.pointerId!=null && ev.pointerId!==activePointerId) return;
+      const pid=activePointerId;
+      activePointerId=null;
+      _tsDialDragging=false;
+      angleDial.classList.remove('is-dragging');
+      try{ if(angleDial.hasPointerCapture?.(pid)) angleDial.releasePointerCapture(pid); }catch(_){}
+      scheduleTsSetFlush();
+    };
+    angleDial.addEventListener('pointerdown',ev=>{
+      if(ev.button!==0 || angleDial.disabled || !styleTarget()) return;
+      ev.preventDefault();
+      const angleInput=$('tsAngle');
+      if(document.activeElement===angleInput) angleInput.blur();
+      activePointerId=ev.pointerId??0;
+      _tsDialDragging=true;
+      clearTimeout(_tsSetTimer);
+      angleDial.classList.add('is-dragging');
+      try{ angleDial.setPointerCapture?.(activePointerId); }catch(_){}
+      const deg=angleFromPointer(ev,2);
+      if(deg!==null) applyAngleFromControl(deg);
+    });
+    angleDial.addEventListener('pointermove',ev=>{
+      if(activePointerId===null || (ev.pointerId!=null && ev.pointerId!==activePointerId)) return;
+      if(!styleTarget()){ endDialDrag(ev); return; }
+      const deg=angleFromPointer(ev,0.5);
+      if(deg!==null) applyAngleFromControl(deg);
+    });
+    angleDial.addEventListener('pointerup',endDialDrag);
+    angleDial.addEventListener('pointercancel',endDialDrag);
+    angleDial.addEventListener('lostpointercapture',endDialDrag);
+    angleDial.addEventListener('dblclick',ev=>{
+      if(angleDial.disabled || !styleTarget()) return;
+      ev.preventDefault();
+      applyAngleFromControl(0);
+    });
+    angleDial.addEventListener('keydown',ev=>{
+      if(angleDial.disabled || !styleTarget()) return;
+      const t=styleTarget();
+      const cur=normalizeAngleDeg(effStyle(t.cue,t.trk).angle);
+      const step=ev.shiftKey ? 15 : 1;
+      let next=null;
+      if(ev.key==='ArrowRight'||ev.key==='ArrowUp') next=cur+step;
+      else if(ev.key==='ArrowLeft'||ev.key==='ArrowDown') next=cur-step;
+      else if(ev.key==='Home'||ev.key==='0') next=0;
+      if(next===null) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      applyAngleFromControl(next);
+    });
+  }
   tsNum('tsSpacing','letterSpacing'); tsNum('tsLineSp','lineSpacing');
   $('tsOutlineColor').addEventListener('input',e=>tsSet('outlineColor',e.target.value));
   $('tsBgColor').addEventListener('input',e=>tsSet('bgColor',e.target.value));

@@ -51,7 +51,7 @@ describe('字幕匯入工作歸屬',()=>{
   it('拖入部分缺時間碼 TXT，確認前指出問題行，匯入後原文和未定時狀態均保留',async()=>{
     State.mediaName='video.mov';State.fps=24;
     const request=subio.importDropped({name:'部分少時間碼.txt'});
-    workflow.reads.get('部分少時間碼.txt')(bytes('開頭沒有時間碼\n00:00:01:00 00:00:02:00 正常\n00:00:03:25 00:00:04:00 無效影格\n00:00:55:24 00:00:57:00 進位句'));
+    workflow.reads.get('部分少時間碼.txt')(bytes('開頭沒有時間碼\n00:00:01:00 00:00:02:00 正常\n00:00:03:65 00:00:04:00 無效影格\n00:00:55:24 00:00:57:00 進位句'));
     await request;
     const warnings=document.getElementById('subtitleImportIssues');
     expect(warnings?.textContent).toContain('第 1 行');
@@ -67,6 +67,87 @@ describe('字幕匯入工作歸屬',()=>{
     expect(text).toContain('--:--:--:-- --:--:--:-- 開頭沒有時間碼');
     expect(text).toContain('00:00:56:00 00:00:57:00 進位句');
     expect(document.getElementById('toast').textContent).toContain('2 處需檢查');
+  });
+
+  it('匯入高於目前專案 FPS 的 Encore 字幕時，自動詢問來源 FPS 並轉換至專案 FPS（不變成空白時間碼）', async () => {
+    State.mediaName = 'movie.mov';
+    State.fps = 23.976;
+    State.dropFrame = false;
+    const encore2997 = [
+      '00:00:01:00 00:00:02:15 第一句',
+      '00:00:03:25 00:00:04:29 第二句超格',
+      '01:00:00:15 01:00:01:25 一小時零漂移',
+    ].join('\r\n');
+    const request = subio.importDropped({ name: 'sub-2997.txt' });
+    workflow.reads.get('sub-2997.txt')(bytes(encore2997));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // 應該自動彈出高影格率詢問視窗，並預設選取 29.97 (NDF)
+    const srcSel = document.getElementById('importSourceFpsSel');
+    expect(srcSel).not.toBeNull();
+    expect(srcSel.value).toBe('29.97');
+    expect(document.getElementById('importSourceFpsPreview')?.textContent).toContain('00:00:03:25');
+    expect(document.getElementById('importSourceFpsPreview')?.textContent).toContain('00:00:03:20');
+
+    // 點擊「轉換並匯入」
+    document.querySelector('#modalFoot button.primary').click();
+    await request;
+
+    // 匯入確認視窗不應有任何 invalid-timecode 警告，並應顯示來源 FPS 轉換說明
+    expect(document.getElementById('subtitleImportIssues')).toBeNull();
+    expect(document.getElementById('subtitleImportFpsConverted')?.textContent).toContain('29.97');
+    expect(document.getElementById('subtitleImportFpsConverted')?.textContent).toContain('23.98');
+
+    // 確認匯入到軌道
+    document.querySelector('#modalFoot button.primary').click();
+    // 專案本身 FPS 不被改動，且所有三句皆為已定時並準確換算到 23.976 格網
+    expect(State.fps).toBe(23.976);
+    expect(State.dropFrame).toBe(false);
+    expect(State.cues).toHaveLength(3);
+    expect(State.cues.every(c => c.timed !== false)).toBe(true);
+    const exported = Buffer.from(fileData('encore', State.cues).content, 'base64').subarray(2).toString('utf16le');
+    expect(exported.trimEnd().split('\r\n')).toEqual([
+      '00:00:01:00 00:00:02:12 第一句',
+      '00:00:03:20 00:00:04:23 第二句超格',
+      '01:00:00:12 01:00:01:20 一小時零漂移',
+    ]);
+  });
+
+  it('匯入 29.97 DF（分號）或 59.94/60 FPS Encore 到較低專案 FPS 時自動帶出對應預設值，略過或取消皆正常', async () => {
+    // 1. 29.97 DF 匯入 24 fps 專案：預設選 29.97df，選擇略過轉換則維持原專案解析並標記超格為未定時
+    State.mediaName = 'movie24.mov';
+    State.fps = 24;
+    State.dropFrame = false;
+    const reqDf = subio.importDropped({ name: 'df.txt' });
+    workflow.reads.get('df.txt')(bytes('00:01:00;25 00:01:02;10 測試DF'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(document.getElementById('importSourceFpsSel')?.value).toBe('29.97df');
+    [...document.querySelectorAll('#modalFoot button')].find(b => b.textContent === '略過轉換').click();
+    await reqDf;
+    expect(document.getElementById('subtitleImportIssues')).not.toBeNull();
+    [...document.querySelectorAll('#modalFoot button')].find(b => b.textContent === '取消').click();
+
+    // 2. 60 fps Encore 匯入 30 fps 專案：預設帶出 59.94/60 並轉換
+    State.fps = 30;
+    const req60 = subio.importDropped({ name: 'sub60.txt' });
+    workflow.reads.get('sub60.txt')(bytes('00:00:01:30 00:00:02:50 高格率句子'));
+    await Promise.resolve();
+    await Promise.resolve();
+    const sel60 = document.getElementById('importSourceFpsSel');
+    expect(sel60).not.toBeNull();
+    expect(sel60.value).toBe('59.94');
+    sel60.value = '60';
+    sel60.dispatchEvent(new Event('change'));
+    expect(document.getElementById('importSourceFpsPreview')?.textContent).toContain('00:00:01:15');
+    document.querySelector('#modalFoot button.primary').click();
+    await req60;
+    document.querySelector('#modalFoot button.primary').click();
+    expect(State.fps).toBe(30);
+    expect(State.cues[0].timed).toBe(true);
+    const exported30 = Buffer.from(fileData('encore', State.cues).content, 'base64').subarray(2).toString('utf16le');
+    expect(exported30.trimEnd()).toBe('00:00:01:15 00:00:02:25 高格率句子');
   });
 
   it('拖入含 Tab 簡寫的 UTF-16LE TXT，保留三句順序並匯出空白起訖時間碼', async () => {

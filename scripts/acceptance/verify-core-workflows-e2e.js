@@ -191,11 +191,13 @@ if (require.main === module) (async () => {
     await waitFor(() => client.evaluate(`window.SUB.State.cues[0].text.includes('測試台詞甲') && window.SUB.State.cues[1].text.includes('測試台詞乙')`), '全取代生效', 5000);
     await dispatchClick(client, await getRect(client, '[data-act="search-close"]'));
 
-    // 開啟歷史紀錄面板，點第 0 步（初始）驗證跳步復原，再按重做還原「台詞」
+    // 開啟歷史紀錄面板：先點列檢視（不立即還原），再點右側「恢復」驗證跳步復原，最後按重做還原「台詞」
     await dispatchClick(client, await getRect(client, '[data-act="history"]'));
     await waitFor(() => client.evaluate(`document.querySelectorAll('#historyList .hist-item').length >= 2`), '歷史紀錄面板顯示步驟', 5000);
-    await dispatchClick(client, await getRect(client, '#historyList .hist-item[data-hi="0"]'));
-    await waitFor(() => client.evaluate(`window.SUB.State.cues[0].text.includes('測試對白甲')`), '點擊歷史紀錄回到初始文字', 5000);
+    await dispatchClick(client, await getRect(client, '#historyList .hist-item[data-hi="0"] .hist-inspect'));
+    await waitFor(() => client.evaluate(`document.querySelector('#historyList .hist-item[data-hi="0"]')?.classList.contains('inspected') && window.SUB.State.cues[0].text.includes('測試台詞甲')`), '點選歷史紀錄僅檢視不立即還原', 5000);
+    await dispatchClick(client, await getRect(client, '#historyList .hist-item[data-hi="0"] .hist-restore'));
+    await waitFor(() => client.evaluate(`window.SUB.State.cues[0].text.includes('測試對白甲')`), '點擊恢復按鈕回到初始文字', 5000);
     await dispatchClick(client, await getRect(client, '#historyPanel [data-act="redo"]'));
     await waitFor(() => client.evaluate(`window.SUB.State.cues[0].text.includes('測試台詞甲')`), '重做還原取代後文字', 5000);
     await dispatchClick(client, await getRect(client, '[data-act="close-history"]'));

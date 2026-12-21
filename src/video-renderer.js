@@ -78,19 +78,18 @@ export function refreshMpvSubs(revealAfter=false, live=false){
       } else {
         assStr = toASSFromState(cs);
       }
-      if(State.safeFrame) {
-        const duration = Math.max(State.duration || 0, c?.out || 0);
-        const end = State.presetEdit ? duration : (duration - timing.clock.origin) / timing.clock.speed;
-        const safeEnd = secToASS(Math.max(35999.99, end + 1));
-        const canvas = projectCanvasSize();
-        const sf = buildMpvPreviewGuideEvents({
-          guides: State.previewGuides,
-          safeEnd,
-          canvasWidth: canvas.width,
-          canvasHeight: canvas.height,
-        });
-        if (sf.length) assStr += '\n' + sf.join('\n') + '\n';
-      }
+      const duration = Math.max(State.duration || 0, c?.out || 0);
+      const end = State.presetEdit ? duration : (duration - timing.clock.origin) / timing.clock.speed;
+      const safeEnd = secToASS(Math.max(35999.99, end + 1));
+      const canvas = projectCanvasSize();
+      const sf = buildMpvPreviewGuideEvents({
+        guides: State.previewGuides,
+        enabled: !!State.safeFrame,
+        safeEnd,
+        canvasWidth: canvas.width,
+        canvasHeight: canvas.height,
+      });
+      if (sf.length) assStr += '\n' + sf.join('\n') + '\n';
       const applied=await getPlayerAdapter().subSet(assStr,State.presetEdit ? null : timing.clock);
       // 只在拖曳結束時才重新露出 mpv/libass 字幕，避免舊位置與 DOM 預覽重疊。
       if(applied && _mpvSubT===timer && _revealMpvSubsAfterRefresh){
@@ -188,9 +187,13 @@ export function drawSafeFrame(){
   if(!_safeFrame) return;
   const on = !!State.safeFrame;
   _safeFrame.classList.toggle('on', on);
-  if(!on) return;
 
-  const r = _stageRect(); if(!r || !r.w || !r.h) return;
+  const r = _stageRect();
+  if(!r || !r.w || !r.h){
+    _safeFrame.classList.remove('has-rect');
+    return;
+  }
+  _safeFrame.classList.add('has-rect');
   const key = r.x+'|'+r.y+'|'+r.w+'|'+r.h;
   if(_safeFrame.dataset.rect !== key){
     _safeFrame.dataset.rect = key;
@@ -202,19 +205,20 @@ export function drawSafeFrame(){
 
   const g = normalizePreviewGuides(State.previewGuides);
   const canvas = projectCanvasSize();
-  const guideSig = `${canvas.width}x${canvas.height}|${g.frame100 ? 1 : 0}${g.actionSafe90 ? 1 : 0}${g.titleSafe80 ? 1 : 0}${g.centerCross ? 1 : 0}${g.thirdsGrid ? 1 : 0}|${g.aspectRatio}|${g.aspectMask ? 1 : 0}|${g.subtitleBaseline ? g.subtitleBaselineY : 'off'}`;
+  const guideSig = `${on ? 1 : 0}|${canvas.width}x${canvas.height}|${g.actionSafe90 ? 1 : 0}${g.titleSafe80 ? 1 : 0}${g.centerCross ? 1 : 0}${g.thirdsGrid ? 1 : 0}|${g.aspectRatio}|${g.aspectMask ? 1 : 0}|${g.subtitleBaseline ? g.subtitleBaselineY : 'off'}`;
   if(_safeFrame.dataset.guideSig === guideSig) return;
   _safeFrame.dataset.guideSig = guideSig;
 
   const setHidden = (id, hidden) => { const el = $(id); if (el) el.hidden = !!hidden; return el; };
-  setHidden('sf100', !g.frame100);
-  setHidden('sf90', !g.actionSafe90);
-  setHidden('sf80', !g.titleSafe80);
-  setHidden('sfCx', !g.centerCross);
-  setHidden('sfCy', !g.centerCross);
-  setHidden('sfThirds', !g.thirdsGrid);
+  // 100% 藍色畫布邊界常駐顯示，不受安全框檢視開關影響
+  setHidden('sf100', false);
+  setHidden('sf90', !on || !g.actionSafe90);
+  setHidden('sf80', !on || !g.titleSafe80);
+  setHidden('sfCx', !on || !g.centerCross);
+  setHidden('sfCy', !on || !g.centerCross);
+  setHidden('sfThirds', !on || !g.thirdsGrid);
 
-  const aspect = computeAspectGuideBox(g.aspectRatio, canvas.width, canvas.height);
+  const aspect = on ? computeAspectGuideBox(g.aspectRatio, canvas.width, canvas.height) : null;
   const aspectEl = setHidden('sfAspect', !aspect);
   const maskA = $('sfMaskA'), maskB = $('sfMaskB');
   if (aspect && aspectEl) {
@@ -241,8 +245,8 @@ export function drawSafeFrame(){
     if (maskB) maskB.hidden = true;
   }
 
-  const baseEl = setHidden('sfBaseline', !g.subtitleBaseline);
-  if (g.subtitleBaseline && baseEl) {
+  const baseEl = setHidden('sfBaseline', !on || !g.subtitleBaseline);
+  if (on && g.subtitleBaseline && baseEl) {
     baseEl.style.top = `${g.subtitleBaselineY}%`;
     const baseTag = $('sfBaselineTag');
     if (baseTag) baseTag.textContent = `Y ${g.subtitleBaselineY}%`;

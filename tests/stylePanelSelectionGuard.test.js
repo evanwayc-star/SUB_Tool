@@ -5,6 +5,8 @@ import path from 'node:path';
 
 let State;
 let StylePanelController;
+let History;
+let effStyle;
 let savePresets;
 let loadKeys;
 
@@ -14,7 +16,8 @@ beforeAll(async () => {
   document.body.innerHTML = parsed.body.innerHTML;
   ({ State, loadKeys } = await import('../src/state.js'));
   ({ StylePanelController } = await import('../src/style-panel-controller.js'));
-  ({ savePresets } = await import('../src/substyle.js'));
+  ({ History } = await import('../src/history.js'));
+  ({ effStyle, savePresets } = await import('../src/substyle.js'));
   const noop = () => {};
   StylePanelController.bindStylePanelEvents({
     renderAll: noop,
@@ -64,9 +67,14 @@ describe('字幕樣式面板選取守衛', () => {
     assertPressed(original);expect(document.getElementById('tsBold').disabled).toBe(true);
   });
 
-  it('樣式列顯示「旋轉」標籤且預設字色為白紅黃藍，點擊藍色色票可套用', () => {
-    const angleLabel = document.getElementById('tsAngle').previousElementSibling;
+  it('樣式列顯示「旋轉」標籤、角度圓盤與數值框，且預設字色為白紅黃藍，點擊藍色色票可套用', () => {
+    const angleInput = document.getElementById('tsAngle');
+    const angleDial = document.getElementById('tsAngleDial');
+    const angleGroup = angleInput.closest('.ts-group');
+    const angleLabel = angleGroup?.querySelector('.ts-label');
     expect(angleLabel?.textContent?.trim()).toBe('旋轉');
+    expect(angleLabel?.nextElementSibling).toBe(angleDial);
+    expect(angleDial?.nextElementSibling).toBe(angleInput);
 
     const swatches = [...document.querySelectorAll('.ts-clr')];
     expect(swatches.map(btn => ({ color: btn.dataset.color, title: btn.title }))).toEqual([
@@ -196,5 +204,78 @@ describe('字幕樣式面板選取守衛', () => {
     sizeInput.dispatchEvent(new Event('input', { bubbles: true }));
     expect(State.presetEdit.draft.fontSize).toBe(88);
     expect(State.tracks[0].fontSize).toBe(60);
+  });
+
+  it('旋轉角度圓盤可拖曳調整、Shift 吸附 15°、雙擊歸零並與數值欄雙向同步，且拖曳合併為單步復原', () => {
+    State.selectedId = 'cue-1';
+    State.selectedIds = ['cue-1'];
+    History.reset();
+    StylePanelController.renderTrackStyle();
+
+    const dial = document.getElementById('tsAngleDial');
+    const angleInput = document.getElementById('tsAngle');
+    dial.getBoundingClientRect = () => ({ left: 100, top: 100, width: 24, height: 24, right: 124, bottom: 124 });
+    const firePointer = (type, clientX, clientY, extra = {}) => {
+      const ev = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX, clientY, ...extra });
+      Object.defineProperty(ev, 'pointerId', { value: 1 });
+      dial.dispatchEvent(ev);
+    };
+
+    // 圓心在 (112, 112)；往正右方拖曳 -> +90°
+    firePointer('pointerdown', 112, 112);
+    expect(dial.classList.contains('is-dragging')).toBe(true);
+    firePointer('pointermove', 162, 112);
+    expect(State.cues[0].style.angle).toBe(90);
+    expect(angleInput.value).toBe('90');
+    expect(dial.style.getPropertyValue('--angle')).toBe('90deg');
+    expect(dial.classList.contains('is-rotated')).toBe(true);
+    expect(dial.getAttribute('aria-valuenow')).toBe('90');
+
+    // 往右上方約 40° 並按 Shift -> 吸附 45°
+    firePointer('pointermove', 142, 76, { shiftKey: true });
+    expect(State.cues[0].style.angle).toBe(45);
+    expect(angleInput.value).toBe('45');
+    expect(dial.style.getPropertyValue('--angle')).toBe('45deg');
+
+    // 往正左方拖曳 -> -90°
+    firePointer('pointermove', 62, 112);
+    expect(State.cues[0].style.angle).toBe(-90);
+    expect(angleInput.value).toBe('-90');
+    firePointer('pointerup', 62, 112);
+    expect(dial.classList.contains('is-dragging')).toBe(false);
+
+    // 整個拖曳合併成同一筆修改樣式紀錄（索引 0 初始 + 索引 1 本次拖曳）
+    expect(History.stack.length).toBe(2);
+
+    // 雙擊圓盤歸零（回到軌道預設值時，覆蓋物件會被乾淨精簡）
+    dial.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    expect(effStyle(State.cues[0], State.tracks[0]).angle).toBe(0);
+    expect(angleInput.value).toBe('0');
+    expect(dial.style.getPropertyValue('--angle')).toBe('0deg');
+    expect(dial.classList.contains('is-rotated')).toBe(false);
+
+    // 直接輸入數值欄也會同步圓盤
+    angleInput.value = '-30';
+    angleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(State.cues[0].style.angle).toBe(-30);
+    expect(dial.style.getPropertyValue('--angle')).toBe('-30deg');
+    expect(dial.getAttribute('aria-valuenow')).toBe('-30');
+
+    // 鍵盤方向鍵微調與 Home 歸零
+    dial.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+    expect(State.cues[0].style.angle).toBe(-15);
+    dial.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    expect(effStyle(State.cues[0], State.tracks[0]).angle).toBe(0);
+
+    // 軌道鎖定時拖曳與雙擊皆被阻擋
+    State.cues[0].style = { angle: 25 };
+    State.tracks[0].locked = true;
+    StylePanelController.renderTrackStyle();
+    expect(dial.disabled).toBe(true);
+    firePointer('pointerdown', 162, 112);
+    firePointer('pointermove', 162, 112);
+    firePointer('pointerup', 162, 112);
+    dial.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    expect(State.cues[0].style.angle).toBe(25);
   });
 });

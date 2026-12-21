@@ -871,12 +871,62 @@ function splitN(str,n){
   out.push(str.slice(i)); return out;
 }
 
-export function renderASS(cues, { fps, tracks = [], dropFrame = false, ...options } = {}) {
+export function renderASS(cues, { fps, tracks = [], dropFrame = false, vww, vwh, ...options } = {}) {
   const { x: RX, y: RY } = ASS_PLAY_RES;
-  return SubFormats.toASS(Array.isArray(cues) ? cues : [], fps, tracks, RX, RY, {
+  const playResX = Number.isFinite(Number(vww)) && Number(vww) > 0 ? Math.round(Number(vww)) : RX;
+  const playResY = Number.isFinite(Number(vwh)) && Number(vwh) > 0 ? Math.round(Number(vwh)) : RY;
+  return SubFormats.toASS(Array.isArray(cues) ? cues : [], fps, tracks, playResX, playResY, {
     ...options,
     dropFrame,
   });
+}
+
+export function inspectEncoreFrameRateOverflow(text, projectFps, projectDropFrame = false) {
+  void projectDropFrame;
+  const projectBase = Math.round(getExactFps(projectFps || 25));
+  const lines = String(text ?? '').replace(/\r/g, '').split('\n');
+  const token = String.raw`(?:\d+:\d{2}:\d{2}[:;]\d{2}|--:--:--:--)`;
+  const pair = new RegExp('(' + token + ')[ \\t]+(' + token + ')');
+  const row = new RegExp('^\\s*' + pair.source + '(?:[ \\t]+(.*))?$');
+  const tcRe = /^(\d+):([0-5]\d):([0-5]\d)([:;])(\d{2})$/;
+  let maxHigherFrame = 0;
+  let overflowCount = 0;
+  let hasDropFrameSemicolon = false;
+  let sample = null;
+  for (const ln of lines) {
+    if (!ln.trim()) continue;
+    const m = ln.match(row);
+    if (!m) continue;
+    if (m[1] === '--:--:--:--' || m[2] === '--:--:--:--') continue;
+    const a = m[1].match(tcRe);
+    const b = m[2].match(tcRe);
+    if (!a || !b) continue;
+    if (a[4] === ';' || b[4] === ';') hasDropFrameSemicolon = true;
+    const fa = Number(a[5]);
+    const fb = Number(b[5]);
+    const highA = fa > projectBase && fa <= 60 ? fa : 0;
+    const highB = fb > projectBase && fb <= 60 ? fb : 0;
+    const lineHigher = Math.max(highA, highB);
+    if (lineHigher > 0) {
+      overflowCount++;
+      if (lineHigher > maxHigherFrame) maxHigherFrame = lineHigher;
+      if (!sample && fa <= 60 && fb <= 60) {
+        sample = {
+          startTc: m[1],
+          endTc: m[2],
+          text: decodeLegacyLineBreaks((m[3] || '').replace(/\s{2,}/g, '\n')).trim(),
+        };
+      }
+    }
+  }
+  return {
+    hasOverflow: overflowCount > 0,
+    projectBase,
+    maxHigherFrame,
+    overflowCount,
+    hasDropFrameSemicolon,
+    sample,
+  };
 }
 
 export { SubFormats, splitN, decodeLegacyLineBreaks, decodeAssDialogueText };

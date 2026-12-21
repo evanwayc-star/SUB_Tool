@@ -121,7 +121,7 @@ function mount() {
   Element.prototype.scrollIntoView = vi.fn();
   document.body.innerHTML = `
     <video id="video"></video><div id="imageLayer"></div>
-    <select id="listTrackSel"></select><span id="subCount"></span><span id="stSel"></span>
+    <select id="listTrackSel"></select><span id="subCount"></span><input type="number" id="subJumpInput" min="1" step="1"><span id="stSel"></span>
     <div id="sublist"></div><div id="checkPanel"></div>
     <div id="tlScroll"><div id="tlSpacer"></div><div id="tlLayer"><canvas id="rulerCanvas"></canvas>
       <div id="tlVtracks"></div><div id="tlAtracks"></div>
@@ -528,4 +528,153 @@ it('鎖定音訊區塊的完整左鍵點擊不改變既有影片選取，也不�
   }).toEqual({ selectedId: null, selectedIds: [], selectedClipId: 'current-video', selectedAudioClipId: null });
   expect(bubbled).toBe(0);
   document.getElementById('tlScroll').removeEventListener('mousedown', onTimelineMouseDown);
+});
+
+it('字幕列樣式摘要依規格顯示醒目字級、上中下與左中右對齊底色，以及百分比座標與 X=50%／Y=80% 獨立紅字標示', () => {
+  state.State.listTrack = 0;
+  state.State.cues = [
+    // 下對齊(綠) + 中對齊(綠) + X=50%(原樣) + Y=80%(原樣)
+    { id: 's-ok', text: '基準句', start: 0, end: 2, track: 0, timed: true, style: { fontSize: 80, valign: 'bottom', align: 'center', posX: 50, posY: 80 } },
+    // 上對齊(紅) + 左對齊(紅) + X=25.5%(偏離→紅) + Y=90%(偏離80%→紅)
+    { id: 's-tl', text: '上左句', start: 2, end: 4, track: 0, timed: true, style: { fontSize: 96, valign: 'top', align: 'left', posX: 25.5, posY: 90 } },
+    // 中對齊(藍) + 右對齊(藍) + X=50%(原樣) + Y=90%(偏離80%→紅)
+    { id: 's-mr', text: '中右句', start: 4, end: 6, track: 0, timed: true, style: { fontSize: 80, valign: 'middle', align: 'right', posX: 50, posY: 90 } },
+  ];
+  subtitles.renderSubList();
+
+  const inspect = id => {
+    const row = document.querySelector(`.sub-row[data-id="${id}"]`);
+    const aligns = [...row.querySelectorAll('.sty-align')];
+    return {
+      sizeVal: row.querySelector('.sty-size-val')?.textContent,
+      vaText: aligns[0]?.textContent,
+      vaClasses: [...(aligns[0]?.classList || [])],
+      alText: aligns[1]?.textContent,
+      alClasses: [...(aligns[1]?.classList || [])],
+      coordText: row.querySelector('.sty-coord')?.textContent,
+      xOff: row.querySelector('.coord-x')?.classList.contains('is-off'),
+      yOff: row.querySelector('.coord-y')?.classList.contains('is-off'),
+    };
+  };
+
+  expect(inspect('s-ok')).toEqual({
+    sizeVal: '80',
+    vaText: '下對齊',
+    vaClasses: ['sty-align', 'align-green'],
+    alText: '中對齊',
+    alClasses: ['sty-align', 'align-green'],
+    coordText: '座標(50%,80%)',
+    xOff: false,
+    yOff: false,
+  });
+  expect(inspect('s-tl')).toEqual({
+    sizeVal: '96',
+    vaText: '上對齊',
+    vaClasses: ['sty-align', 'align-red'],
+    alText: '左對齊',
+    alClasses: ['sty-align', 'align-red'],
+    coordText: '座標(25.5%,90%)',
+    xOff: true,
+    yOff: true,
+  });
+  expect(inspect('s-mr')).toEqual({
+    sizeVal: '80',
+    vaText: '中對齊',
+    vaClasses: ['sty-align', 'align-blue'],
+    alText: '右對齊',
+    alClasses: ['sty-align', 'align-blue'],
+    coordText: '座標(50%,90%)',
+    xOff: false,
+    yOff: true,
+  });
+});
+
+it('在字幕列表中左鍵點選字幕會自動觸發 U 鍵定位（playhead:align），多選則不捲動時間軸', async () => {
+  const { emit } = await import('../src/events.js');
+  const { Media } = await import('../src/media.js');
+  state.State.listTrack = 0;
+  state.State.cues = [
+    { id: 'cue-0', text: '第零句（含 0s）', start: 0, end: 3, track: 0, timed: true },
+    { id: 'cue-1', text: '第一句（20s 起）', start: 20, end: 24, track: 0, timed: true },
+  ];
+  subtitles.renderSubList();
+
+  // 1. 點擊 20s 的字幕：應先 seek 到 20s 並發出 playhead:align（而非僅 playhead:ensure）
+  emit.mockClear();
+  Media.seek.mockClear();
+  document.querySelector('.sub-row[data-id="cue-1"] .txt')
+    .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+  expect(Media.seek).toHaveBeenCalledWith(20);
+  expect(emit).toHaveBeenCalledWith('playhead:align');
+  expect(emit).not.toHaveBeenCalledWith('playhead:ensure');
+
+  // 2. 點擊播放點已落於其中的字幕（0s 在 [0, 3) 內）：即使不再重送 seek，仍應發出 playhead:align 對齊時間軸
+  emit.mockClear();
+  Media.seek.mockClear();
+  document.querySelector('.sub-row[data-id="cue-0"] .txt')
+    .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+  expect(Media.seek).not.toHaveBeenCalled();
+  expect(emit).toHaveBeenCalledWith('playhead:align');
+
+  // 3. Ctrl 加選多句時，不應觸發 playhead:align
+  emit.mockClear();
+  document.querySelector('.sub-row[data-id="cue-1"] .txt')
+    .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, ctrlKey: true }));
+  expect(emit).not.toHaveBeenCalledWith('playhead:align');
+});
+
+it('標題列「到」輸入框輸入句號即自動選取對應字幕、同步 U 鍵定位並保留輸入焦點，Enter 夾限並結束輸入', async () => {
+  const { emit } = await import('../src/events.js');
+  const { Media } = await import('../src/media.js');
+  const jumpInput = document.getElementById('subJumpInput');
+  subtitles.bindSubtitleJumpInput(jumpInput);
+
+  state.State.listTrack = 0;
+  state.State.cues = Array.from({ length: 25 }, (_, i) => ({
+    id: `j-${i + 1}`,
+    text: `第 ${i + 1} 句`,
+    start: (i + 1) * 3,
+    end: (i + 1) * 3 + 2,
+    track: 0,
+    timed: true,
+  }));
+  subtitles.renderSubList();
+  expect(jumpInput.disabled).toBe(false);
+  expect(jumpInput.max).toBe('25');
+
+  // 連續輸入 2 -> 25：每次輸入即選取對應句且不搶走焦點
+  jumpInput.focus();
+  emit.mockClear();
+  Media.seek.mockClear();
+  jumpInput.value = '2';
+  jumpInput.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(state.State.selectedId).toBe('j-2');
+  expect(document.activeElement).toBe(jumpInput);
+  expect(Media.seek).toHaveBeenCalledWith(6);
+  expect(emit).toHaveBeenCalledWith('playhead:align');
+
+  emit.mockClear();
+  Media.seek.mockClear();
+  jumpInput.value = '25';
+  jumpInput.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(state.State.selectedId).toBe('j-25');
+  expect(document.activeElement).toBe(jumpInput);
+  expect(Media.seek).toHaveBeenCalledWith(75);
+  expect(emit).toHaveBeenCalledWith('playhead:align');
+
+  // 超出總句數時標記 out-of-range，按 Enter 夾限到最後一句並結束聚焦
+  jumpInput.value = '999';
+  jumpInput.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(jumpInput.classList.contains('out-of-range')).toBe(true);
+  jumpInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  expect(jumpInput.classList.contains('out-of-range')).toBe(false);
+  expect(jumpInput.value).toBe('25');
+  expect(state.State.selectedId).toBe('j-25');
+  expect(document.activeElement).not.toBe(jumpInput);
+
+  // 空軌道時自動停用並清空
+  state.State.cues = [];
+  subtitles.renderSubList();
+  expect(jumpInput.disabled).toBe(true);
+  expect(jumpInput.value).toBe('');
 });

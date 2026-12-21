@@ -18,6 +18,7 @@ import { addCue, cueTrackLocked, subtitleTimeOnFrame, finalizeProvisionalCueEnds
 import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
 import { Project, ensureProjectSaved } from './project.js';
 import { updatePlayhead, drawTimeline } from './timeline-renderer.js';
+import { renderExportRangeIndicators } from './timeline-interaction-engine.js';
 import { recordHistory } from './history.js';
 import { updateNoteActive } from './notes.js';
 import { emit, on } from './events.js';
@@ -932,9 +933,18 @@ function autoAdvanceSubMode() {
   setStatus('🎯 上字幕模式：已無下一句，取消選取 ✓', 'ok');
 }
 
+function syncExportRangeUI() {
+  renderExportRangeIndicators({
+    seekBar: $('seekBar'),
+    statusEl: $('previewExportRange'),
+  });
+  emit('render:exportRange');
+}
+
 function setExportIn() {
   State.exportIn = snapTimeToFrame(Media.displayTime(), State.fps, State.dropFrame);
   drawTimeline();
+  syncExportRangeUI();
   recordHistory('設定輸出起點 [In]');
   setStatus(`輸出起點已設為 ${fmtClock(State.exportIn)}`, 'ok');
 }
@@ -942,6 +952,7 @@ function setExportIn() {
 function setExportOut() {
   State.exportOut = snapTimeToFrame(Media.displayTime(), State.fps, State.dropFrame);
   drawTimeline();
+  syncExportRangeUI();
   recordHistory('設定輸出終點 [Out]');
   setStatus(`輸出終點已設為 ${fmtClock(State.exportOut)}`, 'ok');
 }
@@ -950,6 +961,7 @@ function clearExport() {
   State.exportIn = null;
   State.exportOut = null;
   drawTimeline();
+  syncExportRangeUI();
   recordHistory('清除輸出範圍');
   setStatus('輸出範圍已清除', 'ok');
 }

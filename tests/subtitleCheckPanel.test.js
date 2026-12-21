@@ -261,3 +261,39 @@ it('長軌檢查保持編號、文字編輯及未選列不動，只更新命中�
     contains.remove();limit.remove();results.parentElement.remove();
   }
 });
+
+it('包含文字預設值包含連續空白與半形／全形括號引號組合，且比對保留關鍵字頭尾空白', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const expected = '  ||　　|| 　||　 ||(||（||( ||（　||)||）|| )||　）||"||＂|| "||　＂||" ||＂　';
+  expect(doc.getElementById('cpContainsInput')?.value).toBe(expected);
+
+  const panel = document.getElementById('checkPanel');
+  const sublist = document.getElementById('sublist');
+  panel.insertAdjacentHTML('beforeend', '<input id="cpContainsInput"><div id="cpContains"><span class="cp-nums"></span></div>');
+  const contains = document.getElementById('cpContainsInput');
+  const results = panel.querySelector('#cpContains .cp-nums');
+  try {
+    Object.assign(state.State, {
+      fps: 24, listTrack: 0, tracks: [{ name: '對白' }],
+      cues: [
+        { id: 'q1', text: '正常句子', start: 0, end: 1, track: 0 },
+        { id: 'q2', text: '( 括號後有空白', start: 1, end: 2, track: 0 },
+        { id: 'q3', text: '(緊鄰括號', start: 2, end: 3, track: 0 },
+        { id: 'q4', text: '說"你好"', start: 3, end: 4, track: 0 },
+      ],
+    });
+    sublist.innerHTML = state.State.cues.map(c => `<div class="sub-row" data-id="${c.id}"><div class="txt">${c.text}</div></div>`).join('');
+    contains.value = '( ';
+    renderCheckPanel();
+    expect([...results.querySelectorAll('.cp-num')].map(n => n.textContent)).toEqual(['2']);
+    contains.value = expected;
+    renderCheckPanel();
+    expect([...results.querySelectorAll('.cp-num')].map(n => n.textContent)).toEqual(['2', '3', '4']);
+  } finally {
+    contains.remove();
+    results.parentElement.remove();
+  }
+});

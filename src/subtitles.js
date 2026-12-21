@@ -21,7 +21,7 @@ import { Project, ensureProjectSaved } from './project.js';
 import { showToast, openModal, closeModal, setStatus } from './ui.js';
 import { History, recordHistory } from './history.js';
 import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
-import { effStyle, getAllPresets, STYLE_DEFAULTS, colorName, posToPx, styleMatchesPreset } from './substyle.js';
+import { effStyle, getAllPresets, STYLE_DEFAULTS, colorName, styleMatchesPreset } from './substyle.js';
 import {
   planCueStyleAssignment,
   applyCueStyleAssignment,
@@ -161,25 +161,30 @@ function styleSummaryHtml(c){
   const n=(v,t)=>`<b class="n" title="${t}">${v}</b>`;
   const lbl=t=>`<span class="lbl">${t}</span>`;
   const sep=`<span class="sp">|</span>`;
-  const va={top:'上對齊',middle:'中對齊',bottom:'下對齊'}[st.valign||'bottom'];
-  const al={left:'左對齊',center:'中對齊',right:'右對齊'}[st.align||'center'];
-  const p=posToPx(st);
-  const isPosChanged = st.posX !== tSt.posX || st.posY !== tSt.posY;
-  const pCls = isPosChanged ? 'g hl warn' : 'g hl';
-  const fsCls = st.fontSize !== tSt.fontSize ? 'g hl warn' : 'g hl';
-  const vaCls = st.valign !== tSt.valign ? 'hl warn' : 'hl';
-  const alCls = st.align !== tSt.align ? 'hl warn' : 'hl';
+  const valignKey=st.valign||'bottom';
+  const alignKey=st.align||'center';
+  const va={top:'上對齊',middle:'中對齊',bottom:'下對齊'}[valignKey]||'下對齊';
+  const al={left:'左對齊',center:'中對齊',right:'右對齊'}[alignKey]||'中對齊';
+  const vaColor={top:'align-red',middle:'align-blue',bottom:'align-green'}[valignKey]||'align-green';
+  const alColor={left:'align-red',center:'align-green',right:'align-blue'}[alignKey]||'align-green';
+  const posX=Number.isFinite(st.posX)?st.posX:(Number.isFinite(STYLE_DEFAULTS.posX)?STYLE_DEFAULTS.posX:50);
+  const posY=Number.isFinite(st.posY)?st.posY:(Number.isFinite(STYLE_DEFAULTS.posY)?STYLE_DEFAULTS.posY:90);
+  const xPct=Number(posX.toFixed(1));
+  const yPct=Number(posY.toFixed(1));
+  const xOff=xPct!==50;
+  const yOff=yPct!==80;
+  const fsCls = st.fontSize !== tSt.fontSize ? 'g sty-size warn' : 'g sty-size';
   return `<span class="r1">`+
-      `<span class="${fsCls}" title="字級">${lbl('字')}${n(st.fontSize,'字級')}</span>`+sep+
+      `<span class="${fsCls}" title="字級">${lbl('字')}<b class="n sty-size-val" title="字級">${st.fontSize}</b></span>`+sep+
       tg('B',st.bold,'粗體')+' '+tg('I',st.italic,'斜體','it')+sep+
-      `<span class="${vaCls}" title="多行／多句的垂直對齊">${va}</span>`+sep+
-      `<span class="${alCls}" title="多行／多句的水平對齊">${al}</span>`+sep+
+      `<span class="sty-align ${vaColor}" title="多行／多句的垂直對齊">${va}</span>`+sep+
+      `<span class="sty-align ${alColor}" title="多行／多句的水平對齊">${al}</span>`+sep+
       (st.vertical ? `<span title="排版方向" class="tg on">直</span>`+sep : '')+
       cp('色',st.color,'文字顏色')+sep+
       `<span class="fn" title="字型：${escapeHTML(st.font)}">${escapeHTML(st.font)}</span>`+
     `</span>`+
     `<span class="r2">`+
-      `<span class="${pCls}" title="座標（像素，文字塊${al==='中對齊'&&va==='中對齊'?'中心':'錨點'}）">座標(${p.x},${p.y})</span>`+sep+
+      `<span class="g sty-coord" title="座標（百分比，文字塊${al==='中對齊'&&va==='中對齊'?'中心':'錨點'}；X 基準 50%、Y 基準 80%）">座標(<b class="coord-val coord-x${xOff?' is-off':''}">${xPct}%</b>,<b class="coord-val coord-y${yOff?' is-off':''}">${yPct}%</b>)</span>`+sep+
       `<span class="g" title="旋轉角度">${lbl('旋轉')}${n(st.angle,'旋轉')}</span>`+sep+
       `<span class="g" title="字距／行距">${lbl('距')}${n(st.letterSpacing,'字距')}<span class="sp2">/</span>${n(st.lineSpacing,'行距')}</span>`+sep+
       `<span class="g" title="框線粗細 ${st.outline}">${cp('框',st.outlineColor,'框線顏色')}${n(st.outline,'框線粗細')}</span>`+sep+
@@ -349,7 +354,7 @@ function renderCheckPanel(){
   _checkLenLimit = lenEl ? (parseInt(lenEl.value)||0) : 0;
   const containsRaw=($('cpContainsInput')||{}).value||'';
   const previousContains=_checkContains;
-  _checkContains=containsRaw.split('||').map(s=>s.trim()===''?s:s.replace(/^[ ]+|[ ]+$/g,'')).filter(s=>s.length>0);
+  _checkContains=containsRaw.split('||').filter(s=>s.length>0);
 
   const report = analyzeSubtitles(list, {
     checkLenLimit: _checkLenLimit,
@@ -446,7 +451,7 @@ function renderCheckPanel(){
     const index=Number(button.dataset.idx)-1, cue=list[index];
     if(!cue)return;
     const end=Number(button.dataset.endIdx);
-    selectCue(cue.id,{seek:true,pointer:true,revealBlock:'center',
+    selectCue(cue.id,{seek:true,pointer:true,alignPlayhead:true,revealBlock:'center',
       group:end>index+1?list.slice(index,end).map(item=>item.id):null});
   };
 }
@@ -523,6 +528,12 @@ function renderSubList(){
   refreshIdenticalGroupMarkers();
   if(!list.includes(expandedStyleCue)) expandedStyleCue=null;
   $('subCount').textContent=list.length+' 句' + (allList.length !== list.length ? ` / ${allList.length} 句` : '');
+  const jumpEl=$('subJumpInput');
+  if(jumpEl){
+    jumpEl.max=String(Math.max(1,allList.length));
+    jumpEl.disabled=allList.length===0;
+    if(allList.length===0){ jumpEl.value=''; jumpEl.classList.remove('out-of-range'); }
+  }
   paintSubtitleWindow(true);
   if(list.length===0){
     const title=allList.length?'沒有符合樣式的字幕':State.tracks.length?'此字幕軌尚無字幕':'尚無字幕';
@@ -688,9 +699,9 @@ function renderSubRow(id){
   renderCheckPanel();
 }
 
-function seekCueFromSelection(target, pointer) {
+function seekCueFromSelection(target, pointer, alignPlayhead = false) {
   if(pointer) requestPointerSeek(target); else Media.seek(target);
-  emit('playhead:ensure');
+  emit(alignPlayhead ? 'playhead:align' : 'playhead:ensure');
   emit('render:videoSub');
 }
 
@@ -732,12 +743,14 @@ function selectCue(id,opts){
     if(tk!==State.listTrack){ State.listTrack=tk; emit('render:listTrackSel'); renderSubList(); refreshTrackGutterActive(); }
   }
   refreshSelectionUI(opts);
+  let alignedPlayhead = false;
   if(opts.seek&&c){
     if(c.timed!==false){
       const t = Media.displayTime();
       if(t < c.start || t >= c.end){
         const target=snapTimeToFrame(c.start, State.fps, State.dropFrame);
-        seekCueFromSelection(target, opts.pointer);
+        seekCueFromSelection(target, opts.pointer, !!opts.alignPlayhead);
+        alignedPlayhead = !!opts.alignPlayhead;
       }
     }else{
       const tkCues = State.cues.filter(x=>(x.track||0)===(c.track||0));
@@ -746,10 +759,14 @@ function selectCue(id,opts){
         let prev = tkCues[idx-1];
         if(prev.timed!==false){
           const target=snapTimeToFrame(prev.end, State.fps, State.dropFrame);
-          seekCueFromSelection(target, opts.pointer);
+          seekCueFromSelection(target, opts.pointer, !!opts.alignPlayhead);
+          alignedPlayhead = !!opts.alignPlayhead;
         }
       }
     }
+  }
+  if (opts.alignPlayhead && c && !alignedPlayhead) {
+    emit('playhead:align');
   }
   const stSelEl = $('stSel');
   if (stSelEl) stSelEl.innerHTML = formatSubSelectionHTML();
@@ -757,6 +774,60 @@ function selectCue(id,opts){
 }
 
 function selectCueSingle(id,seek){ selectCue(id,{seek}); }
+
+function jumpToSubtitleNumber(rawValue, { clampOutOfRange = false, revealBlock = 'center' } = {}){
+  const text=String(rawValue ?? '').trim();
+  if(!text) return { status:'empty' };
+  const parsed=Number(text);
+  if(!Number.isInteger(parsed) || parsed < 1) return { status:'invalid' };
+  const allList=State.cues.filter(c=>(c.track||0)===State.listTrack);
+  if(!allList.length) return { status:'no-cues', total:0 };
+  if(parsed > allList.length){
+    if(!clampOutOfRange) return { status:'out-of-range', total:allList.length };
+    const target=allList[allList.length - 1];
+    selectCue(target.id, { seek:true, alignPlayhead:true, revealBlock });
+    return { status:'clamped', index:allList.length, total:allList.length, cue:target };
+  }
+  const target=allList[parsed - 1];
+  selectCue(target.id, { seek:true, alignPlayhead:true, revealBlock });
+  return { status:'selected', index:parsed, total:allList.length, cue:target };
+}
+
+function bindSubtitleJumpInput(input = $('subJumpInput')){
+  if(!input || input.dataset.jumpBound === '1') return;
+  input.dataset.jumpBound='1';
+  input.addEventListener('focus',()=>{
+    if(input.value) input.select();
+  });
+  input.addEventListener('input',()=>{
+    const res=jumpToSubtitleNumber(input.value, { clampOutOfRange:false });
+    input.classList.toggle('out-of-range', res.status === 'out-of-range');
+  });
+  input.addEventListener('keydown',e=>{
+    if(e.isComposing || e.keyCode===229) return;
+    if(e.key==='Enter'){
+      e.preventDefault();
+      e.stopPropagation();
+      const res=jumpToSubtitleNumber(input.value, { clampOutOfRange:true });
+      input.classList.remove('out-of-range');
+      if(res.status==='clamped'){
+        input.value=String(res.index);
+        showToast(`目前軌道共 ${res.total} 句，已前往第 ${res.index} 句`);
+      } else if(res.status==='no-cues'){
+        showToast('目前字幕軌尚無字幕');
+      }
+      input.blur();
+    } else if(e.key==='Escape'){
+      e.preventDefault();
+      e.stopPropagation();
+      input.classList.remove('out-of-range');
+      input.blur();
+    }
+  });
+  input.addEventListener('blur',()=>{
+    input.classList.remove('out-of-range');
+  });
+}
 
 function requestTimeEdit(cue,operation,value){
   const plan=planCueTimeEdit(cue,operation,value);
@@ -971,7 +1042,7 @@ sublist?.addEventListener?.('mousedown', e => {
   const _alreadySel = _noMod && State.selectedId === c.id && State.selectedIds.length === 1;
   const _pt = Media.displayTime();
   const _ptInside = _alreadySel && c.timed !== false && _pt >= c.start && _pt <= c.end;
-  selectCue(c.id, { additive: e.ctrlKey || e.metaKey, range: e.shiftKey, seek: _noMod && !_ptInside, pointer: true });
+  selectCue(c.id, { additive: e.ctrlKey || e.metaKey, range: e.shiftKey, seek: _noMod && !_ptInside, pointer: true, alignPlayhead: _noMod });
 });
 
 sublist?.addEventListener?.('dblclick', async e => {
@@ -1201,7 +1272,7 @@ function applyTrackStylePlan(track, cues, desiredStyle, preserveKeys = []) {
 
 export { 
   subtitleRow, refreshSearchHighlights,
-  renderSubList, renderCheckPanel, renderSubRow, filteredSubtitleCues, selectCue, selectCueSingle, commitCueTimeEdit, refreshSelectionUI, updateTlSel, formatSubSelectionText, formatSubSelectionHTML,
+  renderSubList, renderCheckPanel, renderSubRow, filteredSubtitleCues, selectCue, selectCueSingle, jumpToSubtitleNumber, bindSubtitleJumpInput, commitCueTimeEdit, refreshSelectionUI, updateTlSel, formatSubSelectionText, formatSubSelectionHTML,
   addCue, addCueRelative, deleteSelectedWithPrompt as deleteSelected, deleteSelectedWithPrompt, deleteCue, clearSelectedCuesTime, sortCues, shiftTextsDown, shiftTextsUp,
   enterSwapMode, cancelSwapMode, swapAdjacentCues, mergeAdjacentCues, trimTrackSpaces,
   searchUpdate, searchNav, searchReplace, updateSearchCount, searchSelectAll, openInlineTimeEdit, refreshStyleSummaries,

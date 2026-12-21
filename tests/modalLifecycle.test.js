@@ -355,4 +355,87 @@ describe('modal lifecycle ownership', () => {
     expect(document.getElementById('toast').textContent).toBe('');
     expect(window.subtool.cacheInfo).toHaveBeenCalledOnce();
   });
+
+  it('字幕檢查浮動視窗支援八向自訂拉長縮短、固定對邊、記憶尺寸與雙擊重設', () => {
+    const key = 'test_panel_size_checkPanel';
+    localStorage.removeItem(key);
+    Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true });
+
+    const panel = document.createElement('div');
+    panel.id = 'checkPanel';
+    panel.className = 'float-panel check-float-panel show';
+    document.body.append(panel);
+
+    let box = { left: 700, top: 100, width: 440, height: 500 };
+    panel.getBoundingClientRect = () => ({
+      left: box.left,
+      top: box.top,
+      right: box.left + box.width,
+      bottom: box.top + box.height,
+      width: box.width,
+      height: box.height,
+    });
+    const syncBoxFromStyle = () => {
+      if (panel.style.left && panel.style.left !== 'auto') box.left = parseFloat(panel.style.left);
+      if (panel.style.top && panel.style.top !== 'auto') box.top = parseFloat(panel.style.top);
+      if (panel.style.width) box.width = parseFloat(panel.style.width);
+      if (panel.style.height) box.height = parseFloat(panel.style.height);
+    };
+
+    ui.bindOverlayResize(panel, { minWidth: 340, minHeight: 200, storageKey: key });
+    expect(panel.querySelectorAll('.fp-resize-handle')).toHaveLength(8);
+
+    const dispatch = (el, type, clientX, clientY) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(ev, { clientX, clientY, button: 0, pointerId: 1, isPrimary: true });
+      el.dispatchEvent(ev);
+      syncBoxFromStyle();
+    };
+
+    // 1. 向下拉長 160px（s 把手）
+    const south = panel.querySelector('.fp-resize-s');
+    dispatch(south, 'pointerdown', 900, 600);
+    expect(panel.classList.contains('is-resizing')).toBe(true);
+    dispatch(south, 'pointermove', 900, 760);
+    dispatch(south, 'pointerup', 900, 760);
+    expect(panel.classList.contains('is-resizing')).toBe(false);
+    expect(box.height).toBe(660);
+    expect(box.top).toBe(100);
+
+    // 2. 向上縮短 300px（n 把手：下緣 760 應固定不動）
+    const north = panel.querySelector('.fp-resize-n');
+    dispatch(north, 'pointerdown', 900, 100);
+    dispatch(north, 'pointermove', 900, 400);
+    dispatch(north, 'pointerup', 900, 400);
+    expect(box.top).toBe(400);
+    expect(box.height).toBe(360);
+    expect(box.top + box.height).toBe(760);
+
+    // 3. 向左拉寬 120px（w 把手：右緣 1140 應固定不動）並確認寫入 localStorage
+    const west = panel.querySelector('.fp-resize-w');
+    dispatch(west, 'pointerdown', 700, 500);
+    dispatch(west, 'pointermove', 580, 500);
+    dispatch(west, 'pointerup', 580, 500);
+    expect(box.left).toBe(580);
+    expect(box.width).toBe(560);
+    expect(box.left + box.width).toBe(1140);
+    expect(JSON.parse(localStorage.getItem(key))).toEqual({ width: 560, height: 360 });
+
+    // 4. 新面板綁定同一個 storageKey 應自動還原記憶的寬高
+    const reopened = document.createElement('div');
+    reopened.className = 'float-panel check-float-panel show';
+    document.body.append(reopened);
+    ui.bindOverlayResize(reopened, { minWidth: 340, minHeight: 200, storageKey: key });
+    expect(reopened.style.width).toBe('560px');
+    expect(reopened.style.height).toBe('360px');
+    expect(reopened.dataset.userResized).toBe('1');
+
+    // 5. 雙擊右下角握把應重設回預設大小並清除儲存
+    reopened.querySelector('.fp-resize-se').dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    expect(reopened.style.width).toBe('');
+    expect(reopened.style.height).toBe('');
+    expect(reopened.dataset.userResized).toBeUndefined();
+    expect(localStorage.getItem(key)).toBeNull();
+  });
 });

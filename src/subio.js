@@ -1,10 +1,10 @@
 import { State, IS_DESKTOP, DESK, setFps, snapFps, getFpsRevision, newTrack, syncTrackCount, newId, deselect } from './state.js';
 import { $, isTextEntry } from './dom.js';
-import { secToEncore, snapTimeToFrame, getExactFps, fmtClock } from './time.js';
+import { secToEncore, encoreToSec, snapTimeToFrame, getExactFps, fmtClock } from './time.js';
 import { setStatus, showToast, openModal, closeModal } from './ui.js';
 import { History, recordHistory } from './history.js';
 import { sortCues, trackLocked, cuesTrackLocked, subtitleTimeOnFrame, shiftCueTimes, snapCueToFrames, snapAllCuesToFrames, snapshotProvisionalCueEnds, snapshotTimelineDuration } from './subtitle-model.js';
-import { renderASS, SubFormats } from './formats.js';
+import { renderASS, SubFormats, inspectEncoreFrameRateOverflow } from './formats.js';
 import { drawTimeline, layoutTimeline } from './timeline-renderer.js';
 import { emit } from './events.js';
 import { prepareSubtitleFileExport } from './subtitle-file-export.js';
@@ -861,20 +861,153 @@ function _askFpsModal(defaultValue = '29.97', detectedSubtoolAss = false, owns=(
   });
 }
 
+const ENCORE_SOURCE_FPS_OPTIONS = [
+  { v: '23.976', fps: 23.976, df: false, l: '23.98' },
+  { v: '24', fps: 24, df: false, l: '24' },
+  { v: '25', fps: 25, df: false, l: '25' },
+  { v: '29.97df', fps: 29.97, df: true, l: '29.97 (Drop-frame)' },
+  { v: '29.97', fps: 29.97, df: false, l: '29.97 (Non-Drop-frame)' },
+  { v: '30', fps: 30, df: false, l: '30' },
+  { v: '50', fps: 50, df: false, l: '50' },
+  { v: '59.94df', fps: 59.94, df: true, l: '59.94 (Drop-frame)' },
+  { v: '59.94', fps: 59.94, df: false, l: '59.94 (Non-Drop-frame)' },
+  { v: '60', fps: 60, df: false, l: '60' },
+];
+
+function formatProjectFpsLabel(fps, dropFrame = false) {
+  const exact = getExactFps(fps || 25);
+  if (Math.abs(exact - 24000 / 1001) < 0.01) return '23.98 fps';
+  if (Math.abs(exact - 30000 / 1001) < 0.01) return dropFrame ? '29.97 (DF) fps' : '29.97 (NDF) fps';
+  if (Math.abs(exact - 60000 / 1001) < 0.01) return dropFrame ? '59.94 (DF) fps' : '59.94 (NDF) fps';
+  return `${Math.round(exact)} fps`;
+}
+
+function convertParsedCuesToGrid(parsed, targetFps, targetDropFrame = false) {
+  const exactTarget = getExactFps(targetFps || 25);
+  const minDur = 1 / exactTarget;
+  for (const cue of parsed) {
+    if (cue.timed === false) continue;
+    const start = snapTimeToFrame(Math.max(0, Number(cue.start) || 0), targetFps, targetDropFrame);
+    let end = snapTimeToFrame(Math.max(0, Number(cue.end) || 0), targetFps, targetDropFrame);
+    if (end < start + minDur - 1e-9) end = snapTimeToFrame(start + minDur, targetFps, targetDropFrame);
+    cue.start = start;
+    cue.end = end;
+  }
+  return parsed;
+}
+
+function _askHigherFpsConvertModal(overflow, targetGrid, owns = () => true) {
+  const targetExact = getExactFps(targetGrid.fps || 25);
+  const targetLabel = formatProjectFpsLabel(targetGrid.fps, targetGrid.dropFrame);
+  const candidates = ENCORE_SOURCE_FPS_OPTIONS.filter(
+    o => Math.round(getExactFps(o.fps)) >= overflow.maxHigherFrame && getExactFps(o.fps) > targetExact + 0.01,
+  );
+  if (!candidates.length) return Promise.resolve({ mode: 'keep' });
+
+  const pickDefault = () => {
+    if (overflow.maxHigherFrame <= 30) {
+      if (overflow.hasDropFrameSemicolon && candidates.some(o => o.v === '29.97df')) return '29.97df';
+      if (candidates.some(o => o.v === '29.97')) return '29.97';
+      if (candidates.some(o => o.v === '30')) return '30';
+    } else {
+      if (overflow.hasDropFrameSemicolon && candidates.some(o => o.v === '59.94df')) return '59.94df';
+      if (candidates.some(o => o.v === '59.94')) return '59.94';
+      if (candidates.some(o => o.v === '60')) return '60';
+    }
+    return candidates[0].v;
+  };
+  const defaultVal = pickDefault();
+  const opts = candidates.map(o => `<option value="${o.v}"${o.v === defaultVal ? ' selected' : ''}>${o.l}</option>`).join('');
+  const maxFrameStr = String(overflow.maxHigherFrame).padStart(2, '0');
+
+  return new Promise(resolve => {
+    let done = false;
+    const cancel = () => { if (done) return; done = true; resolve(null); };
+    const finish = result => {
+      if (done || !session.isCurrent()) return;
+      done = true;
+      session.close({ committed: true });
+      resolve(owns() ? result : null);
+    };
+
+    const renderPreview = selectedVal => {
+      const box = $('importSourceFpsPreview');
+      if (!box) return;
+      const opt = candidates.find(o => o.v === selectedVal) || candidates[0];
+      if (!overflow.sample || !opt) { box.textContent = ''; return; }
+      const srcStart = encoreToSec(overflow.sample.startTc, opt.fps, opt.df);
+      const srcEnd = encoreToSec(overflow.sample.endTc, opt.fps, opt.df);
+      const minDur = 1 / targetExact;
+      const convStart = snapTimeToFrame(Math.max(0, srcStart), targetGrid.fps, targetGrid.dropFrame);
+      let convEnd = snapTimeToFrame(Math.max(0, srcEnd), targetGrid.fps, targetGrid.dropFrame);
+      if (convEnd < convStart + minDur - 1e-9) convEnd = snapTimeToFrame(convStart + minDur, targetGrid.fps, targetGrid.dropFrame);
+      const dstStartTc = secToEncore(convStart, targetGrid.fps, targetGrid.dropFrame);
+      const dstEndTc = secToEncore(convEnd, targetGrid.fps, targetGrid.dropFrame);
+      box.innerHTML = `<span>範例換算</span><b>${escapeHTML(overflow.sample.startTc)} – ${escapeHTML(overflow.sample.endTc)} → ${escapeHTML(dstStartTc)} – ${escapeHTML(dstEndTc)}</b>`;
+    };
+
+    const session = openModal('偵測到較高影格率字幕',
+      `<div class="dlg-stack">` +
+      `<p class="dlg-hint">匯入的字幕包含超出目前專案（<b>${escapeHTML(targetLabel)}</b>）的影格編號（最大 <b>:${maxFrameStr}</b>，共 <b>${overflow.overflowCount}</b> 句）。請選擇此字幕原本的 FPS，系統將自動轉換至目前專案的 ${escapeHTML(targetLabel)}：</p>` +
+      `<div class="dlg-field"><label for="importSourceFpsSel">匯入字幕原始 FPS</label><select id="importSourceFpsSel">${opts}</select></div>` +
+      `<div id="importSourceFpsPreview" class="dlg-meta"></div>` +
+      `</div>`,
+      [
+        {
+          label: '轉換並匯入', primary: true, enterDefault: true, act: () => {
+            const val = $('importSourceFpsSel')?.value || defaultVal;
+            const option = candidates.find(o => o.v === val) || candidates[0];
+            finish({ mode: 'convert', option, targetLabel });
+          },
+        },
+        { label: '略過轉換', act: () => finish({ mode: 'keep' }) },
+        { label: '取消', act: () => session.close() },
+      ],
+      { onDismiss: cancel, onReplaced: cancel },
+    );
+    subtitleImportModal = session;
+    const sel = $('importSourceFpsSel');
+    if (sel) {
+      renderPreview(sel.value);
+      sel.addEventListener('change', () => renderPreview(sel.value));
+    }
+  });
+}
+
 export async function _prepareSubtitleImport(text, kind, owns=beginSubtitleImport()) {
   const initial={fps:State.fps,dropFrame:State.dropFrame,revision:getFpsRevision()};
-  let choice=null, grid=initial;
+  let choice=null, grid=initial, convertedFrom=null;
   if (kind === 'ass') await loadFonts();
   if(!owns()) return null;
   if (!State.mediaName && kind === 'encore') {
-    const fpsVal = await _askFpsModal('29.97',false,owns);
+    const precheck = inspectEncoreFrameRateOverflow(text, 24, false);
+    const defaultFps = precheck.hasDropFrameSemicolon ? '29.97df' : '29.97';
+    const fpsVal = await _askFpsModal(defaultFps,false,owns);
     if (fpsVal === null || !owns()) return null;
     choice=fpsVal; grid=importGrid(fpsVal);
   }
+  let parseGrid = grid;
+  if (kind === 'encore') {
+    const overflow = inspectEncoreFrameRateOverflow(text, grid.fps, grid.dropFrame);
+    if (overflow.hasOverflow) {
+      const decision = await _askHigherFpsConvertModal(overflow, grid, owns);
+      if (!decision || !owns()) return null;
+      if (decision.mode === 'convert' && decision.option) {
+        parseGrid = { fps: decision.option.fps, dropFrame: decision.option.df };
+        convertedFrom = {
+          label: decision.option.l,
+          fps: decision.option.fps,
+          dropFrame: decision.option.df,
+          targetLabel: decision.targetLabel,
+        };
+      }
+    }
+  }
   let parsed;
-  try { parsed = _parseSubtitleText(text, kind,grid); }
+  try { parsed = _parseSubtitleText(text, kind, parseGrid); }
   catch (e) { showToast('解析失敗：' + e.message,'error'); return null; }
   if (_parsedSubtitleCount(parsed) === 0) { showToast('未解析到字幕（檢查格式/編碼）','error'); return null; }
+  if (convertedFrom) convertParsedCuesToGrid(parsed, grid.fps, grid.dropFrame);
   if (!State.mediaName && kind !== 'encore') {
     const sourceFps = _subtoolFpsValue(parsed);
     const fpsVal = await _askFpsModal(sourceFps || '29.97', !!sourceFps,owns);
@@ -882,7 +1015,7 @@ export async function _prepareSubtitleImport(text, kind, owns=beginSubtitleImpor
     choice=fpsVal; grid=importGrid(fpsVal);
   }
   // 選定的 FPS 只供本次解析／plan 使用；取消不必回寫或還原 live 格網。
-  subtitleImportDrafts.set(parsed,{choice,grid,isCurrent:()=>getFpsRevision()===initial.revision
+  subtitleImportDrafts.set(parsed,{choice,grid,convertedFrom,isCurrent:()=>getFpsRevision()===initial.revision
     && State.fps===initial.fps && State.dropFrame===initial.dropFrame});
   return parsed;
 }
@@ -905,9 +1038,12 @@ export function _openImportModal(title, parsed, kind, owns=Project.captureWorksp
     ? assImportPreview.trackPatch.name : (kind.toUpperCase() + ' 字幕');
   const presets = getAllPresets();
   const presetOpts = '<option value="">— 不套用自訂樣式 —</option>' + presets.map(p => `<option value="${escapeHTML(presetIdentity(p))}">${escapeHTML(p.group ? p.group+' / '+p.name : p.name)}</option>`).join('');
+  const convertedNotice = draft?.convertedFrom
+    ? `<p id="subtitleImportFpsConverted" class="dlg-hint">已將匯入字幕從 <b>${escapeHTML(draft.convertedFrom.label)} fps</b> 自動轉換至目前專案 <b>${escapeHTML(draft.convertedFrom.targetLabel)}</b>。</p>`
+    : '';
   const styleControl = hasRoundTripMetadata
     ? `<p class="dlg-hint">${assImportPreview.sourceTrackCount > 1 ? '偵測到 SUB Tool ASS：保留原時間與樣式，合併到所選目的軌。' : '偵測到 SUB Tool ASS：自動還原原軌道與逐句樣式。'}${assImportPreview.usedFrameTiming ? '' : '（FPS 不同，依秒數匯入）'}</p>`
-    : `${assImportPreview?.usedLegacyTiming ? '<p class="dlg-hint">偵測到舊版 SUB Tool ASS：依目前 FPS 修正一格偏移。</p>' : ''}<div class="dlg-field"><label for="importPresetSel">套用樣式</label><select id="importPresetSel">${presetOpts}</select></div>`;
+    : `${assImportPreview?.usedLegacyTiming ? '<p class="dlg-hint">偵測到舊版 SUB Tool ASS：依目前 FPS 修正一格偏移。</p>' : ''}${convertedNotice}<div class="dlg-field"><label for="importPresetSel">套用樣式</label><select id="importPresetSel">${presetOpts}</select></div>`;
   
   const session=openModal(title,
     `<div class="dlg-stack">` +
@@ -987,7 +1123,9 @@ export function _openImportModal(title, parsed, kind, owns=Project.captureWorksp
           ? `匯入 ${newCues.length} 條字幕（來源 FPS 不同，已依秒數轉換）`
           : importPlan?.usedLegacyTiming
             ? `匯入 ${newCues.length} 條字幕（已修正舊版 ASS 的一格偏移）`
-            : `匯入 ${newCues.length} 條字幕`)+issueSummary);
+            : draft?.convertedFrom
+              ? `匯入 ${newCues.length} 條字幕（已從 ${draft.convertedFrom.label} fps 轉換至 ${draft.convertedFrom.targetLabel}）`
+              : `匯入 ${newCues.length} 條字幕`)+issueSummary);
         };
         const removed=append?[]:State.cues.filter(cue=>(cue.track||0)===+selVal);
         if(removed.length){

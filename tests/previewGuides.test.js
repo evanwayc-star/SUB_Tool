@@ -7,6 +7,8 @@ import {
   describePreviewGuidesSummary,
   buildMpvPreviewGuideEvents,
 } from '../src/preview-guides.js';
+import { renderASS } from '../src/formats.js';
+import { assPlayResX, ASS_PLAY_RES } from '../src/substyle.js';
 
 const require = createRequire(import.meta.url);
 const { mergeRendererConfig } = require('../electron/ipc-guards.js');
@@ -81,6 +83,44 @@ describe('preview-guides 播放器安全框與遮幅參考線', () => {
     expect(lines.some(line => line.includes('m 639 0 l 641 0'))).toBe(true);
     // 字幕基準線 Y=85% -> round(0.85 * 1080) = 918
     expect(lines.some(line => line.includes('m 0 917 l 1920 917 l 1920 919 l 0 919'))).toBe(true);
+  });
+
+  it('安全框檢視關閉時仍常駐 100% 藍色畫布外框，且不輸出其他參考線；多比例畫布依 PlayResX 貼齊邊界', () => {
+    const offLines = buildMpvPreviewGuideEvents({
+      guides: {
+        ...DEFAULT_PREVIEW_GUIDES,
+        frame100: false,
+        thirdsGrid: true,
+        aspectRatio: '2.39:1',
+        subtitleBaseline: true,
+      },
+      enabled: false,
+      safeEnd: '1:00:00.00',
+      canvasWidth: 2048,
+      canvasHeight: 858,
+    });
+
+    // 2048x858 對應 PlayResX = round(1080 * 2048 / 858) = 2578
+    expect(offLines).toHaveLength(1);
+    expect(offLines[0]).toContain(',subtool_guide,');
+    expect(offLines[0]).toContain('\\3c&HFFA300&');
+    expect(offLines[0]).toContain('m 2 2 l 2576 2 l 2576 1078 l 2 1078');
+
+    // renderASS 也必須沿用呼叫端傳入的 vww/vwh，讓寬銀幕或直式專案的 PlayResX 與安全框幾何一致
+    const wideAss = renderASS([], { fps: 24, vww: assPlayResX(2048, 858), vwh: ASS_PLAY_RES.y });
+    expect(wideAss).toContain('PlayResX: 2578');
+    expect(wideAss).toContain('PlayResY: 1080');
+
+    const verticalLines = buildMpvPreviewGuideEvents({
+      guides: DEFAULT_PREVIEW_GUIDES,
+      enabled: false,
+      safeEnd: '1:00:00.00',
+      canvasWidth: 1080,
+      canvasHeight: 1920,
+    });
+    // 1080x1920 對應 PlayResX = round(1080 * 1080 / 1920) = 608
+    expect(verticalLines).toHaveLength(1);
+    expect(verticalLines[0]).toContain('m 2 2 l 606 2 l 606 1078 l 2 1078');
   });
 
   it('摘要文字清楚反映目前啟用的參考線組合', () => {

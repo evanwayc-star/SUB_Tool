@@ -42,7 +42,7 @@ import { renderPointerSeekControl, requestPointerSeek, timeToX, xToTime, snapTar
 import { getAsrSession, onAsrSessionChange } from './speech-recognition-session.js';
 import { getScreenTextSession, onScreenTextSessionChange } from './screen-text-session.js';
 import { initSceneCutPanel, renderSceneCutPanel } from './scene-cut-panel.js';
-import { togglePanel, bindOverlayDrag, keepPanelInViewport, renderQueueMonitorIndicator, renderAsrIndicator, bindScreenTextIndicator, renderProjectIdentity, renderCurrentTimecode, bindAudioEffectStatusView } from './ui.js';
+import { togglePanel, bindOverlayDrag, bindOverlayResize, keepPanelInViewport, renderQueueMonitorIndicator, renderAsrIndicator, bindScreenTextIndicator, renderProjectIdentity, renderCurrentTimecode, bindAudioEffectStatusView } from './ui.js';
 import { State, syncTrackCount, FPS_SET, snapFps, setFps, ensureTrackCount, trackVisible, videoTrackVisible, newId, DESK, IS_DESKTOP, isSel, cueSuffix, loadConfig, saveConfig, loadKeys, saveKeys, clearSelection, setSelection, deselect } from './state.js';
 import { Media, Wave } from './media.js';
 import { bindMediaIntakeView, handleMediaIntakeProgress } from './media-intake-view.js';
@@ -51,7 +51,7 @@ import { bindPreviewStatusView, bindProxyStatusView } from './preview-status-vie
 import { renderProjectCanvasButton } from './project-canvas-preview.js';
 import { AudioRouting } from './audio-routing.js';
 import { RULER_H, ROW_H, tracksTop, tracksScrollTop, viewportW, layoutTimeline, drawRuler, niceStep, fmtTick, drawWave, renderTrackRows, renderCueBlocks, trackFromY, addTrack, removeTrack, moveSelectedToTrack, updatePlayhead, drawTimeline, setZoom, zoomFit, zoomFitVideo, refreshTrackGutterActive, refreshClipEffectBadges } from './timeline-renderer.js';
-import { renderSubList, renderCheckPanel, renderSubRow, selectCue, selectCueSingle, refreshSelectionUI, updateTlSel, deleteSelected, refreshStyleSummaries, updateSearchCount, refreshSearchHighlights, subtitleRow, applyCueStylePatch } from './subtitles.js';
+import { renderSubList, renderCheckPanel, renderSubRow, selectCue, selectCueSingle, bindSubtitleJumpInput, refreshSelectionUI, updateTlSel, deleteSelected, refreshStyleSummaries, updateSearchCount, refreshSearchHighlights, subtitleRow, applyCueStylePatch } from './subtitles.js';
 import { addCue, addCueRelative, deleteCue, sortCues, trimTrackSpaces, snapAllCuesToFrames, hasActiveCueEdit } from './subtitle-model.js';
 import { searchUpdate, searchNav, searchReplace, searchSelectAll, setSelectCueHandler } from './subtitle-search.js';
 import { initRecentProjects } from './recent-projects.js';
@@ -73,9 +73,8 @@ import { toASSFromState } from './subio.js';
 import { parseTimecodeInput, setupTimecodeInput } from './tcparse.js';
 import { imageBoxOnStage, fadeAlphaAtTimeline } from './image-compositor-engine.js'; // 圖片疊層幾何與淡入淡出：三路共用同一份規格
 import { initPresetLibrary } from './preset-library.js';
-import { renderSeekBar } from './timeline-interaction-engine.js';
+import { renderSeekBar, renderExportRangeIndicators, setTimelineToolbarCollapsed, toggleTimelineToolbar } from './timeline-interaction-engine.js';
 import { on, emit } from './events.js';
-import { setTimelineToolbarCollapsed, toggleTimelineToolbar } from './timeline-interaction-engine.js';
 
 if (typeof __APP_VERSION__ !== 'undefined') {
   const el = document.getElementById('appVersion');
@@ -97,6 +96,7 @@ video.addEventListener('progress',()=>previewStatusView.update());
    各模組只 emit、不再反向 import app.js，藉此切斷雙向相依。
    （函式宣告會被 hoist，於此處註冊安全；emit 為同步呼叫，語意不變。） */
 on('render:all', ()=>{ renderAll(); renderSceneCutPanel(); });
+on('render:exportRange', renderExportRange);
 on('project:identity', identity => { renderProjectIdentity(identity); renderSceneCutPanel(); });
 renderProjectIdentity(Project.identity());
 on('render:videoSub', renderVideoSub);
@@ -133,6 +133,23 @@ on('action', doAction);
 // 原生視窗讓位／回歸時，來源提示也須改讀目前可見的 presenter。
 on('mpv:sync', ()=>{_syncMpvPanel();updatePreviewViews();});
 on('history:record', recordHistory); // 供 media.js 等低階模組記錄歷史（避免 media→history 循環相依）
+on('history:inspect', target => {
+  if (!target) return;
+  const { index, label, cueId, time } = target;
+  if (cueId && State.cues.some(c => c.id === cueId)) {
+    selectCue(cueId, { seek: true, pointer: true, alignPlayhead: true, revealBlock: 'center' });
+    setStatus(`檢視動作 #${index}：${label}（未還原）`, '');
+    return;
+  }
+  if (Number.isFinite(time)) {
+    requestPointerSeek(time);
+    emit('playhead:align');
+    emit('render:videoSub');
+    setStatus(`檢視動作 #${index}：${label}（未還原）`, '');
+    return;
+  }
+  setStatus(`動作 #${index}「${label}」不對應單一字幕位置；若要還原請按右側「恢復」`, '');
+});
 on('project:relinkBrowserMedia', (generation, projectRestore)=>{
   void Commands.run('open-media', { relink: { generation, plan: projectRestore } })
     .catch(error=>console.warn('relink browser project media:',error));
@@ -159,6 +176,13 @@ on('fps:changed', ()=>{
 });
 on('duration:display', renderDurationReadout);
 
+function renderExportRange(){
+  renderExportRangeIndicators({
+    seekBar: $('seekBar'),
+    statusEl: $('previewExportRange'),
+  });
+}
+
 function renderDurationReadout(){
   // FPS-SYNC：總長度的時碼仍由 encoreParts/秒→格唯一入口產生。
   // 29.97 NDF 數影格，兩小時約比實際經過時間少 7 秒；另列牆鐘長度避免誤判截短。
@@ -171,6 +195,7 @@ function renderDurationReadout(){
   duration.title=showClock
     ? `29.97 NDF 時碼是影格編號；實際片長 ${fmtClock(State.duration)}。可在上方 FPS 選擇 29.97 (DF) 讓時碼接近實際時間。`
     : '時間軸總長度時碼';
+  renderExportRange();
 }
 
 /* ============================================================================
@@ -204,7 +229,7 @@ function renderDurationReadout(){
 
 /* ===== 9. UI 接線 / 渲染 / 初始化 ==================================== */
 let syncPresetDraft = () => {};
-function renderAll(){ syncPresetDraft(); renderSubList(); renderCueBlocks(); renderVideoSub(); updateTlSel(); refreshMpvSubs(); }
+function renderAll(){ syncPresetDraft(); renderSubList(); renderCueBlocks(); renderVideoSub(); updateTlSel(); renderExportRange(); refreshMpvSubs(); }
 /* render:trackStyle 的訂閱在上面（第 78 行附近），這裡曾經【又註冊一次】。
    events.js 的 on() 是 push、不去重，所以每次 emit 都會把整個樣式面板
    （含 preset 的 <optgroup> DOM）重建兩遍——選取一變更就發生，完全無徵兆。
@@ -454,7 +479,8 @@ function initUI(){
   // 搜尋 → 字幕選取是 UI 接線；待模組初始化完成後再註冊，避免循環載入時回寫 TDZ。
   setSelectCueHandler(selectCue);
   // 軌道切換下拉
-  $('listTrackSel').addEventListener('change',e=>{ State.listTrack=+e.target.value; deselect('sub'); $('stSel').textContent=''; searchUpdate(); renderSubList(); StylePanelController.renderTrackStyle(); refreshSelectionUI(); refreshTrackGutterActive(); });
+  $('listTrackSel').addEventListener('change',e=>{ State.listTrack=+e.target.value; deselect('sub'); $('stSel').textContent=''; const jump=$('subJumpInput'); if(jump){ jump.value=''; jump.classList.remove('out-of-range'); } searchUpdate(); renderSubList(); StylePanelController.renderTrackStyle(); refreshSelectionUI(); refreshTrackGutterActive(); });
+  bindSubtitleJumpInput($('subJumpInput'));
   const sf = $('subStyleFilter');
   if (sf) {
     sf.addEventListener('change', () => { deselect('sub'); $('stSel').textContent=''; renderSubList(); refreshSelectionUI({preventScroll:true}); });
@@ -563,7 +589,8 @@ function initUI(){
     }catch(_){}
   };
   const dragSplit=(handle,onMove)=>{ handle.addEventListener('mousedown',e=>{ e.preventDefault();
-    const mv=ev=>onMove(ev); const up=()=>{document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);drawTimeline();saveLayout();};
+    handle.classList.add('dragging');
+    const mv=ev=>onMove(ev); const up=()=>{handle.classList.remove('dragging');document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);drawTimeline();saveLayout();};
     document.addEventListener('mousemove',mv); document.addEventListener('mouseup',up); }); };
   const right=$('rightPanel'), tl=$('timelinePanel');
   dragSplit($('splitV'),ev=>{ right.style.width=clamp(window.innerWidth-ev.clientX-3,220,window.innerWidth-360)+'px'; });
@@ -572,8 +599,9 @@ function initUI(){
   { const sp=$('tlGutterSplitter'), gt=$('tlGutter');
     if(sp&&gt){ let sx=0,sw=0;
       sp.addEventListener('mousedown',e=>{ e.preventDefault(); sx=e.clientX; sw=gt.offsetWidth;
+        sp.classList.add('dragging');
         const mv=ev=>{ gt.style.width=clamp(sw+(ev.clientX-sx),60,360)+'px'; drawTimeline(); };
-        const up=()=>{ document.removeEventListener('mousemove',mv); document.removeEventListener('mouseup',up); saveLayout(); };
+        const up=()=>{ sp.classList.remove('dragging'); document.removeEventListener('mousemove',mv); document.removeEventListener('mouseup',up); saveLayout(); };
         document.addEventListener('mousemove',mv); document.addEventListener('mouseup',up); });
     }
   }
@@ -703,6 +731,9 @@ function initExtras(){
   document.querySelectorAll('.float-panel').forEach(panel=>{
     const head=panel.querySelector('.fp-head');
     if(head) bindOverlayDrag(panel,head);
+    if(panel.id==='checkPanel'){
+      bindOverlayResize(panel,{minWidth:340,minHeight:200,storageKey:'subtool_panel_size_checkPanel'});
+    }
     panel.addEventListener('keydown',e=>{
       if(e.key!=='Escape'||e.isComposing||e.keyCode===229)return;
       e.preventDefault();

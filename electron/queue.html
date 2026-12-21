@@ -900,9 +900,9 @@
           const totalS = etaS == null ? null : elS + etaS;
           metaText = '';
           timingHtml = `<div class="job-timing">
+            <span class="job-timing-item">預計 <b>${fmt(totalS)}</b></span>
             <span class="job-timing-item">已 <b>${fmt(elS)}</b></span>
             <span class="job-timing-item">剩 <b>${fmt(etaS)}</b></span>
-            <span class="job-timing-item">預計 <b>${fmt(totalS)}</b></span>
           </div>`;
         } else if (job.status === 'stopping') {
           metaText = '正在結束轉碼…';
@@ -1088,7 +1088,7 @@
       card.querySelector('.progress-bar-fill').style.width = `${bounded}%`;
       const elapsed = Math.floor(finiteNumber(job.elapsedMs) / 1000);
       const remaining = job.etaS != null && Number.isFinite(Number(job.etaS)) && Number(job.etaS) >= 0 ? Math.floor(Number(job.etaS)) : null;
-      const values = [elapsed, remaining, remaining == null ? null : elapsed + remaining];
+      const values = [remaining == null ? null : elapsed + remaining, elapsed, remaining];
       card.querySelectorAll('.job-timing b').forEach((node, index) => { node.textContent = fmt(values[index]); });
     }
 

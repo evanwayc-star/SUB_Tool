@@ -154,6 +154,24 @@ describe('mpv 暫存檔所有權', () => {
       expect(commands.filter(c => c[0] === 'set_property' && c[1] === 'sid')).toEqual([]);
     } finally { await host.disposeAndWait(); fs.rmSync(dir,{recursive:true,force:true}); }
   });
+  it('lavfi-complex 使外掛字幕軌失去 selected 且無其他字幕軌選取時，先重置 sid 再 sub-reload', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mpv-subtitle-lavfi-recover-'));
+    const { host, commands, tracks } = setup(dir);
+    try {
+      const { sourceSessionId } = await host.launch({ src: 'movie.mp4' });
+      expect(await host.setSubtitles('initial', sourceSessionId)).toBe(true);
+      // 模擬 mpv 變更 lavfi-complex 後把外掛字幕軌 selected 清為 false 且沒有其他軌被選取
+      tracks[0].selected = false;
+      expect(await host.setSubtitles('with-safe-frame', sourceSessionId)).toBe(true);
+      const subCmds = commands.filter(c => (c[0] === 'set_property' && c[1] === 'sid') || c[0] === 'sub-reload');
+      expect(subCmds).toEqual([
+        ['set_property', 'sid', 'no'],
+        ['set_property', 'sid', 1],
+        ['sub-reload', 1],
+      ]);
+      expect(fs.readFileSync(tracks[0]['external-filename'], 'utf8')).toBe('with-safe-frame');
+    } finally { await host.disposeAndWait(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
   it('mpv 拒絕重載但軌仍存在時重查 ID 再試；連續失敗不誤報成功或重複加軌', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mpv-subtitle-retry-'));
     let failures = 1;

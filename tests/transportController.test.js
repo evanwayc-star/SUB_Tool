@@ -220,19 +220,44 @@ describe('TransportController 與 FPS/時碼不變量', () => {
     expect(result.targetTime).toBeCloseTo(expected, 8);
   });
 
-  it('I3: setExportIn 與 setExportOut 寫入之時間經 snapTimeToFrame 吸附格網', () => {
-    vi.spyOn(Media, 'displayTime').mockReturnValue(5.00123);
+  it('I3: setExportIn 與 setExportOut 寫入之時間經 snapTimeToFrame 吸附格網，並同步更新 seekBar 範圍與狀態列長度', () => {
+    document.body.innerHTML += '<span id="previewExportRange" hidden></span>';
     State.fps = 25;
+    State.dropFrame = false;
+    State.duration = 20;
+    const seekBar = document.getElementById('seekBar');
+    const rangeEl = document.getElementById('previewExportRange');
 
+    vi.spyOn(Media, 'displayTime').mockReturnValue(5.00123);
     setExportIn();
     expect(State.exportIn).toBe(snapTimeToFrame(5.00123, 25, false));
+    expect(seekBar.style.getPropertyValue('--seek-export-range')).toContain('25.0000%');
+    expect(seekBar.style.getPropertyValue('--seek-export-range')).toContain('100.0000%');
+    expect(seekBar.style.getPropertyValue('--seek-export-ticks')).toContain('25.0000%');
+    expect(rangeEl.hidden).toBe(false);
+    expect(rangeEl.textContent).toBe('範圍長度 00:00:15:00');
 
     vi.spyOn(Media, 'displayTime').mockReturnValue(8.77777);
     setExportOut();
-    expect(State.exportOut).toBe(snapTimeToFrame(8.77777, 25, false));
+    const snappedOut = snapTimeToFrame(8.77777, 25, false);
+    expect(State.exportOut).toBe(snappedOut);
+    expect(seekBar.style.getPropertyValue('--seek-export-range')).toContain('25.0000%');
+    expect(seekBar.style.getPropertyValue('--seek-export-ticks')).toContain('43.8000%');
+    expect(rangeEl.textContent).toBe(`範圍長度 ${secToEncore(snappedOut - 5, 25, false)}`);
+    expect(rangeEl.classList.contains('invalid')).toBe(false);
+
+    // Out <= In 時顯示無效範圍提示
+    vi.spyOn(Media, 'displayTime').mockReturnValue(3);
+    setExportOut();
+    expect(rangeEl.textContent).toBe('In/Out 範圍無效');
+    expect(rangeEl.classList.contains('invalid')).toBe(true);
 
     clearExport();
     expect(State.exportIn).toBeNull();
     expect(State.exportOut).toBeNull();
+    expect(seekBar.style.getPropertyValue('--seek-export-range')).toBe('');
+    expect(seekBar.style.getPropertyValue('--seek-export-ticks')).toBe('');
+    expect(rangeEl.hidden).toBe(true);
+    expect(rangeEl.textContent).toBe('');
   });
 });

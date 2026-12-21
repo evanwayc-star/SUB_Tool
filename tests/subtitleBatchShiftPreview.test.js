@@ -116,7 +116,11 @@ describe('batch subtitle shifts and preview work', () => {
     expect(History.stack).toHaveLength(2);
     expect(bridge.subSet).toHaveBeenCalledTimes(1);
     const [ass,,clock] = bridge.subSet.mock.calls[0];
-    const dialogue = ass.split(/\r?\n/).filter(line=>line.startsWith('Dialogue:'));
+    const allDialogue = ass.split(/\r?\n/).filter(line=>line.startsWith('Dialogue:'));
+    const guideDialogue = allDialogue.filter(line=>line.includes(',subtool_guide,'));
+    const dialogue = allDialogue.filter(line=>!line.includes(',subtool_guide,'));
+    expect(guideDialogue).toHaveLength(1);
+    expect(guideDialogue[0]).toContain('\\3c&HFFA300&');
     expect(dialogue).toHaveLength(80);
     for (const [index,line] of dialogue.entries()) {
       const [,start,end] = line.split(',');

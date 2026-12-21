@@ -70,7 +70,8 @@ describe('佇列更新與讀取恢復', () => {
     expect(document.activeElement === stop).toBe(true);
     expect(card.querySelector('[role="progressbar"]').getAttribute('aria-valuenow')).toBe('42.0');
     expect(card.querySelector('.job-status').textContent).toContain('42.0%');
-    expect([...card.querySelectorAll('.job-timing b')].map(node => node.textContent)).toEqual(['00:12', '00:18', '00:30']);
+    expect([...card.querySelectorAll('.job-timing .job-timing-item')].map(node => node.textContent.trim())).toEqual(['預計 00:30', '已 00:12', '剩 00:18']);
+    expect([...card.querySelectorAll('.job-timing b')].map(node => node.textContent)).toEqual(['00:30', '00:12', '00:18']);
     stop.click();
     expect(queueAPI.stopJob).toHaveBeenCalledExactlyOnceWith('running');
   });

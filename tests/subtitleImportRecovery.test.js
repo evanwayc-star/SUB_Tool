@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SubFormats } from '../src/formats.js';
+import { SubFormats, inspectEncoreFrameRateOverflow } from '../src/formats.js';
 
 describe('部分缺少時間碼的字幕匯入', () => {
   it('Encore 保留開頭與中間無碼原文，問題附來源行數，重新匯出為未定時標記', () => {
@@ -175,5 +175,20 @@ describe('部分缺少時間碼的字幕匯入', () => {
     expect(parsed).toHaveLength(1);
     expect(parsed[0].text).toBe('保留');
     expect(parsed.issues).toMatchObject([{line:2,code:'invalid-metadata'}]);
+  });
+
+  it('inspectEncoreFrameRateOverflow 精準區分高格率字幕、進位影格與真正損壞的超大影格', () => {
+    // 24fps 專案匯入 29.97/30fps（含 :25..:29）→ 偵測超格
+    const r1 = inspectEncoreFrameRateOverflow('00:00:01:00 00:00:02:27 測試\n00:00:03:00 00:00:04:25 測試2', 24);
+    expect(r1).toMatchObject({ hasOverflow: true, projectBase: 24, maxHigherFrame: 27, overflowCount: 2, hasDropFrameSemicolon: false });
+    // 24fps 專案遇到 :24（合法進位）→ 不誤判為高格率
+    const r2 = inspectEncoreFrameRateOverflow('00:00:55:24 00:00:59:24 合法進位', 24);
+    expect(r2.hasOverflow).toBe(false);
+    // 真正損壞的影格（> 60，如 :99）→ 不誤判為高格率字幕
+    const r3 = inspectEncoreFrameRateOverflow('00:00:01:99 00:00:02:00 損壞', 24);
+    expect(r3.hasOverflow).toBe(false);
+    // 分號 DF 偵測
+    const r4 = inspectEncoreFrameRateOverflow('00:01:00;28 00:01:02;10 DF字幕', 23.976);
+    expect(r4).toMatchObject({ hasOverflow: true, maxHigherFrame: 28, hasDropFrameSemicolon: true });
   });
 });

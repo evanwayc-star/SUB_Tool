@@ -395,6 +395,155 @@ function enhanceSubtitleRgbaRect(image, rect, mode = 'stroke') {
   return { data: out, width: w, height: h };
 }
 
+const MIN_SUBTITLE_DET_HEIGHT = 256;
+
+/**
+ * 針對使用者「畫面框選」產生的薄長條裁切區塊（例如 1163×112），以頂底邊緣像素複製補齊垂直高度至 >= 256px：
+ * 1. 避免 DBNet stride-32 FPN 在極薄高度下發生感受野塌縮（漏抓整句字幕）
+ * 2. 以 C0 連續邊緣延拓取代黑／白邊填充，不在交界處製造假水平筆畫梯度
+ */
+function padRgbaForSubtitleDetector(image, minHeight = MIN_SUBTITLE_DET_HEIGHT) {
+  if (!image || !image.width || !image.height || image.height >= minHeight) {
+    return { image, padTop: 0 };
+  }
+  const width = image.width;
+  const origH = image.height;
+  const targetH = minHeight;
+  const padTop = Math.floor((targetH - origH) / 2);
+  const rowBytes = width * 4;
+  const padded = new Uint8Array(rowBytes * targetH);
+
+  padded.set(image.data.subarray(0, rowBytes * origH), padTop * rowBytes);
+  const topRow = image.data.subarray(0, rowBytes);
+  for (let y = 0; y < padTop; y++) {
+    padded.set(topRow, y * rowBytes);
+  }
+  const bottomRow = image.data.subarray((origH - 1) * rowBytes, origH * rowBytes);
+  for (let y = padTop + origH; y < targetH; y++) {
+    padded.set(bottomRow, y * rowBytes);
+  }
+  return {
+    image: { data: padded, width, height: targetH },
+    padTop,
+  };
+}
+
+/**
+ * 專為影片硬字幕與區域裁切設計的 DBNet 文字框提取與反收縮（Unclip）：
+ * - 以包絡矩形面積計算反收縮量並保證垂直／水平最小筆畫安全邊距，防止 CJK 上下部首（艹、宀、辶）遭裁切造成錯字
+ * - 自動扣回垂直延拓偏移 padTop 並夾限至真實裁切畫格範圍 [0, origHeight]
+ */
+function subtitleDetectorBoxes(output, detImage, {
+  padTop = 0,
+  origHeight = detImage?.height || 0,
+  detSide = 960,
+  maxLines = 28,
+  minScore = 0.48,
+} = {}) {
+  if (!output?.dims || !output?.data || !detImage?.width || !detImage?.height) return [];
+  const [height, width] = output.dims.slice(-2);
+  const probability = output.data;
+  const size = width * height;
+  if (!size || size > detSide * detSide || probability.length !== size) return [];
+
+  const foreground = new Uint8Array(size);
+  for (let i = 0; i < size; i++) {
+    if (probability[i] >= 0.3) foreground[i] = 1;
+  }
+  const queue = new Int32Array(size);
+  const boxes = [];
+
+  for (let first = 0; first < size; first++) {
+    if (!foreground[first]) continue;
+    let count = 1, sum = 0, x0 = width, x1 = 0, y0 = height, y1 = 0;
+    queue[0] = first;
+    foreground[first] = 0;
+    for (let head = 0; head < count; head++) {
+      const i = queue[head];
+      const x = i % width;
+      const y = (i - x) / width;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      sum += probability[i];
+      const yy0 = y > 0 ? y - 1 : 0;
+      const yy1 = y + 1 < height ? y + 1 : height - 1;
+      const xx0 = x > 0 ? x - 1 : 0;
+      const xx1 = x + 1 < width ? x + 1 : width - 1;
+      for (let yy = yy0; yy <= yy1; yy++) {
+        const rowOff = yy * width;
+        for (let xx = xx0; xx <= xx1; xx++) {
+          const neighbor = rowOff + xx;
+          if (foreground[neighbor]) {
+            foreground[neighbor] = 0;
+            queue[count++] = neighbor;
+          }
+        }
+      }
+    }
+
+    const bw = x1 + 1 - x0;
+    const bh = y1 + 1 - y0;
+    if (Math.min(bw, bh) < 3 || count < 8 || sum / count < minScore) continue;
+
+    const polyGrow = (bw * bh * 1.8) / (2 * (bw + bh));
+    const growX = Math.max(polyGrow, bh * 0.55);
+    const growY = Math.max(polyGrow, bh * 0.48);
+
+    const x = Math.max(0, Math.floor(((x0 - growX) * detImage.width) / width));
+    const right = Math.min(detImage.width, Math.ceil(((x1 + 1 + growX) * detImage.width) / width));
+    const rawTop = Math.floor(((y0 - growY) * detImage.height) / height) - padTop;
+    const rawBottom = Math.ceil(((y1 + 1 + growY) * detImage.height) / height) - padTop;
+    const y = Math.max(0, rawTop);
+    const bottom = Math.min(origHeight, rawBottom);
+
+    if (right - x >= 8 && bottom - y >= 10) {
+      boxes.push({ x, y, w: right - x, h: bottom - y });
+      if (boxes.length > maxLines * 8) return [];
+    }
+  }
+  return boxes;
+}
+
+/**
+ * 將同行緊鄰字塊合併，同時保留較大句間空格（供後續同行以單一空白連接，避免把大段移動背景塞入 SVTR）。
+ */
+function mergeCloseHorizontalSubtitleBoxes(boxes) {
+  if (!Array.isArray(boxes) || !boxes.length) return [];
+  const rows = [];
+  const sorted = [...boxes].sort((a, b) => (a.y + a.h / 2) - (b.y + b.h / 2) || a.x - b.x);
+  for (const box of sorted) {
+    const mid = box.y + box.h / 2;
+    const row = rows.find(r => Math.abs(r.mid - mid) <= Math.min(box.h, r.height) * 0.45);
+    if (row) {
+      row.boxes.push(box);
+      row.mid = (row.mid * (row.boxes.length - 1) + mid) / row.boxes.length;
+      row.height = Math.max(row.height, box.h);
+    } else {
+      rows.push({ mid, height: box.h, boxes: [box] });
+    }
+  }
+  const lines = [];
+  for (const row of rows.sort((a, b) => a.mid - b.mid)) {
+    let last = null;
+    for (const box of row.boxes.sort((a, b) => a.x - b.x)) {
+      if (last && box.x - (last.x + last.w) <= Math.min(box.h, last.h) * 0.45) {
+        const right = Math.max(last.x + last.w, box.x + box.w);
+        const bottom = Math.max(last.y + last.h, box.y + box.h);
+        last.x = Math.min(last.x, box.x);
+        last.y = Math.min(last.y, box.y);
+        last.w = right - last.x;
+        last.h = bottom - last.y;
+      } else {
+        last = { ...box };
+        lines.push(last);
+      }
+    }
+  }
+  return lines;
+}
+
 /**
  * 依空間幾何位置分類字幕槽位（slot）與軌道類型（dialogue / card）。
  */
@@ -416,13 +565,15 @@ function classifyBoxSlotAndKind(box, frameWidth, frameHeight, contentMode = 'fai
   }
 
   const isStandardBottomDialogue = slot === 'bottom'
-    && relH <= (contentMode === 'variety' ? 0.082 : 0.105);
+    && relH <= (contentMode === 'variety' ? 0.105 : 0.145);
   const kind = isStandardBottomDialogue ? 'dialogue' : 'card';
   return { slot, kind };
 }
 
 function normalizeCaptionText(text) {
   return String(text || '')
+    .replace(/[.。…⋯]{2,}|[…⋯]/gu, '…')
+    .replace(/[—─―–﹣-]{2,}/gu, '—')
     .replace(/[\s\u3000\u00A0]+/gu, '')
     .toLowerCase();
 }
@@ -463,7 +614,7 @@ function isProgressiveBuildUp(shorterText, fullText) {
 }
 
 /**
- * 將同一格內相鄰同槽位的文字行合併為多行字幕區塊（由上而下）。
+ * 將同一格內同槽位的文字塊依視覺列分組：同行由左至右以空白連接，不同行由上而下以換行連接。
  */
 function groupFrameLinesBySlot(lines, frameWidth, frameHeight, contentMode = 'faithful') {
   const bySlot = new Map();
@@ -477,17 +628,115 @@ function groupFrameLinesBySlot(lines, frameWidth, frameHeight, contentMode = 'fa
 
   const events = [];
   for (const [slot, items] of bySlot.entries()) {
-    items.sort((a, b) => a.rect.y - b.rect.y || a.rect.x - b.rect.x);
-    const mergedText = items.map(i => i.text).join('\n');
+    const rows = [];
+    const sortedByMid = [...items].sort((a, b) =>
+      (a.rect.y + a.rect.h / 2) - (b.rect.y + b.rect.h / 2) || a.rect.x - b.rect.x);
+    for (const item of sortedByMid) {
+      const mid = item.rect.y + item.rect.h / 2;
+      const row = rows.find(r => Math.abs(r.mid - mid) <= Math.min(item.rect.h, r.height) * 0.45);
+      if (row) {
+        row.items.push(item);
+        row.mid = (row.mid * (row.items.length - 1) + mid) / row.items.length;
+        row.height = Math.max(row.height, item.rect.h);
+      } else {
+        rows.push({ mid, height: item.rect.h, items: [item] });
+      }
+    }
+    rows.sort((a, b) => a.mid - b.mid);
+    const mergedText = rows
+      .map(row => row.items.sort((a, b) => a.rect.x - b.rect.x).map(i => i.text).join(' '))
+      .join('\n');
     const avgConf = items.reduce((s, i) => s + (Number(i.confidence) || 0), 0) / items.length;
-    const kind = items.every(i => i.kind === 'dialogue') ? 'dialogue' : 'card';
+    const dialogueCount = items.filter(i => i.kind === 'dialogue').length;
+    const kind = dialogueCount * 2 >= items.length ? 'dialogue' : 'card';
     events.push({ slot, kind, text: mergedText, confidence: avgConf });
   }
   return events;
 }
 
+function recordSpanObservation(span, text, confidence, duration, kind, { progressive = false } = {}) {
+  const clean = String(text || '').trim();
+  const conf = Number.isFinite(confidence) && confidence > 0 ? confidence : 0.7;
+  const dur = Math.max(0.005, Number(duration) || 0.033);
+  if (progressive) {
+    for (const key of [...span.variants.keys()]) {
+      if (isProgressiveBuildUp(key, clean)) span.variants.delete(key);
+    }
+  }
+  const prev = span.variants.get(clean);
+  if (prev) {
+    prev.frames += 1;
+    prev.duration += dur;
+    prev.confidenceSum += conf;
+    prev.maxConfidence = Math.max(prev.maxConfidence, conf);
+  } else {
+    span.variants.set(clean, {
+      text: clean,
+      frames: 1,
+      duration: dur,
+      confidenceSum: conf,
+      maxConfidence: conf,
+    });
+  }
+  if (kind === 'card') span.cardDuration += dur;
+  else span.dialogueDuration += dur;
+  refreshSpanMajority(span);
+}
+
+function refreshSpanMajority(span) {
+  let bestText = span.text || '';
+  let bestScore = -1;
+  for (const entry of span.variants.values()) {
+    const avgConf = entry.confidenceSum / Math.max(1, entry.frames);
+    const normLen = [...normalizeCaptionText(entry.text)].length;
+    const score = Math.max(0.005, entry.duration) * avgConf * (1 + 0.012 * Math.min(15, normLen));
+    if (score > bestScore) {
+      bestScore = score;
+      bestText = entry.text;
+    }
+  }
+  if (bestText) span.text = bestText;
+  span.bestScore = bestScore;
+  span.kind = span.cardDuration > span.dialogueDuration ? 'card' : 'dialogue';
+}
+
+function mergeSpanVotes(target, source) {
+  for (const [key, src] of source.variants.entries()) {
+    const dst = target.variants.get(key);
+    if (dst) {
+      dst.frames += src.frames;
+      dst.duration += src.duration;
+      dst.confidenceSum += src.confidenceSum;
+      dst.maxConfidence = Math.max(dst.maxConfidence, src.maxConfidence);
+    } else {
+      target.variants.set(key, { ...src });
+    }
+  }
+  target.cardDuration += source.cardDuration;
+  target.dialogueDuration += source.dialogueDuration;
+  refreshSpanMajority(target);
+}
+
+function createCaptionSpan(fStart, fEnd, hit, slot) {
+  const span = {
+    start: fStart,
+    end: fEnd,
+    text: String(hit.text || '').trim(),
+    bestScore: 0,
+    maxConfidence: hit.confidence || 0.7,
+    kind: hit.kind === 'card' ? 'card' : 'dialogue',
+    slot,
+    frames: 1,
+    cardDuration: 0,
+    dialogueDuration: 0,
+    variants: new Map(),
+  };
+  recordSpanObservation(span, hit.text, hit.confidence, fEnd - fStart, hit.kind);
+  return span;
+}
+
 /**
- * 將逐格辨識序列縫合為時間軸字幕事件（支援多槽位重疊、閃爍修補、打字機漸進合併與台標過濾）。
+ * 將逐格辨識序列縫合為時間軸字幕事件（支援多槽位重疊、閃爍修補、打字機漸進合併、多數決去噪與台標過濾）。
  * @param {Array<{time:number, step:number, events:Array<{slot:string,kind:string,text:string,confidence:number}>}>} frames
  * @param {{start:number, end:number, contentMode?:string}} options
  */
@@ -525,16 +774,7 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
       }
 
       if (!active) {
-        active = {
-          start: fStart,
-          end: fEnd,
-          text: hit.text,
-          bestScore: (hit.confidence || 0.7) * Math.sqrt(Math.max(1, hit.text.length)),
-          maxConfidence: hit.confidence || 0.7,
-          kind: hit.kind,
-          slot,
-          frames: 1,
-        };
+        active = createCaptionSpan(fStart, fEnd, hit, slot);
         continue;
       }
 
@@ -547,24 +787,10 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
         active.end = Math.max(active.end, fEnd);
         active.frames += 1;
         active.maxConfidence = Math.max(active.maxConfidence, hit.confidence || 0.7);
-        const candidateScore = (hit.confidence || 0.7) * Math.sqrt(Math.max(1, hit.text.length));
-        if (progressive || candidateScore > active.bestScore * 1.02) {
-          active.text = hit.text;
-          active.bestScore = candidateScore;
-        }
-        if (hit.kind === 'card') active.kind = 'card';
+        recordSpanObservation(active, hit.text, hit.confidence, fEnd - fStart, hit.kind, { progressive });
       } else {
         spans.push(active);
-        active = {
-          start: fStart,
-          end: fEnd,
-          text: hit.text,
-          bestScore: (hit.confidence || 0.7) * Math.sqrt(Math.max(1, hit.text.length)),
-          maxConfidence: hit.confidence || 0.7,
-          kind: hit.kind,
-          slot,
-          frames: 1,
-        };
+        active = createCaptionSpan(fStart, fEnd, hit, slot);
       }
     }
     if (active) spans.push(active);
@@ -589,7 +815,7 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
       }
     }
 
-    // 二次縫合（對齊 VideOCR cleaned_subs re-merge）：清除極短過渡雜訊後，將同句被短暫切開的前後段重新合併
+    // 二次縫合（對齊 VideOCR cleaned_subs re-merge）：清除極短過渡雜訊後，將同句被短暫切開的前後段重新合併並合併票數
     const mergedSpans = [];
     for (const next of survivingSpans) {
       const prev = mergedSpans.at(-1);
@@ -600,12 +826,8 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
         if (same) {
           prev.end = Math.max(prev.end, next.end);
           prev.frames += next.frames;
-          if (next.bestScore > prev.bestScore * 1.02) {
-            prev.text = next.text;
-            prev.bestScore = next.bestScore;
-          }
           prev.maxConfidence = Math.max(prev.maxConfidence, next.maxConfidence);
-          if (next.kind === 'card') prev.kind = 'card';
+          mergeSpanVotes(prev, next);
           continue;
         }
       }
@@ -628,6 +850,7 @@ function stitchLocalCaptionTimeline(frames, { start, end, contentMode = 'faithfu
 }
 
 module.exports = {
+  MIN_SUBTITLE_DET_HEIGHT,
   normalizeCropBounds,
   computeSubtitleFrameSignature,
   isSubtitleSignatureUnchanged,
@@ -638,7 +861,11 @@ module.exports = {
   areRgb24BoxesUnchanged,
   hasNewStrokeClusterOutsideBoxes,
   enhanceSubtitleRgbaRect,
+  padRgbaForSubtitleDetector,
+  subtitleDetectorBoxes,
+  mergeCloseHorizontalSubtitleBoxes,
   classifyBoxSlotAndKind,
+  normalizeCaptionText,
   captionSimilarity,
   groupFrameLinesBySlot,
   stitchLocalCaptionTimeline,

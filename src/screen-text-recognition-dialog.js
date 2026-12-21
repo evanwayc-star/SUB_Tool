@@ -214,10 +214,14 @@ function openSettings(source, settings, failure = '') {
     });
   });
   rate.addEventListener('input', updateSampleFpsTiers);
-  let planning=null,drawOnImage=false,previewPlan=null,scrubTimer=null,scrubWork=null,scrubPendingExit=null;
+  let planning=null,drawOnImage=false,previewPlan=null,scrubTimer=null,scrubWork=null,scrubPendingExit=null,press=null;
   const useRegion=$('ocrUseRegion'),regionFields=$('ocrRegionFields'),regionInputs=[0,1,2,3].map(index=>$('ocrRegion'+index));
   const previewScrubber=$('ocrPreviewScrubber'),previewSlider=$('ocrPreviewSlider'),previewTimeLabel=$('ocrPreviewTimeLabel');
-  const updateRegion=()=>{regionFields.hidden=!useRegion.checked;$('ocrRegionRect').hidden=!drawOnImage||!useRegion.checked;};
+  const updateRegion=()=>{
+    regionFields.hidden=!useRegion.checked;
+    $('ocrPreviewFrame')?.classList.toggle('is-croppable',drawOnImage);
+    $('ocrRegionRect').hidden=!drawOnImage||(!useRegion.checked&&!press?.preview);
+  };
   function setRegion(rect){
     useRegion.checked=!!rect;
     const values=rect?[rect.x,rect.y,rect.width,rect.height]:[0,0,1,1];
@@ -233,7 +237,9 @@ function openSettings(source, settings, failure = '') {
   }
   function draw(){
     const rect=$('ocrRegionRect');if(!rect)return;
-    const [x,y,w,h]=regionInputs.map(input=>input.valueAsNumber);
+    const [x,y,w,h]=press?.preview
+      ? [press.preview.x*100,press.preview.y*100,Math.max(0.2,press.preview.width*100),Math.max(0.2,press.preview.height*100)]
+      : regionInputs.map(input=>input.valueAsNumber);
     Object.assign(rect.style,{left:x+'%',top:y+'%',width:w+'%',height:h+'%'});
   }
   function clearScrubTimer(){if(scrubTimer!==null){clearTimeout(scrubTimer);scrubTimer=null;}}
@@ -250,8 +256,9 @@ function openSettings(source, settings, failure = '') {
     return pendingPreviewExit;
   }
   function invalidatePreview(){
-    cancelPlan();drawOnImage=false;previewPlan=null;
+    cancelPlan();press=null;drawOnImage=false;previewPlan=null;
     $('ocrPreviewFrame').hidden=true;previewScrubber.hidden=true;$('ocrPlanInfo').textContent='';
+    updateRegion();
   }
   function resolvePreviewTarget(plan, timelineTime){
     const windows=plan?.windows||[];
@@ -421,15 +428,46 @@ function openSettings(source, settings, failure = '') {
   });
   useRegion.onchange=()=>{cancelPlan();updateRegion();draw();};regionInputs.forEach(input=>input.oninput=()=>{cancelPlan();draw();});
   const img=$('ocrPreviewImage');
-  let press;
-  const point=event=>{const r=img.getBoundingClientRect();return [Math.max(0,Math.min(1,(event.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(event.clientY-r.top)/r.height))];};
-  img.onpointerdown=e=>{if(!drawOnImage)return;e.preventDefault();press=point(e);img.setPointerCapture?.(e.pointerId);};
+  const point=event=>{
+    const r=img.getBoundingClientRect();
+    if(!(r.width>0&&r.height>0))return null;
+    return [Math.max(0,Math.min(1,(event.clientX-r.left)/r.width)),Math.max(0,Math.min(1,(event.clientY-r.top)/r.height))];
+  };
+  const endPress=pointerId=>{
+    if(!press)return;
+    if(pointerId!=null&&img.hasPointerCapture?.(pointerId))img.releasePointerCapture(pointerId);
+    press=null;
+    updateRegion();draw();
+  };
+  img.onpointerdown=e=>{
+    if(!drawOnImage||(e.button!=null&&e.button!==0)||e.isPrimary===false)return;
+    const startPoint=point(e);
+    if(!startPoint)return;
+    e.preventDefault();
+    press={id:e.pointerId,start:startPoint,preview:null};
+    img.setPointerCapture?.(e.pointerId);
+  };
+  img.onpointermove=e=>{
+    if(!press||(e.pointerId!=null&&press.id!=null&&e.pointerId!==press.id))return;
+    const current=point(e);
+    if(!current)return;
+    const [x,y]=current,[sx,sy]=press.start;
+    const width=Math.abs(x-sx),height=Math.abs(y-sy);
+    press.preview=(width>=.002||height>=.002)?{x:Math.min(x,sx),y:Math.min(y,sy),width,height}:null;
+    updateRegion();draw();
+  };
   img.onpointerup=e=>{
-    if(!press)return;const [x,y]=point(e),[sx,sy]=press;press=null;
-    if(Math.abs(x-sx)<.01||Math.abs(y-sy)<.01)return;
+    if(!press||(e.pointerId!=null&&press.id!=null&&e.pointerId!==press.id))return;
+    const current=point(e),[sx,sy]=press.start,pid=press.id;
+    press=null;
+    if(pid!=null&&img.hasPointerCapture?.(pid))img.releasePointerCapture(pid);
+    if(!current){updateRegion();draw();return;}
+    const [x,y]=current;
+    if(Math.abs(x-sx)<.01||Math.abs(y-sy)<.01){updateRegion();draw();return;}
     setRegion({x:Math.min(x,sx),y:Math.min(y,sy),width:Math.abs(x-sx),height:Math.abs(y-sy)});
   };
-  img.onpointercancel=()=>{press=null;};
+  img.onpointercancel=e=>{if(!press||(e.pointerId!=null&&press.id!=null&&e.pointerId!==press.id))return;endPress(press.id);};
+  img.onlostpointercapture=e=>{if(!press||(e.pointerId!=null&&press.id!=null&&e.pointerId!==press.id))return;endPress(null);};
   let activeProvider;
   function clearKey() { apiKey.value = ''; }
   function updateCustomModel() {

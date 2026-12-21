@@ -208,6 +208,8 @@ function assertLayout(value) {
     const frame=await elementRect(client,'#ocrPreviewImage');
     const x=frame.left+frame.width*.1,y=frame.top+frame.height*.5;
     await client.send('Input.dispatchMouseEvent',{type:'mousePressed',button:'left',buttons:1,clickCount:1,x,y});
+    await client.send('Input.dispatchMouseEvent',{type:'mouseMoved',button:'left',buttons:1,x:x+frame.width*.35,y:y+frame.height*.18});
+    assert.equal(await client.evaluate("document.getElementById('ocrRegionRect').hidden"),false,'拖曳途中尚未放開滑鼠左鍵時應即時顯示橘色框選範圍');
     await client.send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',buttons:0,clickCount:1,x:x+frame.width*.6,y:y+frame.height*.3});
     const region=await client.evaluate("Array.from(document.querySelectorAll('.ocr-region-fields input'),el=>el.valueAsNumber)");
     assert.ok(region.every((value,i)=>Math.abs(value-[10,50,60,30][i])<1),JSON.stringify(region));

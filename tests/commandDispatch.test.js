@@ -163,4 +163,36 @@ describe('command registry dispatch', () => {
       seekSpy.mockRestore();
     }
   });
+
+  it('在字幕列表點選字幕會同步觸發 U 鍵時間軸定位（對齊播放點於視野 15% 處）', async () => {
+    const { Media } = await import('../src/media.js');
+    const { renderSubList } = await import('../src/subtitles.js');
+    const tlScroll = document.getElementById('tlScroll');
+    let currentTime = 0;
+    const displaySpy = vi.spyOn(Media, 'displayTime').mockImplementation(() => currentTime);
+    const seekSpy = vi.spyOn(Media, 'seek').mockImplementation(target => { currentTime = target; });
+    const prevScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = vi.fn();
+    Object.defineProperty(tlScroll, 'clientWidth', { configurable: true, value: 1000 });
+    try {
+      State.pxPerSec = 50;
+      State.listTrack = 0;
+      State.cues = [
+        { id: 'c-list-align', text: '點選對齊測試', start: 20, end: 24, track: 0, timed: true },
+      ];
+      tlScroll.scrollLeft = 0;
+      renderSubList();
+
+      document.querySelector('#sublist .sub-row[data-id="c-list-align"] .txt')
+        .dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+
+      expect(seekSpy).toHaveBeenCalledWith(20);
+      expect(tlScroll.scrollLeft).toBe(850);
+      expect(State.viewStart).toBe(17);
+    } finally {
+      Element.prototype.scrollIntoView = prevScrollIntoView;
+      displaySpy.mockRestore();
+      seekSpy.mockRestore();
+    }
+  });
 });

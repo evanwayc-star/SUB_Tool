@@ -7,7 +7,7 @@
    ============================================================================== */
 
 import { clamp } from './util.js';
-import { ASS_PLAY_RES } from './substyle.js';
+import { ASS_PLAY_RES, assPlayResX } from './substyle.js';
 
 export const ASPECT_GUIDE_PRESETS = Object.freeze([
   { id: 'none', label: '無遮幅', ratio: null },
@@ -150,44 +150,48 @@ function assFilledRect(x0, y0, x1, y1, colorBgr, alphaHex) {
 }
 
 /**
- * 產生 mpv ASS 預覽專用 Dialogue 行（固定映射至 ASS_PLAY_RES 1920×1080）。
- * 先放半透明遮幅黑邊，再疊安全框、構圖線與字幕基準線。
+ * 產生 mpv ASS 預覽專用 Dialogue 行（映射至目前專案比例的 PlayResX × 1080）。
+ * 100% 藍色畫布邊界永遠常駐；其餘遮幅、安全框、構圖線與字幕基準線僅在 enabled 為 true 時輸出。
  */
 export function buildMpvPreviewGuideEvents({
   guides,
+  enabled = true,
   safeEnd = '9:59:59.99',
   canvasWidth = 1920,
   canvasHeight = 1080,
 } = {}) {
   const g = normalizePreviewGuides(guides);
-  const W = ASS_PLAY_RES.x;
+  const W = assPlayResX(canvasWidth, canvasHeight);
   const H = ASS_PLAY_RES.y;
   const lines = [];
   const pushEvent = (layer, body) => {
-    if (body) lines.push(`Dialogue: ${layer},0:00:00.00,${safeEnd},Default,,0,0,0,,${body}`);
+    if (body) lines.push(`Dialogue: ${layer},0:00:00.00,${safeEnd},Default,subtool_guide,0,0,0,,${body}`);
   };
 
-  const aspect = computeAspectGuideBox(g.aspectRatio, canvasWidth, canvasHeight);
-  if (aspect) {
-    const ax0 = (aspect.leftPct / 100) * W;
-    const ay0 = (aspect.topPct / 100) * H;
-    const ax1 = ((aspect.leftPct + aspect.widthPct) / 100) * W;
-    const ay1 = ((aspect.topPct + aspect.heightPct) / 100) * H;
-    if (g.aspectMask && aspect.barSizePct > 0) {
-      if (aspect.mode === 'letterbox') {
-        pushEvent(0, assFilledRect(0, 0, W, ay0, '000000', '58'));
-        pushEvent(0, assFilledRect(0, ay1, W, H, '000000', '58'));
-      } else if (aspect.mode === 'pillarbox') {
-        pushEvent(0, assFilledRect(0, 0, ax0, H, '000000', '58'));
-        pushEvent(0, assFilledRect(ax1, 0, W, H, '000000', '58'));
+  if (enabled) {
+    const aspect = computeAspectGuideBox(g.aspectRatio, canvasWidth, canvasHeight);
+    if (aspect) {
+      const ax0 = (aspect.leftPct / 100) * W;
+      const ay0 = (aspect.topPct / 100) * H;
+      const ax1 = ((aspect.leftPct + aspect.widthPct) / 100) * W;
+      const ay1 = ((aspect.topPct + aspect.heightPct) / 100) * H;
+      if (g.aspectMask && aspect.barSizePct > 0) {
+        if (aspect.mode === 'letterbox') {
+          pushEvent(0, assFilledRect(0, 0, W, ay0, '000000', '58'));
+          pushEvent(0, assFilledRect(0, ay1, W, H, '000000', '58'));
+        } else if (aspect.mode === 'pillarbox') {
+          pushEvent(0, assFilledRect(0, 0, ax0, H, '000000', '58'));
+          pushEvent(0, assFilledRect(ax1, 0, W, H, '000000', '58'));
+        }
       }
+      pushEvent(1, assRectOutline(ax0, ay0, ax1, ay1, '8CF038', '38', 2));
     }
-    pushEvent(1, assRectOutline(ax0, ay0, ax1, ay1, '8CF038', '38', 2));
   }
 
-  if (g.frame100) {
-    pushEvent(1, assRectOutline(2, 2, W - 2, H - 2, 'FFA300', '00', 2));
-  }
+  // 100% 藍色畫布外框常駐顯示畫面邊界（不論安全框檢視開關狀態）
+  pushEvent(1, assRectOutline(2, 2, W - 2, H - 2, 'FFA300', '00', 2));
+  if (!enabled) return lines;
+
   if (g.actionSafe90) {
     pushEvent(1, assRectOutline(W * 0.05, H * 0.05, W * 0.95, H * 0.95, 'FFFFFF', '77', 1));
   }

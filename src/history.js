@@ -127,6 +127,54 @@ function sameHistorySnapshot(a,b){
     && JSON.stringify(otherFirst)===JSON.stringify(otherSecond);
 }
 
+function resolveHistoryFocusTarget(prevSnap, nextSnap, preferredCueId = null) {
+  if (!prevSnap || !nextSnap) return null;
+  const prevCues = Array.isArray(prevSnap.cues) ? prevSnap.cues : [];
+  const nextCues = Array.isArray(nextSnap.cues) ? nextSnap.cues : [];
+  const prevById = new Map(prevCues.map(cue => [cue.id, cue]));
+  const changed = [];
+  for (const cue of nextCues) {
+    const old = prevById.get(cue.id);
+    if (!old || !sameCueData(cue, old)) changed.push(cue);
+  }
+  if (changed.length) {
+    const picked = (preferredCueId && changed.find(c => c.id === preferredCueId)) || changed[0];
+    return {
+      cueId: picked.id,
+      track: picked.track || 0,
+      time: picked.timed !== false && Number.isFinite(picked.start) ? picked.start : null,
+    };
+  }
+  const nextIds = new Set(nextCues.map(cue => cue.id));
+  const removed = prevCues.find(cue => !nextIds.has(cue.id));
+  if (removed) {
+    return {
+      cueId: null,
+      track: removed.track || 0,
+      time: removed.timed !== false && Number.isFinite(removed.start) ? removed.start : null,
+    };
+  }
+  const prevNotes = Array.isArray(prevSnap.notes) ? prevSnap.notes : [];
+  const nextNotes = Array.isArray(nextSnap.notes) ? nextSnap.notes : [];
+  const prevNotesById = new Map(prevNotes.map(n => [n.id, n]));
+  const changedNote = nextNotes.find(n => !sameCueData(n, prevNotesById.get(n.id)))
+    || prevNotes.find(n => !nextNotes.some(x => x.id === n.id));
+  if (changedNote && Number.isFinite(changedNote.time)) {
+    return { cueId: null, track: null, time: changedNote.time };
+  }
+  const prevClips = Array.isArray(prevSnap.clipGeo) ? prevSnap.clipGeo : [];
+  const nextClips = Array.isArray(nextSnap.clipGeo) ? nextSnap.clipGeo : [];
+  const prevClipsById = new Map(prevClips.map(c => [c.id, c]));
+  const changedClip = nextClips.find(c => !sameCueData(c, prevClipsById.get(c.id)))
+    || prevClips.find(c => !nextClips.some(x => x.id === c.id));
+  if (changedClip && Number.isFinite(changedClip.offset)) {
+    return { cueId: null, track: null, time: changedClip.offset };
+  }
+  return null;
+}
+
+let inspectedHistoryIndex = -1;
+
 const History = {
   stack:[], hi:-1, max:120,
   // Project 持有尚未重新連結的來源；History 與存檔必須取同一份純資料。
@@ -193,8 +241,8 @@ const History = {
   reset(){
     // 切換基準前先讓原 owner 取消自己的欄位及 runtime；媒體 completion 不呼叫 reset。
     cancelPreviews();
-    historyEpoch++; projectRestore=null;
-    this.stack=[{label:'初始',snap:this.snap()}]; this.hi=0; renderHistory(); syncCompareSnapshot();
+    historyEpoch++; projectRestore=null; inspectedHistoryIndex=-1;
+    this.stack=[{label:'初始',snap:this.snap(),focus:null}]; this.hi=0; renderHistory(); syncCompareSnapshot();
   },
   // 文件顯示後即提供 Undo；completion 清理未提交預覽，但不清除已提交歷史。
   beginProjectRestore({sourceIds=[]}={}){
@@ -249,9 +297,10 @@ const History = {
     const newSnap=this.snap(old?.cues);
     if(old && sameHistorySnapshot(newSnap,old)) return;
     if(this.hi<this.stack.length-1)this.stack=this.stack.slice(0,this.hi+1);
-    this.stack.push({label,snap:newSnap});
+    const focus=resolveHistoryFocusTarget(old, newSnap, State.selectedId);
+    this.stack.push({label,snap:newSnap,focus});
     if(this.stack.length>this.max){ this.stack.shift(); }
-    this.hi=this.stack.length-1; renderHistory();
+    this.hi=this.stack.length-1; inspectedHistoryIndex=-1; renderHistory();
   },
   // 每次輸入立即留下 Undo；連續輸入只能改寫自己仍位於 head 的那一筆。
   // 其他編輯介入或 reset/restore 後，舊 token 不得把後來的工作合併掉。
@@ -262,14 +311,25 @@ const History = {
       const snapshot=this.snap(owner.entry.snap.cues);
       if(owner.baseline && this.stack[this.hi-1]===owner.baseline
         && sameHistorySnapshot(snapshot,owner.baseline.snap)){
-        this.stack.pop(); this.hi--; renderHistory(); return null;
+        this.stack.pop(); this.hi--; inspectedHistoryIndex=-1; renderHistory(); return null;
       }
-      owner.entry.snap=snapshot; renderHistory(); return owner;
+      owner.entry.snap=snapshot;
+      owner.entry.focus=resolveHistoryFocusTarget(owner.baseline?.snap, snapshot, State.selectedId);
+      renderHistory(); return owner;
     }
     const previous=this.stack[this.hi];
     this.record(label);
     const entry=this.stack[this.hi];
     return entry===previous ? null : {entry,baseline:this.stack[this.hi-1]||null,epoch:historyEpoch,cues:State.cues,tracks:State.tracks};
+  },
+  inspect(i){
+    if(i<0||i>=this.stack.length)return null;
+    const entry=this.stack[i];
+    const target=entry.focus || (i>0 ? resolveHistoryFocusTarget(this.stack[i-1]?.snap, entry.snap, null) : null);
+    inspectedHistoryIndex=i;
+    renderHistory();
+    emit('history:inspect', { index: i, label: entry.label, ...(target || { cueId: null, track: null, time: null }) });
+    return target;
   },
   restore(i){
     if(i<0||i>=this.stack.length)return;
@@ -300,7 +360,7 @@ const History = {
     State.exportOut=d.exportOut??null;
     emit('media:sequenceRestored');
     pruneSelection(); // 還原後選取只留仍存在的字幕（三處各自寫過一次，現在同一條規則）
-    this.hi=i; emit('render:listTrackSel'); emit('render:all'); drawTimeline(); renderNotes(); renderHistory();
+    this.hi=i; inspectedHistoryIndex=-1; emit('render:listTrackSel'); emit('render:all'); drawTimeline(); renderNotes(); renderHistory();
     emit('project:canvasChanged');
     syncCompareSnapshot();
   },
@@ -313,16 +373,41 @@ function recordHistory(label, { sync = true } = {}){
 }
 function renderHistory(){
   const el=$('historyList'); if(!el)return;
-  const focused=document.activeElement?.closest?.('.hist-item');
-  const focusedIndex=focused?.parentElement===el?focused.dataset.hi:null;
-  el.innerHTML=History.stack.map((h,i)=>
-    `<button type="button" class="hist-item ${i===History.hi?'current':''} ${i>History.hi?'future':''}" data-hi="${i}"${i===History.hi?' aria-current="step"':''}>`+
-    `<span class="hi-idx" aria-hidden="true">${i}</span><span class="hi-name">${escapeHTML(h.label)}</span>${i===History.hi?'<span class="hi-current">目前</span>':''}</button>`
-  ).join('') || '<p class="empty">編輯後，變更紀錄會顯示在這裡。</p>';
-  el.querySelectorAll('.hist-item').forEach(button=>{
-    button.onclick=()=>History.restore(+button.dataset.hi);
-    if(button.dataset.hi===focusedIndex) button.focus({preventScroll:true});
+  const focused=document.activeElement?.closest?.('.hist-inspect, .hist-restore');
+  const focusedItem=focused?.closest?.('.hist-item');
+  const focusedIndex=focusedItem?.parentElement===el?focusedItem.dataset.hi:null;
+  const focusedRole=focused?.classList.contains('hist-restore')?'restore':'inspect';
+  el.innerHTML=History.stack.map((h,i)=>{
+    const isCur=i===History.hi;
+    const isFuture=i>History.hi;
+    const isInspected=i===inspectedHistoryIndex;
+    const cls=['hist-item',isCur?'current':'',isFuture?'future':'',isInspected?'inspected':''].filter(Boolean).join(' ');
+    return `<div class="${cls}" data-hi="${i}"${isCur?' aria-current="step"':''}>`+
+      `<button type="button" class="hist-inspect" data-hi="${i}" title="點選前往檢視此動作對應位置（不會還原資料）">`+
+        `<span class="hi-idx" aria-hidden="true">${i}</span><span class="hi-name">${escapeHTML(h.label)}</span>`+
+      `</button>`+
+      (isCur
+        ? '<span class="hi-current">目前</span>'
+        : `<button type="button" class="hist-restore" data-hi="${i}" aria-label="恢復至第 ${i} 步：${escapeHTML(h.label)}" title="恢復至此動作狀態">恢復</button>`)+
+    `</div>`;
+  }).join('') || '<p class="empty">編輯後，變更紀錄會顯示在這裡。</p>';
+  el.querySelectorAll('.hist-inspect').forEach(button=>{
+    button.onclick=()=>History.inspect(+button.dataset.hi);
   });
+  el.querySelectorAll('.hist-restore').forEach(button=>{
+    button.onclick=e=>{
+      e.stopPropagation();
+      const idx=+button.dataset.hi;
+      const label=History.stack[idx]?.label||'';
+      History.restore(idx);
+      setStatus(`已恢復至動作 #${idx}：${label}`,'ok');
+    };
+  });
+  if(focusedIndex!=null){
+    const targetBtn=el.querySelector(`.hist-item[data-hi="${focusedIndex}"] .hist-${focusedRole}`)
+      || el.querySelector(`.hist-item[data-hi="${focusedIndex}"] .hist-inspect`);
+    targetBtn?.focus({preventScroll:true});
+  }
 }
 on('media:projectReady',detail=>History.rebaseSequence(detail?.clips));
 on('media:projectClipRestored',detail=>{

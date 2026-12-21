@@ -318,9 +318,172 @@ export function bindOverlayDrag(panel, handle, place = keepPanelInViewport) {
   });
   handle.addEventListener('lostpointercapture', () => { drag = null; });
   if (typeof ResizeObserver === 'function') new ResizeObserver(() => {
-    place(panel);
+    if (!panel.classList.contains('is-resizing')) place(panel);
     emit('mpv:sync');
   }).observe(panel);
+}
+
+const RESIZE_DIRECTIONS = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+
+export function bindOverlayResize(panel, { minWidth = 340, minHeight = 200, storageKey = '' } = {}) {
+  if (!panel || panel.dataset.resizeBound === '1') return;
+  panel.dataset.resizeBound = '1';
+  panel.classList.add('is-resizable');
+  const margin = 12;
+  const maxWidth = () => Math.max(minWidth, (window.innerWidth || 1280) - margin * 2);
+  const maxHeight = () => Math.max(minHeight, (window.innerHeight || 800) - margin * 2);
+  const clamp = (value, lo, hi) => Math.max(lo, Math.min(hi, value));
+
+  const saveSize = (width, height) => {
+    if (!storageKey) return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({
+        width: Math.round(width),
+        height: Math.round(height),
+      }));
+    } catch (_) {}
+  };
+
+  if (storageKey) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      const w = Number(saved?.width);
+      const h = Number(saved?.height);
+      if (Number.isFinite(w) && w >= minWidth && Number.isFinite(h) && h >= minHeight) {
+        panel.dataset.userResized = '1';
+        panel.style.width = clamp(w, minWidth, maxWidth()) + 'px';
+        panel.style.height = clamp(h, minHeight, maxHeight()) + 'px';
+      }
+    } catch (_) {}
+  }
+
+  let active = null;
+  const finish = commit => {
+    if (!active) return;
+    const { handle, pointerId, lastW, lastH } = active;
+    active = null;
+    panel.classList.remove('is-resizing');
+    if (pointerId != null && handle.hasPointerCapture?.(pointerId)) {
+      handle.releasePointerCapture(pointerId);
+    }
+    if (commit) saveSize(lastW, lastH);
+    keepPanelInViewport(panel);
+    emit('mpv:sync');
+  };
+
+  for (const dir of RESIZE_DIRECTIONS) {
+    const handle = document.createElement('div');
+    handle.className = `fp-resize-handle fp-resize-${dir}`;
+    handle.dataset.dir = dir;
+    handle.setAttribute('aria-hidden', 'true');
+    if (dir === 'se') handle.title = '拖曳調整視窗大小（雙擊重設）';
+
+    handle.addEventListener('pointerdown', event => {
+      if ((event.button != null && event.button !== 0) || event.isPrimary === false) return;
+      event.preventDefault();
+      event.stopPropagation();
+      raiseFloatingPanel(panel);
+      const rect = panel.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) return;
+      panel.dataset.userResized = '1';
+      panel.classList.add('is-resizing');
+      Object.assign(panel.style, {
+        right: 'auto',
+        bottom: 'auto',
+        left: rect.left + 'px',
+        top: rect.top + 'px',
+        width: rect.width + 'px',
+        height: rect.height + 'px',
+      });
+      active = {
+        dir,
+        handle,
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        startLeft: rect.left,
+        startTop: rect.top,
+        startRight: rect.right,
+        startBottom: rect.bottom,
+        startW: rect.width,
+        startH: rect.height,
+        lastW: rect.width,
+        lastH: rect.height,
+      };
+      handle.setPointerCapture?.(event.pointerId);
+    });
+
+    handle.addEventListener('pointermove', event => {
+      if (!active || active.handle !== handle) return;
+      if (event.pointerId != null && active.pointerId != null && event.pointerId !== active.pointerId) return;
+      const dx = event.clientX - active.startX;
+      const dy = event.clientY - active.startY;
+      const vw = window.innerWidth || 1280;
+      const vh = window.innerHeight || 800;
+
+      let nextLeft = active.startLeft;
+      let nextTop = active.startTop;
+      let nextW = active.startW;
+      let nextH = active.startH;
+
+      if (dir.includes('e')) {
+        const capW = Math.max(minWidth, vw - margin - active.startLeft);
+        nextW = clamp(active.startW + dx, minWidth, capW);
+      } else if (dir.includes('w')) {
+        const maxLeft = active.startRight - minWidth;
+        nextLeft = clamp(active.startLeft + dx, margin, Math.max(margin, maxLeft));
+        nextW = active.startRight - nextLeft;
+      }
+
+      if (dir.includes('s')) {
+        const capH = Math.max(minHeight, vh - margin - active.startTop);
+        nextH = clamp(active.startH + dy, minHeight, capH);
+      } else if (dir.includes('n')) {
+        const maxTop = active.startBottom - minHeight;
+        nextTop = clamp(active.startTop + dy, margin, Math.max(margin, maxTop));
+        nextH = active.startBottom - nextTop;
+      }
+
+      active.lastW = nextW;
+      active.lastH = nextH;
+      Object.assign(panel.style, {
+        left: nextLeft + 'px',
+        top: nextTop + 'px',
+        width: nextW + 'px',
+        height: nextH + 'px',
+      });
+      emit('mpv:sync');
+    });
+
+    handle.addEventListener('pointerup', event => {
+      if (!active || active.handle !== handle) return;
+      if (event.pointerId != null && active.pointerId != null && event.pointerId !== active.pointerId) return;
+      finish(true);
+    });
+    handle.addEventListener('pointercancel', () => {
+      if (active?.handle === handle) finish(false);
+    });
+    handle.addEventListener('lostpointercapture', () => {
+      if (active?.handle === handle) finish(true);
+    });
+
+    if (dir === 'se') {
+      handle.addEventListener('dblclick', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        delete panel.dataset.userResized;
+        panel.style.width = '';
+        panel.style.height = '';
+        if (storageKey) {
+          try { localStorage.removeItem(storageKey); } catch (_) {}
+        }
+        keepPanelInViewport(panel);
+        emit('mpv:sync');
+      });
+    }
+
+    panel.appendChild(handle);
+  }
 }
 
 function moveModalInViewport(modal, left, top) {

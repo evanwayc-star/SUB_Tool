@@ -29,7 +29,7 @@ const {
 } = require('./vision-opencv-ops');
 const { resolveExactSampleFps } = require('../shared/screen-text-options.cjs');
 
-const LOCAL_ENGINE_CACHE_VERSION = 'subtool-local-ppocrv5-opencv-v3';
+const LOCAL_ENGINE_CACHE_VERSION = 'subtool-local-ppocrv5-opencv-v4';
 const WINDOW_SECONDS = 8.0;
 
 /**
@@ -162,7 +162,7 @@ function windowCacheFile(cacheDir, request, sourceStat, win) {
     contentMode: request.contentMode || 'faithful',
     region: request.region || null,
   };
-  return path.join(cacheDir, 'local-ocr-v3', `${sha256Hex(JSON.stringify(keyObj))}.json`);
+  return path.join(cacheDir, 'local-ocr-v4', `${sha256Hex(JSON.stringify(keyObj))}.json`);
 }
 
 async function readCachedWindow(filePath) {

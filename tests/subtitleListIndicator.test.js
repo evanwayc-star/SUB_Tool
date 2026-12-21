@@ -70,4 +70,31 @@ describe('字幕列表目前播放與選取提示', () => {
     expect(subMode.borderLeftColor).toBe(selectedColor);
     document.body.classList.remove('sub-mode-on');
   });
+
+  it('選取並聚焦字幕列時不顯示瀏覽器預設白色外框，同時保留交換模式的青色外框', () => {
+    const row = document.querySelector('.sub-row');
+    row.setAttribute('tabindex', '-1');
+    row.className = 'sub-row sel primary';
+    row.focus();
+    expect(document.activeElement).toBe(row);
+    expect(getComputedStyle(row).outlineStyle).toBe('none');
+
+    row.className = 'sub-row sel swap-src';
+    expect(getComputedStyle(row).outline).toMatch(/2px solid/);
+  });
+
+  it('時間碼左起點與字幕文字左起點保持像素級垂直對齊', () => {
+    const row = document.querySelector('.sub-row');
+    row.className = 'sub-row';
+    row.innerHTML = '<div class="idx">1</div><div class="body"><div class="times"><span class="tin">00:21:25:20</span></div><div class="txt">在下伊萊賈</div></div>';
+    const timesStyle = getComputedStyle(row.querySelector('.times'));
+    const txtStyle = getComputedStyle(row.querySelector('.txt'));
+    const timesLeftOffset = (parseFloat(timesStyle.paddingLeft) || 0) + (parseFloat(timesStyle.borderLeftWidth) || 0);
+    const txtLeftOffset = (parseFloat(txtStyle.paddingLeft) || 0) + (parseFloat(txtStyle.borderLeftWidth) || 0);
+    expect(timesLeftOffset).toBe(txtLeftOffset);
+  });
+
+  it('窄側欄樣式展開按鈕在 hover 時維持透明底色，不會遮蓋底下的樣式名稱膠囊', () => {
+    expect(css).toMatch(/\.sub-row\s+\.style-disclosure:hover:not\(:disabled\)\s*\{[^}]*background\s*:\s*transparent/);
+  });
 });

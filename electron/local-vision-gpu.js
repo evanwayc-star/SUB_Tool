@@ -65,11 +65,70 @@ function hardenGpuVisionSession(win, allowedDirs) {
 }
 
 const CPU_WORKER_SOURCE = `'use strict';
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const { parentPort, workerData } = require('node:worker_threads');
-const { createPaddleReader } = require(workerData.paddleJsPath);
-const { enhanceSubtitleRgbaRect, rgb24ToRgbaCrop } = require(workerData.opencvJsPath);
+const {
+  DET_SIDE, REC_HEIGHT, MAX_REC_WIDTH, REC_MODELS,
+  tensorInput, decodeCtc
+} = require(workerData.paddleJsPath);
+const {
+  enhanceSubtitleRgbaRect,
+  rgb24ToRgbaCrop,
+  padRgbaForSubtitleDetector,
+  subtitleDetectorBoxes,
+  mergeCloseHorizontalSubtitleBoxes,
+} = require(workerData.opencvJsPath);
 
-const reader = createPaddleReader(workerData.paddleDir);
+let ort;
+const sessions = new Map();
+const dictionaries = new Map();
+
+function getSession(model) {
+  if (!ort) {
+    ort = require('onnxruntime-web');
+    ort.env.wasm.numThreads = 1;
+    ort.env.logLevel = 'error';
+  }
+  if (!sessions.has(model)) {
+    sessions.set(model, fs.readFile(path.join(workerData.paddleDir, model + '.onnx'))
+      .then(bytes => ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], logSeverityLevel: 3 }))
+      .catch(err => { sessions.delete(model); throw err; }));
+  }
+  return sessions.get(model);
+}
+
+function getDictionary(config) {
+  if (!dictionaries.has(config.model)) {
+    dictionaries.set(config.model, fs.readFile(path.join(workerData.paddleDir, config.dictionary), 'utf8')
+      .then(raw => ['', ...JSON.parse(raw), ' '])
+      .catch(err => { dictionaries.delete(config.model); throw err; }));
+  }
+  return dictionaries.get(config.model);
+}
+
+async function runTensor(model, data, w, h, consume) {
+  const engine = await getSession(model);
+  const input = new ort.Tensor('float32', data, [1, 3, h, w]);
+  let outputs;
+  try {
+    outputs = await engine.run({ [engine.inputNames[0]]: input });
+    return consume(outputs[engine.outputNames[0]]);
+  } finally {
+    input.dispose();
+    for (const t of Object.values(outputs || {})) t.dispose();
+  }
+}
+
+async function recognizeCrop(image, rect, mode) {
+  const config = REC_MODELS.get(mode);
+  const labels = await getDictionary(config);
+  const actual = Math.max(1, Math.min(MAX_REC_WIDTH, Math.ceil((REC_HEIGHT * rect.w) / Math.max(1, rect.h))));
+  const w = Math.max(320, Math.ceil(actual / 32) * 32);
+  const data = tensorInput(image, rect, actual, REC_HEIGHT, w, false);
+  const line = await runTensor(config.model, data, w, REC_HEIGHT, out => decodeCtc(out, labels));
+  return { ...line, rect };
+}
 
 function primaryModeForLang(sourceLang) {
   if (sourceLang === 'ko') return 'korean';
@@ -78,33 +137,62 @@ function primaryModeForLang(sourceLang) {
 }
 
 parentPort.on('message', async msg => {
-  const { id, rgb, rgba, width, height, sourceLang = 'auto', smartRescue = true } = msg || {};
+  const { id, rgb, rgba, width, height, sourceLang = 'auto', smartRescue = true, fastMode = false } = msg || {};
   try {
     const rgbaData = rgba || (rgb ? rgb24ToRgbaCrop(rgb, width, height, null).data : null);
-    if (!rgbaData) {
+    if (!rgbaData || !width || !height) {
       parentPort.postMessage({ id, result: { lines: [], boxes: [], backend: 'CPU SIMD' } });
       return;
     }
+    const image = { data: rgbaData, width, height };
     const primaryMode = primaryModeForLang(sourceLang);
-    let rows = await reader.readRgba(rgbaData, width, height, primaryMode);
-    if (sourceLang === 'auto' && (!rows.length || rows.some(r => r.confidence < 0.80))) {
-      const koRows = await reader.readRgba(rgbaData, width, height, 'korean');
-      const koAvg = koRows.length ? koRows.reduce((s, r) => s + r.confidence, 0) / koRows.length : 0;
-      const baseAvg = rows.length ? rows.reduce((s, r) => s + r.confidence, 0) / rows.length : 0;
-      if (koRows.some(r => /\\p{Script=Hangul}/u.test(r.text)) && koAvg > baseAvg + 0.04) {
-        rows = koRows;
+    const { image: detImage, padTop } = padRgbaForSubtitleDetector(image, 256);
+    const detFull = { x: 0, y: 0, w: detImage.width, h: detImage.height };
+    const detMaxSide = fastMode ? 736 : (padTop > 0 ? DET_SIDE : Math.min(DET_SIDE, 896));
+    const scale = Math.min(2, detMaxSide / Math.max(detImage.width, detImage.height));
+    const dw = Math.max(32, Math.round((detImage.width * scale) / 32) * 32);
+    const dh = Math.max(32, Math.round((detImage.height * scale) / 32) * 32);
+    const detData = tensorInput(detImage, detFull, dw, dh, dw, true);
+    const rawBoxes = await runTensor('detector', detData, dw, dh, out =>
+      mergeCloseHorizontalSubtitleBoxes(subtitleDetectorBoxes(out, detImage, {
+        padTop,
+        origHeight: height,
+        detSide: DET_SIDE,
+        minScore: padTop > 0 ? 0.48 : 0.54,
+      })));
+    const boxes = rawBoxes.filter(r => r.w >= 8 && r.h >= 10).slice(0, 28);
+    const lines = [];
+    for (const rect of boxes) {
+      let best = await recognizeCrop(image, rect, primaryMode);
+      if (sourceLang === 'auto' && (!best.text || best.confidence < 0.80)) {
+        const ko = await recognizeCrop(image, rect, 'korean');
+        if (ko.text && /\\p{Script=Hangul}/u.test(ko.text) && ko.confidence > best.confidence + 0.04) {
+          best = ko;
+        }
+      }
+      if (smartRescue && (!best.text || best.confidence < 0.85) && (best.confidence >= 0.24 || rect.h >= 18)) {
+        const claheImg = enhanceSubtitleRgbaRect(image, rect, 'clahe');
+        const claheCand = await recognizeCrop(claheImg, { x: 0, y: 0, w: claheImg.width, h: claheImg.height }, primaryMode);
+        if (claheCand.text && claheCand.confidence > best.confidence + 0.03) {
+          best = { text: claheCand.text, confidence: claheCand.confidence, rect };
+        }
+        if ((!best.text || best.confidence < 0.82) && (best.confidence >= 0.30 || rect.h >= 22)) {
+          const strokeImg = enhanceSubtitleRgbaRect(image, rect, 'stroke');
+          const strokeCand = await recognizeCrop(strokeImg, { x: 0, y: 0, w: strokeImg.width, h: strokeImg.height }, primaryMode);
+          if (strokeCand.text && strokeCand.confidence > best.confidence + 0.03) {
+            best = { text: strokeCand.text, confidence: strokeCand.confidence, rect };
+          }
+        }
+      }
+      if (best.text && /[\\p{L}\\p{N}]/u.test(best.text) && best.confidence >= 0.72) {
+        lines.push(best);
       }
     }
-    if (smartRescue && !rows.length) {
-      const enhanced = enhanceSubtitleRgbaRect({ data: rgbaData, width, height }, { x: 0, y: 0, w: width, h: height }, 'clahe');
-      rows = await reader.readRgba(enhanced.data, enhanced.width, enhanced.height, primaryMode);
-    }
-    const lines = rows.filter(r => r.text && /[\\p{L}\\p{N}]/u.test(r.text) && r.confidence >= 0.72);
     parentPort.postMessage({
       id,
       result: {
         lines,
-        boxes: lines.map(l => l.rect).filter(Boolean),
+        boxes,
         backend: 'CPU SIMD',
       },
     });
@@ -212,9 +300,15 @@ function createLocalVisionGpuEngine({
         const ort = require(${JSON.stringify(ortWebgpuPath)});
         const {
           DET_SIDE, REC_HEIGHT, MAX_REC_WIDTH, REC_MODELS,
-          tensorInput, singleLineStrip, decodeCtc, detectorBoxes, readingOrder
+          tensorInput, decodeCtc
         } = require(${JSON.stringify(paddleJsPath)});
-        const { enhanceSubtitleRgbaRect, rgb24ToRgbaCrop } = require(${JSON.stringify(opencvJsPath)});
+        const {
+          enhanceSubtitleRgbaRect,
+          rgb24ToRgbaCrop,
+          padRgbaForSubtitleDetector,
+          subtitleDetectorBoxes,
+          mergeCloseHorizontalSubtitleBoxes,
+        } = require(${JSON.stringify(opencvJsPath)});
         // 使用 1ms 巨集排程讓出 Chromium 共用 GPU 執行緒時間片，確保主視窗 60fps 合成與滑鼠零卡頓
         const paceGpu = () => new Promise(resolve => setTimeout(resolve, 1));
 
@@ -431,24 +525,24 @@ function createLocalVisionGpuEngine({
           const rgbaData = rgba || (rgb ? rgb24ToRgbaCrop(rgb, width, height, null).data : null);
           if (!rgbaData) return { lines: [], boxes: [], backend: gpuDesc };
           const image = { data: rgbaData, width, height };
-          const full = { x: 0, y: 0, w: width, h: height };
           const primaryMode = sourceLang === 'ko' ? 'korean' : sourceLang === 'en' ? 'english' : 'cjk';
 
-          if (singleLineStrip(image)) {
-            const direct = await recognizeLineWithOpenCvRescue(image, full, primaryMode, sourceLang, smartRescue);
-            if (direct.text && direct.confidence >= 0.88) {
-              return { lines: [direct], boxes: [full], backend: gpuDesc };
-            }
-          }
-
-          // 每次進入 GPU 皆先執行高速 DBNet 偵測（確保新出現的疊加字卡 0 格延遲被捕捉），
-          // 再對位置與筆畫未變的緊密文字框以 SSIM >= 0.89 直接重用辨識文字，省去重複 SVTR 推論。
-          const detMaxSide = fastMode ? 736 : Math.min(DET_SIDE, 896);
-          const scale = Math.min(2, detMaxSide / Math.max(width, height));
-          const dw = Math.max(32, Math.round((width * scale) / 32) * 32);
-          const dh = Math.max(32, Math.round((height * scale) / 32) * 32);
-          const detData = tensorInput(image, full, dw, dh, dw, true);
-          const rawBoxes = await runTensor('detector', detData, dw, dh, out => readingOrder(detectorBoxes(out, image)));
+          // 絕不對影片畫格／框選長條啟用單字截圖專用的 singleLineStrip 直通（會將整條背景雜訊壓扁餵入 SVTR 並污染槽位高度）；
+          // 針對薄長條裁切先以頂底邊緣延拓補齊至 >= 256px 供 DBNet 偵測緊密文字框，再扣回偏移送交 SVTR。
+          const { image: detImage, padTop } = padRgbaForSubtitleDetector(image, 256);
+          const detFull = { x: 0, y: 0, w: detImage.width, h: detImage.height };
+          const detMaxSide = fastMode ? 736 : (padTop > 0 ? DET_SIDE : Math.min(DET_SIDE, 896));
+          const scale = Math.min(2, detMaxSide / Math.max(detImage.width, detImage.height));
+          const dw = Math.max(32, Math.round((detImage.width * scale) / 32) * 32);
+          const dh = Math.max(32, Math.round((detImage.height * scale) / 32) * 32);
+          const detData = tensorInput(detImage, detFull, dw, dh, dw, true);
+          const rawBoxes = await runTensor('detector', detData, dw, dh, out =>
+            mergeCloseHorizontalSubtitleBoxes(subtitleDetectorBoxes(out, detImage, {
+              padTop,
+              origHeight: height,
+              detSide: DET_SIDE,
+              minScore: padTop > 0 ? 0.48 : 0.54,
+            })));
           const boxes = rawBoxes.filter(r => r.w >= 8 && r.h >= 10).slice(0, 28);
           if (!boxes.length) {
             cachedBoxEntries = [];
@@ -570,7 +664,7 @@ function createLocalVisionGpuEngine({
     return worker;
   }
 
-  function recognizeViaCpuWorker({ rgb, rgba, width, height, sourceLang = 'auto', smartRescue = true, timeoutMs = 30000 }) {
+  function recognizeViaCpuWorker({ rgb, rgba, width, height, sourceLang = 'auto', smartRescue = true, fastMode = false, timeoutMs = 30000 }) {
     const worker = ensureCpuWorker();
     const id = ++reqSeq;
     return new Promise((resolve, reject) => {
@@ -586,6 +680,7 @@ function createLocalVisionGpuEngine({
         height,
         sourceLang,
         smartRescue,
+        fastMode,
       });
     });
   }
@@ -610,7 +705,7 @@ function createLocalVisionGpuEngine({
     }
 
     if (!win || win.isDestroyed()) {
-      return recognizeViaCpuWorker({ rgb, rgba, width, height, sourceLang, smartRescue, timeoutMs });
+      return recognizeViaCpuWorker({ rgb, rgba, width, height, sourceLang, smartRescue, fastMode, timeoutMs });
     }
 
     const id = ++reqSeq;

@@ -34,6 +34,7 @@
       <div class="menubar-group" role="group" aria-label="影音與字幕檔案">
         <button class="icon" data-act="open-media" tabindex="-1" title="匯入影片或音訊檔"><span data-ui-icon="film" aria-hidden="true"></span> <span class="lbl">開啟影音</span></button>
         <button class="icon" data-act="imp-auto" tabindex="-1" title="匯入字幕（自動辨識格式）"><span data-ui-icon="import" aria-hidden="true"></span> <span class="lbl">匯入字幕</span></button>
+        <div class="sep" aria-hidden="true"></div>
         <button class="icon" data-act="exp-dialog" tabindex="-1" title="匯出字幕"><span data-ui-icon="export" aria-hidden="true"></span> <span class="lbl">匯出字幕</span></button>
       </div>
       <div class="menubar-group" role="group" aria-label="專案規格">
@@ -121,6 +122,7 @@
           <span class="preview-wait" data-preview-wait role="status" aria-live="polite" hidden></span>
           <span class="preview-preparation" data-preview-preparation hidden></span>
           <button type="button" data-preview-return hidden>回到可播處</button>
+          <span class="preview-export-range" id="previewExportRange" hidden></span>
           <span id="stSel" class="sel-none">未選取</span>
         </div>
 
@@ -163,6 +165,10 @@
             <select id="listTrackSel" aria-label="字幕軌道" title="切換顯示的字幕軌道"></select>
             <span class="count" id="subCount">0 句</span>
             <select id="subStyleFilter" aria-label="篩選樣式" title="篩選樣式" style="display:none;"></select>
+            <label class="rhead-jump" for="subJumpInput" title="輸入句號自動跳轉並選取該句字幕（Enter 結束輸入，支援滾輪微調）">
+              <span>到</span>
+              <input type="number" id="subJumpInput" min="1" step="1" inputmode="numeric" placeholder="句號" aria-label="跳轉至指定句號字幕">
+            </label>
           </div>
           <div class="rhead-actions" role="group" aria-label="字幕編輯工具">
             <div class="rhead-action-group" role="group" aria-label="新增與刪除字幕">
@@ -257,6 +263,7 @@
             </div>
             <div class="ts-group">
               <span class="ts-label">旋轉</span>
+              <button type="button" class="ts-angle-dial" id="tsAngleDial" role="slider" aria-label="旋轉角度圓盤（拖曳調整，Shift 吸附 15°，雙擊歸零）" aria-valuemin="-180" aria-valuemax="180" aria-valuenow="0" aria-valuetext="0°" title="拖曳圓盤調整角度（Shift 吸附 15°，雙擊歸零）"><span class="ts-angle-needle" aria-hidden="true"></span></button>
               <input type="number" id="tsAngle" min="-180" max="180" step="1" title="旋轉角度（度，順時針為正；繞錨點）">
             </div>
             <div class="ts-group">
@@ -325,7 +332,7 @@
             <input type="number" id="projectAudioTracksCount" min="1" max="32" value="2" aria-label="主專案音軌數">
             <span class="project-audio-count-unit" aria-hidden="true">軌</span>
           </div>
-          <button class="icon" data-act="audio-project-settings" title="設定主專案音軌數與預設輸出編組"><span data-ui-icon="settings" aria-hidden="true"></span> <span class="lbl">專案音軌設定</span></button>
+          <button class="icon" data-act="audio-project-settings" title="設定主專案音軌數與預設輸出編組"><span data-ui-icon="settings" aria-hidden="true"></span> <span class="lbl">專案音軌</span></button>
           <div class="sep"></div>
           <button class="icon" data-act="add-track" title="新增字幕軌"><span data-ui-icon="plus" aria-hidden="true"></span> <span class="lbl">字幕軌</span></button>
           <div class="sep"></div>
@@ -409,8 +416,7 @@
       </span>
       <button type="button" class="status-errors" id="stErrorsBtn" data-act="status-errors" aria-haspopup="dialog" aria-label="查看錯誤回報" title="查看錯誤回報">錯誤<span id="stErrorCount" hidden></span></button>
       <button type="button" class="status-errors desktop-only" id="stProcessesBtn" data-act="process-monitor" aria-haspopup="dialog" aria-label="查看內部處理程序（Shift+Esc）" title="查看內部處理程序（Shift+Esc）">程序</button>
-      <div class="sep"></div>
-      <span id="stEngine">音訊引擎：原生</span>
+      <span id="stEngine" hidden>音訊引擎：原生</span>
     </div>
   </div>
 
@@ -470,12 +476,12 @@
               value="0" aria-label="切鏡後保留格數"></label></span><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpMulti"><span class="cp-label">字幕３行以上</span><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpTrim"><span class="cp-label">頭尾為空白</span><button class="mini cp-act"
-          data-act="trim-track" title="自動刪除該軌道所有頭尾空白">清除</button><span class="cp-nums"></span></div>
+          data-act="trim-track" title="自動刪除該軌道所有頭尾空白">Trim</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpOverLen"><span class="cp-label">超過<input id="cpLenInput" type="number" min="1"
             max="9999" placeholder="—" aria-label="每行字數上限" title="輸入字數上限，超過的部分會以紅色粗體顯示">字</span><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue cp-contains-row" id="cpContains"><span class="cp-label">包含文字</span><input
-          id="cpContainsInput" type="text" value="  ||　　|| 　||　 " aria-label="檢查包含的文字"
-          title="以 || 分隔多個關鍵字（OR 搜尋，不分大小寫）&#10;預設：連續兩個半形空白、兩個全形空白、半形+全形、全形+半形"><span class="cp-nums"></span></div>
+          id="cpContainsInput" type="text" value="  ||　　|| 　||　 ||(||（||( ||（　||)||）|| )||　）||&quot;||＂|| &quot;||　＂||&quot; ||＂　" aria-label="檢查包含的文字"
+          title="以 || 分隔多個關鍵字（OR 搜尋，不分大小寫，保留頭尾空白）&#10;預設：連續空白（半形／全形）、半形／全形括號與雙引號及相鄰空白"><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpDictionary"><span class="cp-label">含<button type="button" class="cp-edit-dictionary"
           data-act="edit-subtitle-dictionary" aria-label="編輯字庫" aria-haspopup="dialog">字庫</button>文字</span><span class="cp-nums"></span></div>
       <div class="cp-sep" role="separator"></div>

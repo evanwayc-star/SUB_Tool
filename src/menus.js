@@ -217,7 +217,7 @@ function showSafeFrameMenu(x, y){
     { label: '顯示畫面參考線（Ctrl+H）', checked: !!State.safeFrame, act: () => emit('action', 'safe-frame') },
     { sep: true },
     { heading: true, label: '安全區與構圖' },
-    { label: '100% 畫布邊界', checked: g.frame100, act: () => emit('previewGuides:apply', { frame100: !g.frame100 }) },
+    { label: '100% 畫布邊界（常駐）', checked: true },
     { label: '90% 動作安全框（Action Safe）', checked: g.actionSafe90, act: () => emit('previewGuides:apply', { actionSafe90: !g.actionSafe90 }) },
     { label: '80% 字幕安全框（Title Safe）', checked: g.titleSafe80, act: () => emit('previewGuides:apply', { titleSafe80: !g.titleSafe80 }) },
     { label: '中心十字線', checked: g.centerCross, act: () => emit('previewGuides:apply', { centerCross: !g.centerCross }) },

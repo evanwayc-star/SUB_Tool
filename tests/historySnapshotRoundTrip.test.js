@@ -378,4 +378,52 @@ describe('即時預覽與背景 History 的隔離',()=>{
     expect(State.presetEdit).toBeNull();
     expect(History.stack).toHaveLength(2);
   });
+
+  it('動作紀錄點選列只發出 history:inspect 檢視對應字幕不還原，點擊右側「恢復」按鈕才真正還原', async () => {
+    const { on } = await import('../src/events.js');
+    const inspected = [];
+    const unsub = on('history:inspect', payload => inspected.push(payload));
+    try {
+      const c15 = { id: 'cue-15', start: 15, end: 18, text: '第十五句', track: 0, timed: true };
+      const c16 = { id: 'cue-16', start: 20, end: 23, text: '第十六句', track: 0, timed: true };
+      State.cues = [c15, c16];
+      History.reset();
+
+      State.cues[0].end = 19;
+      History.record('調整字幕時間 - CH - 第15句');
+      State.cues[1].text = '第十六句修改版';
+      History.record('編輯字幕文字 - CH - 第16句');
+
+      const list = document.getElementById('historyList');
+      expect(list.querySelectorAll('.hist-item')).toHaveLength(3);
+      // 目前動作（#2）顯示「目前」，其餘（#0, #1）右側有「恢復」按鈕
+      expect(list.querySelector('.hist-item[data-hi="2"] .hi-current')?.textContent).toBe('目前');
+      expect(list.querySelector('.hist-item[data-hi="2"] .hist-restore')).toBeNull();
+      expect(list.querySelector('.hist-item[data-hi="1"] .hist-restore')?.textContent).toBe('恢復');
+      expect(list.querySelector('.hist-item[data-hi="0"] .hist-restore')?.textContent).toBe('恢復');
+
+      // 1. 點選第 1 筆動作列：僅檢視該句位置，絕不還原 State 或改動 History.hi
+      list.querySelector('.hist-item[data-hi="1"] .hist-inspect').click();
+      expect(History.hi).toBe(2);
+      expect(State.cues[1].text).toBe('第十六句修改版');
+      expect(inspected).toHaveLength(1);
+      expect(inspected[0]).toMatchObject({
+        index: 1,
+        label: '調整字幕時間 - CH - 第15句',
+        cueId: 'cue-15',
+        time: 15,
+      });
+      expect(list.querySelector('.hist-item[data-hi="1"]').classList.contains('inspected')).toBe(true);
+
+      // 2. 按下第 1 筆右側的「恢復」按鈕：真正還原至第 1 步（第 16 句文字復原、第 15 句保留 end=19）
+      list.querySelector('.hist-item[data-hi="1"] .hist-restore').click();
+      expect(History.hi).toBe(1);
+      expect(State.cues[0].end).toBe(19);
+      expect(State.cues[1].text).toBe('第十六句');
+      expect(list.querySelector('.hist-item[data-hi="1"] .hi-current')?.textContent).toBe('目前');
+      expect(list.querySelector('.hist-item[data-hi="2"] .hist-restore')?.textContent).toBe('恢復');
+    } finally {
+      unsub?.();
+    }
+  });
 });

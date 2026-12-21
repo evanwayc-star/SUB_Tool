@@ -8,6 +8,7 @@
    ============================================================================== */
 
 import { clamp } from './util.js';
+import { secToEncore } from './time.js';
 import { State, cueSuffix, saveConfig } from './state.js';
 import { emit } from './events.js';
 import { setStatus } from './ui.js';
@@ -482,6 +483,88 @@ export function renderSeekBar(bar, timelineSeconds) {
   const percent = ratio * 100;
   bar.style.setProperty('--seek-progress', `${percent}%`);
   return percent;
+}
+
+export function renderExportRangeIndicators({
+  seekBar = null,
+  statusEl = null,
+  exportIn = State.exportIn,
+  exportOut = State.exportOut,
+  duration = State.duration,
+  fps = State.fps,
+  dropFrame = State.dropFrame,
+} = {}) {
+  const hasIn = exportIn != null && Number.isFinite(Number(exportIn));
+  const hasOut = exportOut != null && Number.isFinite(Number(exportOut));
+  const hasRange = hasIn || hasOut;
+  const dur = Number.isFinite(Number(duration)) && Number(duration) > 0 ? Number(duration) : 0;
+  const rawIn = hasIn ? Math.max(0, Number(exportIn)) : 0;
+  const rawOut = hasOut ? Math.max(0, Number(exportOut)) : (dur > 0 ? dur : rawIn);
+  const invalid = hasIn && hasOut && rawOut <= rawIn;
+  const lengthSec = invalid ? 0 : Math.max(0, rawOut - rawIn);
+
+  if (seekBar) {
+    if (!hasRange || dur <= 0) {
+      seekBar.style.removeProperty('--seek-export-range');
+      seekBar.style.removeProperty('--seek-export-ticks');
+      delete seekBar.dataset.exportRange;
+    } else {
+      const inPct = clamp((rawIn / dur) * 100, 0, 100);
+      const outPct = clamp((rawOut / dur) * 100, 0, 100);
+      const inStr = `${inPct.toFixed(4)}%`;
+      const outStr = `${outPct.toFixed(4)}%`;
+      if (invalid) {
+        const lo = `${Math.min(inPct, outPct).toFixed(4)}%`;
+        const hi = `${Math.max(inPct, outPct).toFixed(4)}%`;
+        seekBar.style.setProperty(
+          '--seek-export-range',
+          `linear-gradient(to right, transparent 0 ${lo}, rgba(239,68,68,0.34) ${lo} ${hi}, transparent ${hi} 100%)`,
+        );
+      } else {
+        seekBar.style.setProperty(
+          '--seek-export-range',
+          `linear-gradient(to right, transparent 0 ${inStr}, rgba(60,140,255,0.44) ${inStr} ${outStr}, transparent ${outStr} 100%)`,
+        );
+      }
+
+      const tickColor = invalid ? '#f87171' : '#60a5fa';
+      const ticks = [];
+      if (hasIn) ticks.push(inPct);
+      if (hasOut) ticks.push(outPct);
+      ticks.sort((a, b) => a - b);
+      if (ticks.length === 2 && ticks[1] - ticks[0] < 0.05) ticks.pop();
+      const stops = ['transparent 0'];
+      for (const p of ticks) {
+        const left = `max(0px, calc(${p.toFixed(4)}% - 1px))`;
+        const right = `min(100%, calc(${p.toFixed(4)}% + 1px))`;
+        stops.push(`transparent ${left}`, `${tickColor} ${left} ${right}`, `transparent ${right}`);
+      }
+      stops.push('transparent 100%');
+      seekBar.style.setProperty('--seek-export-ticks', `linear-gradient(to right, ${stops.join(', ')})`);
+      seekBar.dataset.exportRange = `${inPct.toFixed(2)}:${outPct.toFixed(2)}`;
+    }
+  }
+
+  if (statusEl) {
+    if (!hasRange) {
+      statusEl.hidden = true;
+      statusEl.textContent = '';
+      statusEl.removeAttribute('title');
+      statusEl.classList.remove('invalid');
+    } else {
+      const lenTc = secToEncore(lengthSec, fps || 25, !!dropFrame);
+      const inTc = secToEncore(rawIn, fps || 25, !!dropFrame);
+      const outTc = secToEncore(rawOut, fps || 25, !!dropFrame);
+      statusEl.hidden = false;
+      statusEl.classList.toggle('invalid', invalid);
+      statusEl.textContent = invalid ? 'In/Out 範圍無效' : `範圍長度 ${lenTc}`;
+      statusEl.title = invalid
+        ? `輸出範圍無效：In (${inTc}) 晚於或等於 Out (${outTc})`
+        : `輸出範圍：${inTc} → ${outTc}（長度 ${lenTc}，共 ${lengthSec.toFixed(2)} 秒）`;
+    }
+  }
+
+  return { hasRange, invalid, start: rawIn, end: rawOut, lengthSec };
 }
 
 export function setTimelineToolbarCollapsed({ button, options } = {}, collapsed = false) {

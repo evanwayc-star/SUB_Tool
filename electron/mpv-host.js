@@ -1552,6 +1552,16 @@ function createMpvHost(deps) {
         && canonicalMpvPath(t['external-filename']) === canonicalMpvPath(file));
       try {
         if (track) {
+          // mpv 在執行期修改 lavfi-complex（多音軌混音／倒播切回）後會將外掛字幕的
+          // selected 清成 false 但殘留舊的 sid 指標；若直接 sub-reload，mpv 會把 sid 設成
+          // 無效值並停留在舊 ASS（導致安全框與字幕編輯均無法刷新）。當目前無任何字幕軌被
+          // 選取時，先重置 sid=no → sid=track.id 再執行 sub-reload。
+          if (track.selected === false && !tracks.some(t => t.type === 'sub' && t.selected)) {
+            await send(['set_property', 'sid', 'no'], true, { requireSuccess: true });
+            if (!current()) return false;
+            await send(['set_property', 'sid', track.id], true, { requireSuccess: true });
+            if (!current()) return false;
+          }
           // mpv 會選取重新載入的軌；若另有字幕，重載後的 ID 也可能改變。
           await send(['sub-reload', track.id], true, { requireSuccess: true });
         } else {

@@ -12,7 +12,12 @@ const {
   isSubtitleSignatureUnchanged,
   temporalMedianRgb24,
   enhanceSubtitleRgbaRect,
+  padRgbaForSubtitleDetector,
+  subtitleDetectorBoxes,
+  mergeCloseHorizontalSubtitleBoxes,
   classifyBoxSlotAndKind,
+  captionSimilarity,
+  groupFrameLinesBySlot,
   stitchLocalCaptionTimeline,
 } = require('../electron/vision-opencv-ops.js');
 const { createScreenTextSettings, validateScreenTextOptions } = require('../electron/screen-text-settings.js');
@@ -131,6 +136,87 @@ describe('OpenCV 字幕視覺算子與時序縫合引擎', () => {
     }
     expect(stitchLocalCaptionTimeline(noisy30, { start: 0, end: 1, contentMode: 'faithful' })).toEqual([
       { start: 7 * step30, end: 25 * step30, text: '福來弟登場', kind: 'card', slot: 'center' },
+    ]);
+  });
+
+  it('區域框選薄長條（1163×112）支援頂底邊緣延拓偵測、上下部首安全反收縮、同行空白連接與多格多數決穩定化', () => {
+    // 1. 驗證薄長條頂底 C0 邊緣延拓與座標扣回夾限
+    const w = 1163, h = 112;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let x = 0; x < w; x++) {
+      rgba[x * 4] = 33; // top row R=33
+      rgba[((h - 1) * w + x) * 4] = 177; // bottom row R=177
+    }
+    const { image: padded, padTop } = padRgbaForSubtitleDetector({ data: rgba, width: w, height: h }, 256);
+    expect(padded.height).toBe(256);
+    expect(padTop).toBe(72);
+    expect(padded.data[0]).toBe(33);
+    expect(padded.data[((255) * w) * 4]).toBe(177);
+
+    // 模擬 DBNet 輸出（960×224）：1 條真實字幕核心 + 1 塊純延拓區假雜訊
+    const detW = 960, detH = 224;
+    const prob = new Float32Array(detW * detH);
+    // 真實字幕核心位於原圖 y=40..56 (padded y=112..128 -> det y=98..112), x=300..660
+    for (let dy = 98; dy < 112; dy++) {
+      for (let dx = 250; dx < 550; dx++) {
+        prob[dy * detW + dx] = 0.55;
+      }
+    }
+    // 延拓區頂部假斑塊 (det y=4..10 -> padded y=4..11 < padTop=72)，扣回後應自動被夾限淘汰
+    for (let dy = 4; dy < 10; dy++) {
+      for (let dx = 100; dx < 140; dx++) {
+        prob[dy * detW + dx] = 0.7;
+      }
+    }
+    const boxes = mergeCloseHorizontalSubtitleBoxes(
+      subtitleDetectorBoxes({ dims: [1, 1, detH, detW], data: prob }, padded, { padTop, origHeight: h }),
+    );
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0].y).toBeGreaterThanOrEqual(0);
+    expect(boxes[0].y).toBeLessThan(35); // 往上充分擴展保護「艹／宀」頂部筆畫
+    expect(boxes[0].y + boxes[0].h).toBeGreaterThan(64); // 往下充分擴展保護「辶」底部筆畫
+    expect(boxes[0].y + boxes[0].h).toBeLessThanOrEqual(h);
+
+    // 2. 同行左右兩子句即使右側 top y 略高 2px，仍應嚴格由左至右以單一空白連接，不顛倒順序、不誤插換行；
+    //    同時畫面右下角邊緣場景字樣 (cx >= 0.85) 不應混入 bottom 對白槽位
+    const grouped = groupFrameLinesBySlot([
+      { text: '解除詛咒吧', confidence: 0.98, rect: { x: 640, y: 580, w: 220, h: 46 } },
+      { text: '把她抓起來', confidence: 0.99, rect: { x: 380, y: 583, w: 220, h: 46 } },
+      { text: 'SIGN', confidence: 0.91, rect: { x: 1080, y: 584, w: 120, h: 40 } },
+    ], 1280, 720, 'faithful');
+    expect(grouped).toEqual([
+      { slot: 'bottom', kind: 'dialogue', text: '把她抓起來 解除詛咒吧', confidence: 0.985 },
+      { slot: 'floating', kind: 'card', text: 'SIGN', confidence: 0.91 },
+    ]);
+
+    // 3. 刪節號異體（... vs … vs ..）相似度為 1.0 不斷句，且多數決壓過單格背景幻覺多字與單格字卡誤判
+    expect(captionSimilarity('大家都知道公主...長得不像巫婆', '大家都知道公主…長得不像巫婆')).toBe(1);
+    expect(captionSimilarity('我不需要...任何人幫忙', '我不需要..任何人幫忙')).toBe(1);
+
+    const step = 1 / 30;
+    const timeline = [];
+    for (let i = 0; i < 45; i++) {
+      const isNoisyFrame = i === 12 || i === 13;
+      timeline.push({
+        time: i * step,
+        step,
+        events: [{
+          slot: 'bottom',
+          kind: i === 20 ? 'card' : 'dialogue',
+          text: isNoisyFrame ? '把魔杖放在我看得到的地方一' : (i < 15 ? '把魔杖放在...我看得到的地方' : '把魔杖放在…我看得到的地方'),
+          confidence: isNoisyFrame ? 0.96 : 0.95,
+        }],
+      });
+    }
+    const stitched = stitchLocalCaptionTimeline(timeline, { start: 0, end: 2, contentMode: 'faithful' });
+    expect(stitched).toEqual([
+      {
+        start: 0,
+        end: 45 * step,
+        text: '把魔杖放在…我看得到的地方',
+        kind: 'dialogue',
+        slot: 'bottom',
+      },
     ]);
   });
 });
