@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -86,3 +86,57 @@ it.skipIf(!fs.existsSync(path.resolve('electron/frame-ocr/paddle/korean.onnx')))
     expect(await runtime.recognize(sender, {...request(png), languages})).toEqual({text});
   }
 }, 30000);
+
+it('支援指定本機 GPU PP-OCRv5（標準／極速）、OpenAI 與 Gemini 單張辨識，並拒絕無效引擎與遮蔽金鑰錯誤', async () => {
+  const visionGpu = {
+    recognizeRgbaFrame: vi.fn(async ({ width, height, sourceLang, smartRescue, fastMode }) => {
+      expect(width).toBeGreaterThan(0);
+      expect(height).toBeGreaterThan(0);
+      return { lines: [{ text: `${sourceLang}:${smartRescue ? 'gpu' : 'fast'}:${fastMode}` }] };
+    }),
+  };
+  const keys = { openai: 'sk-secret-key-999', gemini: 'gm-secret-key-777' };
+  const settings = { apiKey: prov => keys[prov] || '' };
+  const requestFn = vi.fn(async (url, init) => {
+    if (url.includes('api.openai.com')) {
+      expect(init.headers.Authorization).toBe('Bearer sk-secret-key-999');
+      return { ok: true, status: 200, text: async () => JSON.stringify({ output_text: 'OpenAI 辨識結果' }) };
+    }
+    if (url.includes('generativelanguage.googleapis.com')) {
+      expect(init.headers['x-goog-api-key']).toBe('gm-secret-key-777');
+      return {
+        ok: true, status: 200,
+        text: async () => JSON.stringify({ candidates: [{ content: { parts: [{ text: '```\nGemini 辨識結果\n```' }] } }] }),
+      };
+    }
+    throw new Error('unexpected url');
+  });
+
+  runtime = createFrameTextRuntime({ visionGpu, settings, request: requestFn });
+  const sender = owner();
+
+  // 驗證無效 provider / model 拒絕
+  await expect(runtime.recognize(sender, { ...request(), provider: 'unknown' })).rejects.toThrow(/引擎/);
+  await expect(runtime.recognize(sender, { ...request(), provider: 'local', model: 'bad-model' })).rejects.toThrow(/本機/);
+  await expect(runtime.recognize(sender, { ...request(), provider: 'openai', model: '../bad' })).rejects.toThrow(/雲端/);
+
+  // 本機 PP-OCRv5 GPU 標準與極速單通
+  expect(await runtime.recognize(sender, { ...request(), provider: 'local', model: 'ppocr-v5-gpu', languages: ['chi_tra'] }))
+    .toEqual({ text: 'zh:gpu:false' });
+  expect(await runtime.recognize(sender, { ...request(), provider: 'local', model: 'ppocr-v5-fast', languages: ['eng'] }))
+    .toEqual({ text: 'en:fast:true' });
+
+  // OpenAI 與 Gemini 雲端單格辨識
+  expect(await runtime.recognize(sender, { ...request(), provider: 'openai', model: 'gpt-5.4', languages: ['chi_tra'] }))
+    .toEqual({ text: 'OpenAI 辨識結果' });
+  expect(await runtime.recognize(sender, { ...request(), provider: 'gemini', model: 'gemini-3.8-flash', languages: [] }))
+    .toEqual({ text: 'Gemini 辨識結果' });
+
+  // 雲端錯誤不可洩漏 API 金鑰，且缺金鑰時給予明確提示
+  requestFn.mockResolvedValueOnce({ ok: false, status: 500, text: async () => 'failed for sk-secret-key-999' });
+  await expect(runtime.recognize(sender, { ...request(), provider: 'openai', model: 'gpt-5.4' }))
+    .rejects.toThrow(/\[已隱藏金鑰\]/);
+  delete keys.openai;
+  await expect(runtime.recognize(sender, { ...request(), provider: 'openai', model: 'gpt-5.4' }))
+    .rejects.toThrow(/尚未設定 OpenAI API 金鑰/);
+});

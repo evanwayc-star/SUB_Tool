@@ -263,6 +263,31 @@ describe('語音辨識的全片與輸出 In／Out 範圍', () => {
     State.fps = 25; State.exportIn = null; State.exportOut = null;
     saveAsrConfig({...getAsrConfig(), provider:'builtin'});
   });
+  it('已設定輸出 In／Out 時預設選取「輸出 In／Out 範圍」，未設定時維持「選取的片段」', async () => {
+    const clip = source('video', { in: 0, out: 20, offset: 0, duration: 20 });
+    State.clips = [clip];
+
+    // 未設定 In / Out：預設為 clip
+    await open(clip);
+    expect(element('asrRecognitionRange').value).toBe('clip');
+
+    // 同時設定 In 與 Out：開啟即預設 export 且標題顯示 In–Out 範圍
+    State.exportIn = 2; State.exportOut = 8;
+    await open(clip);
+    expect(element('asrRecognitionRange').value).toBe('export');
+    expect(document.querySelector('.asr-duration-pill')?.textContent).toBe('00:00:02:00 – 00:00:08:00');
+
+    // 只設定 In（或只設定 Out）同樣預設 export
+    State.exportIn = 4; State.exportOut = null;
+    await open(clip);
+    expect(element('asrRecognitionRange').value).toBe('export');
+    expect(document.querySelector('.asr-duration-pill')?.textContent).toBe('00:00:04:00 – 00:00:20:00');
+
+    State.exportIn = null; State.exportOut = 10;
+    await open(clip);
+    expect(element('asrRecognitionRange').value).toBe('export');
+    expect(document.querySelector('.asr-duration-pill')?.textContent).toBe('00:00:00:00 – 00:00:10:00');
+  });
   it.each(['all', 'export'])('%s 擷取影片與反向外音的母素材秒數，凍結來源與每條可聽聲道', async mode => {
     const video = source('video', { in:2, out:8, offset:4, duration:12, speed:2 });
     const audio = source('external', { in:2, out:10, offset:9, duration:12, speed:2, reverse:true });

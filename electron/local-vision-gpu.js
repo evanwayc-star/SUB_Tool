@@ -28,6 +28,11 @@ function resolvePaddleDir(resourcesDir) {
   return resolveUnpackedPath(path.join(__dirname, 'frame-ocr', 'paddle'));
 }
 
+function resolveServerPaddleDir(serverPaddleDir) {
+  const dir = typeof serverPaddleDir === 'function' ? serverPaddleDir() : serverPaddleDir;
+  return dir ? path.resolve(dir) : '';
+}
+
 function normalizeFsRoot(dirPath) {
   const resolved = path.resolve(dirPath);
   const withSep = resolved.endsWith(path.sep) ? resolved : resolved + path.sep;
@@ -91,7 +96,10 @@ function getSession(model) {
     ort.env.logLevel = 'error';
   }
   if (!sessions.has(model)) {
-    sessions.set(model, fs.readFile(path.join(workerData.paddleDir, model + '.onnx'))
+    const baseDir = model.startsWith('server-') && workerData.serverPaddleDir
+      ? workerData.serverPaddleDir
+      : workerData.paddleDir;
+    sessions.set(model, fs.readFile(path.join(baseDir, model + '.onnx'))
       .then(bytes => ort.InferenceSession.create(bytes, { executionProviders: ['wasm'], logSeverityLevel: 3 }))
       .catch(err => { sessions.delete(model); throw err; }));
   }
@@ -120,13 +128,15 @@ async function runTensor(model, data, w, h, consume) {
   }
 }
 
-async function recognizeCrop(image, rect, mode) {
-  const config = REC_MODELS.get(mode);
+async function recognizeCrop(image, rect, mode, modelVariant = 'mobile') {
+  const useServerRec = modelVariant === 'server' && mode !== 'korean';
+  const config = REC_MODELS.get(useServerRec ? 'cjk' : mode);
+  const modelName = useServerRec ? 'server-recognizer' : config.model;
   const labels = await getDictionary(config);
   const actual = Math.max(1, Math.min(MAX_REC_WIDTH, Math.ceil((REC_HEIGHT * rect.w) / Math.max(1, rect.h))));
   const w = Math.max(320, Math.ceil(actual / 32) * 32);
   const data = tensorInput(image, rect, actual, REC_HEIGHT, w, false);
-  const line = await runTensor(config.model, data, w, REC_HEIGHT, out => decodeCtc(out, labels));
+  const line = await runTensor(modelName, data, w, REC_HEIGHT, out => decodeCtc(out, labels));
   return { ...line, rect };
 }
 
@@ -137,7 +147,18 @@ function primaryModeForLang(sourceLang) {
 }
 
 parentPort.on('message', async msg => {
-  const { id, rgb, rgba, width, height, sourceLang = 'auto', smartRescue = true, fastMode = false } = msg || {};
+  const {
+    id,
+    rgb,
+    rgba,
+    width,
+    height,
+    sourceLang = 'auto',
+    smartRescue = true,
+    fastMode = false,
+    modelVariant = 'mobile',
+    detectOnly = false,
+  } = msg || {};
   try {
     const rgbaData = rgba || (rgb ? rgb24ToRgbaCrop(rgb, width, height, null).data : null);
     if (!rgbaData || !width || !height) {
@@ -146,14 +167,15 @@ parentPort.on('message', async msg => {
     }
     const image = { data: rgbaData, width, height };
     const primaryMode = primaryModeForLang(sourceLang);
+    const detModel = modelVariant === 'server' ? 'server-detector' : 'detector';
     const { image: detImage, padTop } = padRgbaForSubtitleDetector(image, 256);
     const detFull = { x: 0, y: 0, w: detImage.width, h: detImage.height };
-    const detMaxSide = fastMode ? 736 : (padTop > 0 ? DET_SIDE : Math.min(DET_SIDE, 896));
+    const detMaxSide = fastMode ? 736 : ((padTop > 0 || modelVariant === 'server') ? DET_SIDE : Math.min(DET_SIDE, 896));
     const scale = Math.min(2, detMaxSide / Math.max(detImage.width, detImage.height));
     const dw = Math.max(32, Math.round((detImage.width * scale) / 32) * 32);
     const dh = Math.max(32, Math.round((detImage.height * scale) / 32) * 32);
     const detData = tensorInput(detImage, detFull, dw, dh, dw, true);
-    const rawBoxes = await runTensor('detector', detData, dw, dh, out =>
+    const rawBoxes = await runTensor(detModel, detData, dw, dh, out =>
       mergeCloseHorizontalSubtitleBoxes(subtitleDetectorBoxes(out, detImage, {
         padTop,
         origHeight: height,
@@ -161,24 +183,28 @@ parentPort.on('message', async msg => {
         minScore: padTop > 0 ? 0.48 : 0.54,
       })));
     const boxes = rawBoxes.filter(r => r.w >= 8 && r.h >= 10).slice(0, 28);
+    if (detectOnly) {
+      parentPort.postMessage({ id, result: { lines: [], boxes, backend: 'CPU SIMD' } });
+      return;
+    }
     const lines = [];
     for (const rect of boxes) {
-      let best = await recognizeCrop(image, rect, primaryMode);
+      let best = await recognizeCrop(image, rect, primaryMode, modelVariant);
       if (sourceLang === 'auto' && (!best.text || best.confidence < 0.80)) {
-        const ko = await recognizeCrop(image, rect, 'korean');
+        const ko = await recognizeCrop(image, rect, 'korean', 'mobile');
         if (ko.text && /\\p{Script=Hangul}/u.test(ko.text) && ko.confidence > best.confidence + 0.04) {
           best = ko;
         }
       }
       if (smartRescue && (!best.text || best.confidence < 0.85) && (best.confidence >= 0.24 || rect.h >= 18)) {
         const claheImg = enhanceSubtitleRgbaRect(image, rect, 'clahe');
-        const claheCand = await recognizeCrop(claheImg, { x: 0, y: 0, w: claheImg.width, h: claheImg.height }, primaryMode);
+        const claheCand = await recognizeCrop(claheImg, { x: 0, y: 0, w: claheImg.width, h: claheImg.height }, primaryMode, modelVariant);
         if (claheCand.text && claheCand.confidence > best.confidence + 0.03) {
           best = { text: claheCand.text, confidence: claheCand.confidence, rect };
         }
         if ((!best.text || best.confidence < 0.82) && (best.confidence >= 0.30 || rect.h >= 22)) {
           const strokeImg = enhanceSubtitleRgbaRect(image, rect, 'stroke');
-          const strokeCand = await recognizeCrop(strokeImg, { x: 0, y: 0, w: strokeImg.width, h: strokeImg.height }, primaryMode);
+          const strokeCand = await recognizeCrop(strokeImg, { x: 0, y: 0, w: strokeImg.width, h: strokeImg.height }, primaryMode, modelVariant);
           if (strokeCand.text && strokeCand.confidence > best.confidence + 0.03) {
             best = { text: strokeCand.text, confidence: strokeCand.confidence, rect };
           }
@@ -206,6 +232,7 @@ function createLocalVisionGpuEngine({
   BrowserWindow,
   ipcMain,
   resourcesDir,
+  serverPaddleDir,
   idleMs = 60000,
 } = {}) {
   let gpuWin = null;
@@ -255,6 +282,7 @@ function createLocalVisionGpuEngine({
     const unpackedElectronDir = resolveUnpackedPath(__dirname);
     const hostHtml = path.join(unpackedElectronDir, 'gpu-vision-host.html');
     const paddleDir = resolvePaddleDir(resourcesDir);
+    const serverDir = resolveServerPaddleDir(serverPaddleDir);
     const paddleJsPath = path.join(unpackedElectronDir, 'frame-text-paddle.js');
     const opencvJsPath = path.join(unpackedElectronDir, 'vision-opencv-ops.js');
     let ortWebgpuPath;
@@ -281,7 +309,7 @@ function createLocalVisionGpuEngine({
         backgroundThrottling: false,
       },
     });
-    hardenGpuVisionSession(win, [unpackedElectronDir, ortDistDir, paddleDir]);
+    hardenGpuVisionSession(win, [unpackedElectronDir, ortDistDir, paddleDir, serverDir].filter(Boolean));
     gpuWin = win;
     win.once('closed', () => {
       if (gpuWin === win) {
@@ -317,6 +345,7 @@ function createLocalVisionGpuEngine({
         ort.env.logLevel = 'error';
 
         const paddleDir = ${JSON.stringify(paddleDir)};
+        const serverPaddleDir = ${JSON.stringify(serverDir)};
         let hasWebGpu = false;
         let gpuDesc = 'CPU SIMD';
         try {
@@ -335,8 +364,9 @@ function createLocalVisionGpuEngine({
 
         async function getSession(modelName) {
           if (!sessions.has(modelName)) {
+            const baseDir = modelName.startsWith('server-') && serverPaddleDir ? serverPaddleDir : paddleDir;
             const p = (async () => {
-              const bytes = await fs.readFile(path.join(paddleDir, modelName + '.onnx'));
+              const bytes = await fs.readFile(path.join(baseDir, modelName + '.onnx'));
               if (activeProvider === 'webgpu') {
                 try {
                   return await ort.InferenceSession.create(bytes, {
@@ -352,7 +382,10 @@ function createLocalVisionGpuEngine({
                 executionProviders: ['wasm'],
                 graphOptimizationLevel: 'all',
               });
-            })();
+            })().catch(err => {
+              sessions.delete(modelName);
+              throw err;
+            });
             sessions.set(modelName, p);
           }
           return sessions.get(modelName);
@@ -379,13 +412,15 @@ function createLocalVisionGpuEngine({
           }
         }
 
-        async function recognizeCrop(image, rect, mode) {
-          const config = REC_MODELS.get(mode);
+        async function recognizeCrop(image, rect, mode, modelVariant = 'mobile') {
+          const useServerRec = modelVariant === 'server' && mode !== 'korean';
+          const config = REC_MODELS.get(useServerRec ? 'cjk' : mode);
+          const modelName = useServerRec ? 'server-recognizer' : config.model;
           const labels = await getDictionary(config);
           const actual = Math.max(1, Math.min(MAX_REC_WIDTH, Math.ceil(REC_HEIGHT * rect.w / Math.max(1, rect.h))));
           const w = Math.max(320, Math.ceil(actual / 32) * 32);
           const data = tensorInput(image, rect, actual, REC_HEIGHT, w, false);
-          const line = await runTensor(config.model, data, w, REC_HEIGHT, out => decodeCtc(out, labels));
+          const line = await runTensor(modelName, data, w, REC_HEIGHT, out => decodeCtc(out, labels));
           return { ...line, rect };
         }
 
@@ -456,21 +491,23 @@ function createLocalVisionGpuEngine({
         }
 
         let activeJobKey = null;
+        let cachedVariant = 'mobile';
         let cachedBoxEntries = [];
         let cachedDims = null;
         let hangulHits = 0;
         let nonHangulHighConf = 0;
 
-        function resetJobCache(nextKey) {
+        function resetJobCache(nextKey, nextVariant = 'mobile') {
           activeJobKey = nextKey;
+          cachedVariant = nextVariant;
           cachedBoxEntries = [];
           cachedDims = null;
           hangulHits = 0;
           nonHangulHighConf = 0;
         }
 
-        async function recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue) {
-          let best = await recognizeCrop(image, rect, primaryMode);
+        async function recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue, modelVariant = 'mobile') {
+          let best = await recognizeCrop(image, rect, primaryMode, modelVariant);
           if (best.text && best.confidence >= 0.88) {
             if (!/\\p{Script=Hangul}/u.test(best.text)) nonHangulHighConf++;
             return best;
@@ -482,7 +519,7 @@ function createLocalVisionGpuEngine({
             && (best.confidence >= 0.22 || rect.h >= 16)
             && (hangulHits > 0 || nonHangulHighConf < 6 || best.confidence < 0.58);
           if (shouldProbeKorean) {
-            const ko = await recognizeCrop(image, rect, 'korean');
+            const ko = await recognizeCrop(image, rect, 'korean', 'mobile');
             if (ko.text && /\\p{Script=Hangul}/u.test(ko.text) && ko.confidence > best.confidence + 0.04) {
               best = ko;
               if (ko.confidence >= 0.72) hangulHits++;
@@ -493,13 +530,13 @@ function createLocalVisionGpuEngine({
           // OpenCV 二次救援：跳過極碎背景紋理雜訊框，僅對具文字潛力但低對比／描邊字卡依序執行 CLAHE 與 Stroke 分離
           if (smartRescue && (!best.text || best.confidence < 0.85) && (best.confidence >= 0.24 || rect.h >= 18)) {
             const claheImg = enhanceSubtitleRgbaRect(image, rect, 'clahe');
-            const claheCand = await recognizeCrop(claheImg, { x: 0, y: 0, w: claheImg.width, h: claheImg.height }, primaryMode);
+            const claheCand = await recognizeCrop(claheImg, { x: 0, y: 0, w: claheImg.width, h: claheImg.height }, primaryMode, modelVariant);
             if (claheCand.text && claheCand.confidence > best.confidence + 0.03) {
               best = { text: claheCand.text, confidence: claheCand.confidence, rect };
             }
             if ((!best.text || best.confidence < 0.82) && (best.confidence >= 0.30 || rect.h >= 22)) {
               const strokeImg = enhanceSubtitleRgbaRect(image, rect, 'stroke');
-              const strokeCand = await recognizeCrop(strokeImg, { x: 0, y: 0, w: strokeImg.width, h: strokeImg.height }, primaryMode);
+              const strokeCand = await recognizeCrop(strokeImg, { x: 0, y: 0, w: strokeImg.width, h: strokeImg.height }, primaryMode, modelVariant);
               if (strokeCand.text && strokeCand.confidence > best.confidence + 0.03) {
                 best = { text: strokeCand.text, confidence: strokeCand.confidence, rect };
               }
@@ -519,24 +556,29 @@ function createLocalVisionGpuEngine({
           sourceLang = 'auto',
           smartRescue = true,
           fastMode = false,
+          modelVariant = 'mobile',
+          detectOnly = false,
           jobKey = null,
         }) {
-          if (jobKey && jobKey !== activeJobKey) resetJobCache(jobKey);
+          if ((jobKey && jobKey !== activeJobKey) || cachedVariant !== modelVariant) {
+            resetJobCache(jobKey || activeJobKey, modelVariant);
+          }
           const rgbaData = rgba || (rgb ? rgb24ToRgbaCrop(rgb, width, height, null).data : null);
           if (!rgbaData) return { lines: [], boxes: [], backend: gpuDesc };
           const image = { data: rgbaData, width, height };
           const primaryMode = sourceLang === 'ko' ? 'korean' : sourceLang === 'en' ? 'english' : 'cjk';
+          const detModel = modelVariant === 'server' ? 'server-detector' : 'detector';
 
           // 絕不對影片畫格／框選長條啟用單字截圖專用的 singleLineStrip 直通（會將整條背景雜訊壓扁餵入 SVTR 並污染槽位高度）；
           // 針對薄長條裁切先以頂底邊緣延拓補齊至 >= 256px 供 DBNet 偵測緊密文字框，再扣回偏移送交 SVTR。
           const { image: detImage, padTop } = padRgbaForSubtitleDetector(image, 256);
           const detFull = { x: 0, y: 0, w: detImage.width, h: detImage.height };
-          const detMaxSide = fastMode ? 736 : (padTop > 0 ? DET_SIDE : Math.min(DET_SIDE, 896));
+          const detMaxSide = fastMode ? 736 : ((padTop > 0 || modelVariant === 'server') ? DET_SIDE : Math.min(DET_SIDE, 896));
           const scale = Math.min(2, detMaxSide / Math.max(detImage.width, detImage.height));
           const dw = Math.max(32, Math.round((detImage.width * scale) / 32) * 32);
           const dh = Math.max(32, Math.round((detImage.height * scale) / 32) * 32);
           const detData = tensorInput(detImage, detFull, dw, dh, dw, true);
-          const rawBoxes = await runTensor('detector', detData, dw, dh, out =>
+          const rawBoxes = await runTensor(detModel, detData, dw, dh, out =>
             mergeCloseHorizontalSubtitleBoxes(subtitleDetectorBoxes(out, detImage, {
               padTop,
               origHeight: height,
@@ -544,6 +586,9 @@ function createLocalVisionGpuEngine({
               minScore: padTop > 0 ? 0.48 : 0.54,
             })));
           const boxes = rawBoxes.filter(r => r.w >= 8 && r.h >= 10).slice(0, 28);
+          if (detectOnly) {
+            return { lines: [], boxes, backend: gpuDesc };
+          }
           if (!boxes.length) {
             cachedBoxEntries = [];
             cachedDims = { width, height };
@@ -579,7 +624,7 @@ function createLocalVisionGpuEngine({
               continue;
             }
 
-            const line = await recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue);
+            const line = await recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue, modelVariant);
             recognizedCount++;
             const validLine = (line.text && /[\\p{L}\\p{N}]/u.test(line.text) && line.confidence >= 0.72) ? line : null;
             if (validLine) lines.push(validLine);
@@ -637,6 +682,7 @@ function createLocalVisionGpuEngine({
       eval: true,
       workerData: {
         paddleDir: resolvePaddleDir(resourcesDir),
+        serverPaddleDir: resolveServerPaddleDir(serverPaddleDir),
         paddleJsPath: path.join(unpackedElectronDir, 'frame-text-paddle.js'),
         opencvJsPath: path.join(unpackedElectronDir, 'vision-opencv-ops.js'),
       },
@@ -664,14 +710,26 @@ function createLocalVisionGpuEngine({
     return worker;
   }
 
-  function recognizeViaCpuWorker({ rgb, rgba, width, height, sourceLang = 'auto', smartRescue = true, fastMode = false, timeoutMs = 30000 }) {
+  function recognizeViaCpuWorker({
+    rgb,
+    rgba,
+    width,
+    height,
+    sourceLang = 'auto',
+    smartRescue = true,
+    fastMode = false,
+    modelVariant = 'mobile',
+    detectOnly = false,
+    timeoutMs = 30000,
+  }) {
     const worker = ensureCpuWorker();
     const id = ++reqSeq;
+    const effectiveTimeout = modelVariant === 'server' ? Math.max(timeoutMs, 90000) : timeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         workerPending.delete(id);
         reject(new Error('本機背景文字辨識逾時'));
-      }, timeoutMs);
+      }, effectiveTimeout);
       workerPending.set(id, { resolve, reject, timer });
       worker.postMessage({
         id,
@@ -681,6 +739,8 @@ function createLocalVisionGpuEngine({
         sourceLang,
         smartRescue,
         fastMode,
+        modelVariant,
+        detectOnly,
       });
     });
   }
@@ -693,6 +753,8 @@ function createLocalVisionGpuEngine({
     sourceLang = 'auto',
     smartRescue = true,
     fastMode = false,
+    modelVariant = 'mobile',
+    detectOnly = false,
     jobKey = null,
     timeoutMs = 30000,
   }) {
@@ -705,15 +767,18 @@ function createLocalVisionGpuEngine({
     }
 
     if (!win || win.isDestroyed()) {
-      return recognizeViaCpuWorker({ rgb, rgba, width, height, sourceLang, smartRescue, fastMode, timeoutMs });
+      return recognizeViaCpuWorker({
+        rgb, rgba, width, height, sourceLang, smartRescue, fastMode, modelVariant, detectOnly, timeoutMs,
+      });
     }
 
     const id = ++reqSeq;
+    const effectiveTimeout = modelVariant === 'server' ? Math.max(timeoutMs, 90000) : timeoutMs;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         reject(new Error('本機 GPU 文字辨識逾時'));
-      }, timeoutMs);
+      }, effectiveTimeout);
       pending.set(id, { resolve, reject, timer });
       win.webContents.send('subtool-gpu-ocr:request', {
         id,
@@ -723,6 +788,8 @@ function createLocalVisionGpuEngine({
         sourceLang,
         smartRescue,
         fastMode,
+        modelVariant,
+        detectOnly,
         jobKey,
       });
     });

@@ -137,6 +137,7 @@ export function _syncMpvPanel(){
   document.querySelectorAll('.float-panel.show').forEach(add);
   add($('searchDialog'));
   if($('ctxmenu')?.classList.contains('show')) add($('ctxmenu'));
+  if($('ctxsubmenu')?.classList.contains('show')) add($('ctxsubmenu'));
   document.querySelectorAll('.menu.open .items').forEach(add);
   _watchMpvOverlays(observed);
   getNativePreviewRuntime().setNativeViewport({

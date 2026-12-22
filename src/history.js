@@ -11,6 +11,7 @@ import { $ } from './dom.js';
 import { escapeHTML } from './util.js';
 import { drawTimeline } from './timeline-renderer.js';
 import { renderNotes } from './notes.js';
+import { getNoteCategoryMeta, normalizeNoteCategory } from './note-categories.js';
 import { emit, on } from './events.js';
 import { setStatus } from './ui.js';
 import { syncSubtitleCompareSession } from './subtitle-comparison-engine.js';
@@ -618,21 +619,28 @@ function describeHistoryDetails(prevSnap, nextSnap) {
   if (addedNotes.length === 1) {
     const n = addedNotes[0];
     const nt = n.time ?? n.t;
+    const cat = normalizeNoteCategory(n.category);
+    const catTag = cat === 'note' ? '' : `[${getNoteCategoryMeta(cat).label}] `;
     const textPart = n.text ? `「${snipHistoryText(n.text, 14)}」` : '';
-    lines.push(`新增備註 @ ${fmtHistoryTc(nt, nextSnap)}${textPart}`);
+    lines.push(`新增${catTag}備註 @ ${fmtHistoryTc(nt, nextSnap)}${textPart}`);
   } else if (addedNotes.length > 1) {
     lines.push(`新增 ${addedNotes.length} 則備註`);
   }
   if (removedNotes.length === 1) {
     const n = removedNotes[0];
     const nt = n.time ?? n.t;
+    const cat = normalizeNoteCategory(n.category);
+    const catTag = cat === 'note' ? '' : `[${getNoteCategoryMeta(cat).label}] `;
     const textPart = n.text ? `「${snipHistoryText(n.text, 14)}」` : '';
-    lines.push(`刪除備註 @ ${fmtHistoryTc(nt, prevSnap)}${textPart}`);
+    lines.push(`刪除${catTag}備註 @ ${fmtHistoryTc(nt, prevSnap)}${textPart}`);
   } else if (removedNotes.length > 1) {
     lines.push(`刪除 ${removedNotes.length} 則備註`);
   }
   let noteDoneChanges = 0;
   let noteDoneTarget = null;
+  let noteCatChanges = 0;
+  let noteCatFrom = null;
+  let noteCatTo = null;
   for (const n of nextNotes) {
     const old = prevNotesById.get(n.id);
     if (!old || sameCueData(old, n)) continue;
@@ -644,10 +652,22 @@ function describeHistoryDetails(prevSnap, nextSnap) {
     if (String(old.text ?? '') !== String(n.text ?? '')) {
       lines.push(`備註文字 「${snipHistoryText(old.text)}」→「${snipHistoryText(n.text)}」`);
     }
+    const oldCat = normalizeNoteCategory(old.category);
+    const newCat = normalizeNoteCategory(n.category);
+    if (oldCat !== newCat) {
+      noteCatChanges++;
+      noteCatFrom = oldCat;
+      noteCatTo = newCat;
+    }
     if (!!old.done !== !!n.done) {
       noteDoneChanges++;
       noteDoneTarget = !!n.done;
     }
+  }
+  if (noteCatChanges === 1) {
+    lines.push(`備註類別 ${getNoteCategoryMeta(noteCatFrom).label} → ${getNoteCategoryMeta(noteCatTo).label}`);
+  } else if (noteCatChanges > 1) {
+    lines.push(`共 ${noteCatChanges} 則備註轉換類別`);
   }
   if (noteDoneChanges === 1) {
     lines.push(`備註狀態 ${noteDoneTarget ? '未完成 → 已完成' : '已完成 → 未完成'}`);

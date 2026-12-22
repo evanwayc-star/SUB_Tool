@@ -28,6 +28,7 @@ const paths = {
   undo:'<path d="M4 4v6h6 M4 10c4-6 15-4 15 3 0 4-3 7-8 7"/>',
   redo:'<path d="M20 4v6h-6 M20 10C16 4 5 6 5 13c0 4 3 7 8 7"/>',
   note:'<path d="M5 3h14v18l-7-4-7 4V3Z M8 7h8 M8 11h6"/>',
+  'note-marker':'<path d="M4.5 5.5h15L12 19Z" fill="#f0a030" stroke="#ffcc60" stroke-width="1.6"/>',
   scissors:'<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="m8 8 13 13 M8 16l13-13"/>',
   'scene-cut':'<rect x="2.5" y="5" width="6.5" height="14" rx="1"/><rect x="15" y="5" width="6.5" height="14" rx="1"/><path d="M12 2.5v19 M10 5l2-2.5 2 2.5 M10 19l2 2.5 2-2.5"/>',
   unlink:'<path d="m10 6 2-2a5 5 0 0 1 7 7l-2 2 M14 18l-2 2a5 5 0 0 1-7-7l2-2 M9 15l6-6 M3 3l3 3 M18 18l3 3"/>',

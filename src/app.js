@@ -65,7 +65,8 @@ import { WCPreview } from './decode/player.js'; // 階段1：WebCodecs 接管原
 import { subtitlePreviewIndex } from './subtitle-preview-index.js';
 import { effStyle, styleToCss, verticalChars, STYLE_DEFAULTS, CUE_STYLE_KEYS, ASS_PLAY_RES, loadPresets, getPresets, getAllPresets, BUILTIN_PRESETS, isBuiltinPresetName, savePresets, styleSnapshot, loadFonts, getFonts, posToPx, anchorPct, styleMatchesPreset, pruneRedundantCueStyle } from './substyle.js'; // v4.23 字幕樣式系統
 import { closeSubtitleCompareSession, configureSubtitleCompareSession, handleSubtitleCompareCommand } from './subtitle-comparison-engine.js';
-import { addNote, renderNotes, setNoteActive, updateNoteActive } from './notes.js';
+import { addNote, renderNotes, setNoteActive, updateNoteActive, setNoteCategoryFilter } from './notes.js';
+import { normalizeNoteCategory } from './note-categories.js';
 import { createPreviewDrag } from './timeline-interaction-engine.js';
 import { setStatus, showToast, showOsd, openModal, closeModal, promptModal, closeMenus, openMenu } from './ui.js';
 import { renderAudioTracks, renderMixer, updateMeters } from './mixer.js';
@@ -127,7 +128,8 @@ bindPlayerFullscreen({
 /* 這裡曾有 on('panel:toggle', togglePanel)，但全專案零個 emit——收了沒人發的死訂閱。
    面板開關實際是 doAction() 直接呼叫 togglePanel()（見 'history'／'notes'／'mixer' 等 case）。
    日後若真需要跨模組開面板，請【同時】加上發送端，不要只留一半（見 docs/技術架構說明.md 的 events.js 章節）。 */
-on('note:openInPanel', openNoteInPanel);
+on('note:openInPanel', n => focusNoteInPanel(n, { open: true }));
+on('note:selectInPanel', n => focusNoteInPanel(n, { open: false }));
 on('cue:openEdit', StylePanelController.openCueEditModal);
 on('action', doAction);
 // 原生視窗讓位／回歸時，來源提示也須改讀目前可見的 presenter。
@@ -618,13 +620,18 @@ function initUI(){
 
 
 
-function openNoteInPanel(n){
-  $('notesPanel').classList.add('show');
+function focusNoteInPanel(n, { open = false } = {}){
+  if(!n) return;
+  const panel=$('notesPanel');
+  if(open) panel?.classList.add('show');
+  setNoteCategoryFilter(normalizeNoteCategory(n.category));
   setNoteActive(n.id);
   renderNotes();
-  setTimeout(()=>{
-    $('notesList')?.querySelector(`[data-id="${n.id}"]`)?.scrollIntoView({block:'nearest'});
-  },30);
+  if(panel?.classList.contains('show')){
+    setTimeout(()=>{
+      $('notesList')?.querySelector(`[data-id="${n.id}"]`)?.scrollIntoView({block:'nearest'});
+    },30);
+  }
 }
 /* ===== 播放時間數字：雙擊輸入 / 右鍵複製 ===== */
 function startTimeEdit(){

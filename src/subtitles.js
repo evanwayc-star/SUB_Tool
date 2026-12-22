@@ -445,7 +445,47 @@ function renderCheckPanel(){
   if(trimButton)trimButton.disabled=locked||!trimNums.length;
   const alignShotButton=panel.querySelector('[data-act="align-shot-changes"]');
   if(alignShotButton)alignShotButton.disabled=locked||!shotChangeIssues.length;
+  const selectAllGroups={
+    cpNoTime:{label:'無時間碼',nums:noTimeNums},
+    cpMulti:{label:'字幕 3 行以上',nums:multiNums},
+    cpContains:{label:'包含文字',nums:_checkContains.length?containsNums:[]},
+    cpBlank:{label:'空白字幕',nums:blankNums},
+    cpTwo:{label:'字幕 2 行',nums:twoNums},
+    cpSrtB:{label:'粗體 <b>',nums:bNums},
+    cpSrtI:{label:'斜體 <i>',nums:iNums},
+    cpSrtU:{label:'底線 <u>',nums:uNums},
+    cpSrtFont:{label:'顏色 <font>',nums:fontNums},
+    cpSrtPos:{label:'定位 {\\an}',nums:posNums},
+  };
+  for(const [key,group] of Object.entries(selectAllGroups)){
+    const btn=panel.querySelector(`.cp-select-all[data-select-check="${key}"]`);
+    if(!btn) continue;
+    const count=group.nums.length;
+    btn.disabled=count===0;
+    btn.title=count?`全選所有「${group.label}」字幕（共 ${count} 句）`:`目前沒有「${group.label}」字幕`;
+  }
+  const srtBadge=$('cpSrtSummaryBadge');
+  if(srtBadge){
+    const srtHits=new Set([...bNums,...iNums,...uNums,...fontNums,...posNums]).size;
+    srtBadge.textContent=srtHits?`${srtHits} 句`:'無';
+    srtBadge.classList.toggle('has-hits',srtHits>0);
+  }
   panel.onclick=event=>{
+    const selectBtn=event.target.closest('.cp-select-all[data-select-check]');
+    if(selectBtn){
+      const group=selectAllGroups[selectBtn.dataset.selectCheck];
+      if(!group||!group.nums.length) return;
+      const ids=group.nums.map(n=>list[n-1]?.id).filter(Boolean);
+      if(!ids.length) return;
+      const filterEl=$('subStyleFilter');
+      if(filterEl&&filterEl.value){
+        filterEl.value='';
+        renderSubList();
+      }
+      selectCue(ids[0],{seek:true,pointer:true,alignPlayhead:true,revealBlock:'center',group:ids});
+      showToast(`已全選 ${ids.length} 句「${group.label}」字幕`);
+      return;
+    }
     const button=event.target.closest('.cp-num');
     if(!button)return;
     const index=Number(button.dataset.idx)-1, cue=list[index];

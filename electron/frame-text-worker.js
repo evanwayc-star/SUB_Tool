@@ -247,8 +247,8 @@ async function readAutomatic(bytes, request) {
 }
 
 async function readFrame(request) {
-  const { languages } = request;
-  if (!usePaddle || languages.some(id => !cjkLanguages.has(id) && id !== 'kor' && id !== 'eng')) {
+  const { languages, model } = request;
+  if (model === 'tesseract' || !usePaddle || languages.some(id => !cjkLanguages.has(id) && id !== 'kor' && id !== 'eng')) {
     return readTesseractFrame(request);
   }
   paddle ||= require('./frame-text-paddle').createPaddleReader(paddleDir);

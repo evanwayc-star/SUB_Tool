@@ -4,6 +4,7 @@ import { renderASS } from './formats.js';
 import { ASS_PLAY_RES, assPlayResX } from './substyle.js';
 import { getExactFps, secToEncore, snapTimeToFrame, SUBTITLE_FRAME_TOLERANCE_SEC } from './time.js';
 import { normalizeDeliveryChapters } from '../shared/delivery-chapters.cjs';
+import { getNoteCategoryMeta } from './note-categories.js';
 
 let nextDeliveryRequest = 0;
 const deliveryRequestId = () => `delivery-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${++nextDeliveryRequest}`}`;
@@ -80,8 +81,10 @@ export function chaptersForSubmission(submission, { chapterNotes = false, format
   const duration = Number(submission?.duration);
   if (chapterNotes) {
     for (const note of submission?.notes || []) {
-      if (Number.isFinite(note?.time) && note.time >= start && note.time < start + duration)
-        chapters.push({ start: note.time - start, title: `備註：${String(note.text || '').trim() || '未填寫內容'}`, kind: 'note' });
+      if (Number.isFinite(note?.time) && note.time >= start && note.time < start + duration) {
+        const prefix = getNoteCategoryMeta(note?.category).chapterPrefix;
+        chapters.push({ start: note.time - start, title: `${prefix}：${String(note.text || '').trim() || '未填寫內容'}`, kind: 'note' });
+      }
     }
   }
   return normalizeDeliveryChapters(chapters, duration, format);

@@ -662,6 +662,9 @@ function jumpToNote(dir) {
   updatePlayhead();
   emit('playhead:ensure');
   updateNoteActive(targetTime);
+  const eps = 0.5 / (State.fps || 24);
+  const hitNote = State.notes.find(n => Math.abs(n.time - targetTime) <= eps);
+  if (hitNote) emit('note:selectInPanel', hitNote);
 }
 
 function jumpToFirstLastCue(dir) {

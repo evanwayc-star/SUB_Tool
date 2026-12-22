@@ -11,6 +11,9 @@ import { commitPlayheadOcrCue } from '../src/playhead-ocr-cue.js';
 
 vi.mock('../src/state.js', async importOriginal=>({...await importOriginal(), DESK:{
   recognizeFrameText:vi.fn(), cancelFrameText:vi.fn(async()=>{}),
+  openExternal:vi.fn(async()=>{}),
+  getScreenTextSettings:vi.fn(async()=>({ provider:'local', model:'ppocr-v5-gpu', sourceLang:'auto', sampleFps:10, frameWidth:1920, smartAccuracy:true, hasApiKey:{ openai:false, gemini:true } })),
+  saveScreenTextSettings:vi.fn(async v=>({ ...v, hasApiKey:{ openai:true, gemini:true } })),
 }}));
 vi.mock('../src/media.js',()=>({Media:{displayTime:vi.fn(),mpvMode:false}}));
 vi.mock('../src/project.js',()=>({Project:{captureWorkspaceOwnership:()=>()=>true,onWorkspaceInvalidated:vi.fn(()=>()=>{})}}));
@@ -196,4 +199,97 @@ it('空選區不送件，編碼中返回會丟棄舊資料並保留框選',async
   expect(DESK.recognizeFrameText).not.toHaveBeenCalled();
   expect(el('playheadOcrRegion').hidden).toBe(false);
   expect(commitPlayheadOcrCue).not.toHaveBeenCalled();
+});
+
+it('可切換本機 PP-OCRv5 GPU／Tesseract 與雲端 OpenAI／Gemini 模型，共用並儲存 API 金鑰',async()=>{
+  await openPlayheadOcr();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // 1. 切換本機 GPU 極速單通
+  el('playheadOcrProvider').value = 'local';
+  el('playheadOcrProvider').dispatchEvent(new Event('change'));
+  expect(el('playheadOcrKeyRow').hidden).toBe(true);
+  el('playheadOcrModel').value = 'ppocr-v5-fast';
+  el('playheadOcrModel').dispatchEvent(new Event('change'));
+  await select();
+  expect(DESK.recognizeFrameText.mock.lastCall[0]).toMatchObject({
+    provider: 'local',
+    model: 'ppocr-v5-fast',
+  });
+
+  // 2. 切回框選改選 Gemini（已儲存金鑰直接沿用，並提供取得 Google API Key 連結）
+  el('playheadOcrReselect').click();
+  el('playheadOcrProvider').value = 'gemini';
+  el('playheadOcrProvider').dispatchEvent(new Event('change'));
+  expect(el('playheadOcrKeyRow').hidden).toBe(false);
+  expect(el('playheadOcrKeyStatus').textContent).toContain('已沿用');
+  expect(el('playheadOcrKeyHelp').textContent).toContain('Google');
+  el('playheadOcrKeyHelp').click();
+  expect(DESK.openExternal).toHaveBeenCalledWith('https://aistudio.google.com/app/apikey');
+  await select();
+  expect(DESK.recognizeFrameText.mock.lastCall[0]).toMatchObject({
+    provider: 'gemini',
+    model: 'gemini-3.8-flash',
+  });
+
+  // 3. 改選 OpenAI（未存金鑰時先阻擋，提供取得 OpenAI API Key 連結，填入後可自動透過 keyProvider 儲存不覆蓋整段預設引擎）
+  el('playheadOcrReselect').click();
+  el('playheadOcrProvider').value = 'openai';
+  el('playheadOcrProvider').dispatchEvent(new Event('change'));
+  expect(el('playheadOcrKeyStatus').textContent).toContain('尚未設定');
+  expect(el('playheadOcrKeyHelp').textContent).toContain('OpenAI API Key');
+  el('playheadOcrKeyHelp').click();
+  expect(DESK.openExternal).toHaveBeenCalledWith('https://platform.openai.com/api-keys');
+  await select();
+  expect(el('playheadOcrStatus').textContent).toContain('API 金鑰');
+
+  el('playheadOcrApiKey').value = 'sk-playhead-test';
+  await select();
+  expect(DESK.saveScreenTextSettings).toHaveBeenCalledWith(expect.objectContaining({
+    provider: 'local',
+    keyProvider: 'openai',
+    apiKey: 'sk-playhead-test',
+  }));
+  expect(DESK.recognizeFrameText.mock.lastCall[0]).toMatchObject({
+    provider: 'openai',
+    model: 'gpt-5.4',
+  });
+  expect(el('playheadOcrApiKey').value).toBe('');
+});
+
+it('單張 OCR 支援 PP-OCRv5 Server 模型下載列與混合高精度 Gemini／OpenAI 共用金鑰', async () => {
+  DESK.getPaddleServerStatus = vi.fn(async () => ({ ready: false, downloading: false, downloadedBytes: 0, totalBytes: 172619818 }));
+  DESK.downloadPaddleServerModels = vi.fn(async () => ({ ready: true, downloading: false, downloadedBytes: 172619818, totalBytes: 172619818 }));
+  DESK.onPaddleServerProgress = vi.fn(() => () => {});
+
+  await openPlayheadOcr();
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // 切到本機 PP-OCRv5 Server 高精度版
+  el('playheadOcrProvider').value = 'local';
+  el('playheadOcrProvider').dispatchEvent(new Event('change'));
+  el('playheadOcrModel').value = 'ppocr-v5-server';
+  el('playheadOcrModel').dispatchEvent(new Event('change'));
+  expect(el('playheadOcrServerRow').hidden).toBe(false);
+  expect(el('playheadOcrServerBtn').hidden).toBe(false);
+  el('playheadOcrServerBtn').click();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(DESK.downloadPaddleServerModels).toHaveBeenCalledTimes(1);
+  expect(el('playheadOcrServerStatus').textContent).toContain('已就緒');
+
+  // 切到混合高精度 Gemini（共用已儲存的 gemini 金鑰）
+  el('playheadOcrProvider').value = 'hybrid-gemini';
+  el('playheadOcrProvider').dispatchEvent(new Event('change'));
+  expect(el('playheadOcrServerRow').hidden).toBe(true);
+  expect(el('playheadOcrKeyRow').hidden).toBe(false);
+  expect(el('playheadOcrKeyStatus').textContent).toContain('已沿用');
+  expect(el('playheadOcrKeyHelp').textContent).toContain('Google');
+  await select();
+  expect(DESK.recognizeFrameText.mock.lastCall[0]).toMatchObject({
+    provider: 'hybrid-gemini',
+    model: 'gemini-3.8-flash',
+  });
 });

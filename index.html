@@ -341,7 +341,7 @@
           <button class="icon" data-act="redo" title="重做 (Ctrl+Shift+Z)"><span data-ui-icon="redo" aria-hidden="true"></span></button>
           <div class="sep"></div>
           <button class="icon" data-act="notes" title="備註 (8)" aria-controls="notesPanel" aria-expanded="false"><span data-ui-icon="note" aria-hidden="true"></span> <span class="lbl">備註</span></button>
-          <button class="icon" data-act="add-note" title="新增備註"><span data-ui-icon="plus" aria-hidden="true"></span></button>
+          <button class="icon" data-act="add-note-general" title="新增通用備註 (V)" aria-label="新增通用備註"><span data-ui-icon="note-marker" aria-hidden="true"></span></button>
           <div class="sep"></div>
           <button type="button" class="icon desktop-only" id="playheadOcrToolbar" data-act="playhead-ocr"
             style="display:none" title="辨識播放點文字 (Ctrl+E / ⌘E)" aria-label="OCR 辨識播放點文字" aria-haspopup="dialog">OCR</button>
@@ -463,7 +463,8 @@
         data-act="close-check" aria-label="關閉字幕檢查"><span data-ui-icon="close" aria-hidden="true"></span></button></div>
     <div class="fp-body check-panel">
       <p class="cp-summary" id="checkSummary" role="status"></p>
-      <div class="cp-row cp-issue" id="cpNoTime"><span class="cp-label">[無時間碼]</span><span class="cp-nums"></span>
+      <div class="cp-row cp-issue" id="cpNoTime"><span class="cp-label">[無時間碼]</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpNoTime" title="全選所有無時間碼字幕" disabled>全選</button><span class="cp-nums"></span>
       </div>
       <div class="cp-row cp-issue" id="cpOverlap"><span class="cp-label">時間碼重疊</span><span class="cp-nums"></span>
       </div>
@@ -474,27 +475,45 @@
               aria-label="切鏡跨鏡偵測範圍格數">格</label><label>前收<input id="cpShotOutGapInput" type="number" min="0" max="6"
               value="2" aria-label="切鏡前保留格數"></label><label>後進<input id="cpShotInGapInput" type="number" min="0" max="6"
               value="0" aria-label="切鏡後保留格數"></label></span><span class="cp-nums"></span></div>
-      <div class="cp-row cp-issue" id="cpMulti"><span class="cp-label">字幕３行以上</span><span class="cp-nums"></span></div>
+      <div class="cp-row cp-issue" id="cpMulti"><span class="cp-label">字幕３行以上</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpMulti" title="全選所有 3 行以上字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpTrim"><span class="cp-label">頭尾為空白</span><button class="mini cp-act"
           data-act="trim-track" title="自動刪除該軌道所有頭尾空白">Trim</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpOverLen"><span class="cp-label">超過<input id="cpLenInput" type="number" min="1"
             max="9999" placeholder="—" aria-label="每行字數上限" title="輸入字數上限，超過的部分會以紅色粗體顯示">字</span><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue cp-contains-row" id="cpContains"><span class="cp-label">包含文字</span><input
           id="cpContainsInput" type="text" value="  ||　　|| 　||　 ||(||（||( ||（　||)||）|| )||　）||&quot;||＂|| &quot;||　＂||&quot; ||＂　" aria-label="檢查包含的文字"
-          title="以 || 分隔多個關鍵字（OR 搜尋，不分大小寫，保留頭尾空白）&#10;預設：連續空白（半形／全形）、半形／全形括號與雙引號及相鄰空白"><span class="cp-nums"></span></div>
+          title="以 || 分隔多個關鍵字（OR 搜尋，不分大小寫，保留頭尾空白）&#10;預設：連續空白（半形／全形）、半形／全形括號與雙引號及相鄰空白"><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpContains" title="全選所有包含指定文字的字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpDictionary"><span class="cp-label">含<button type="button" class="cp-edit-dictionary"
           data-act="edit-subtitle-dictionary" aria-label="編輯字庫" aria-haspopup="dialog">字庫</button>文字</span><span class="cp-nums"></span></div>
       <div class="cp-sep" role="separator"></div>
-      <div class="cp-row" id="cpBlank"><span class="cp-label">　空白字幕</span><span class="cp-nums"></span></div>
-      <div class="cp-row" id="cpTwo"><span class="cp-label">　字幕２行</span><span class="cp-nums"></span></div>
+      <div class="cp-row" id="cpBlank"><span class="cp-label">　空白字幕</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpBlank" title="全選所有空白字幕" disabled>全選</button><span class="cp-nums"></span></div>
+      <div class="cp-row" id="cpTwo"><span class="cp-label">　字幕２行</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpTwo" title="全選所有 2 行字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row" id="cpConsecutiveIdentical"><span class="cp-label">　連續相同</span><span class="cp-nums"></span></div>
       <div class="cp-sep" role="separator"></div>
-      <div class="cp-row cp-clear-tags-row"><button class="mini" data-act="remove-srt-tags" title="清除所有字幕的 &lt;&gt; 與 {} 標籤"><span data-ui-icon="trash" aria-hidden="true"></span> 清除 SRT 標籤</button></div>
-      <div class="cp-row" id="cpSrtB"><span class="cp-label">　粗體 &lt;b&gt;</span><span class="cp-nums"></span></div>
-      <div class="cp-row" id="cpSrtI"><span class="cp-label">　斜體 &lt;i&gt;</span><span class="cp-nums"></span></div>
-      <div class="cp-row" id="cpSrtU"><span class="cp-label">　底線 &lt;u&gt;</span><span class="cp-nums"></span></div>
-      <div class="cp-row" id="cpSrtFont"><span class="cp-label">　顏色 &lt;font&gt;</span><span class="cp-nums"></span></div>
-      <div class="cp-row" id="cpSrtPos"><span class="cp-label">　定位 {\an}</span><span class="cp-nums"></span></div>
+      <details class="cp-srt-section" id="cpSrtSection">
+        <summary class="cp-srt-summary">
+          <span class="cp-srt-caret" aria-hidden="true">▸</span>
+          <span class="cp-srt-title">SRT 標籤檢查</span>
+          <span class="cp-srt-badge" id="cpSrtSummaryBadge">無</span>
+        </summary>
+        <div class="cp-srt-body">
+          <div class="cp-row cp-clear-tags-row"><button class="mini" data-act="remove-srt-tags" title="清除所有字幕的 &lt;&gt; 與 {} 標籤"><span data-ui-icon="trash" aria-hidden="true"></span> 清除 SRT 標籤</button></div>
+          <div class="cp-row" id="cpSrtB"><span class="cp-label">　粗體 &lt;b&gt;</span><button type="button"
+              class="mini cp-act cp-select-all" data-select-check="cpSrtB" title="全選所有粗體 &lt;b&gt; 字幕" disabled>全選</button><span class="cp-nums"></span></div>
+          <div class="cp-row" id="cpSrtI"><span class="cp-label">　斜體 &lt;i&gt;</span><button type="button"
+              class="mini cp-act cp-select-all" data-select-check="cpSrtI" title="全選所有斜體 &lt;i&gt; 字幕" disabled>全選</button><span class="cp-nums"></span></div>
+          <div class="cp-row" id="cpSrtU"><span class="cp-label">　底線 &lt;u&gt;</span><button type="button"
+              class="mini cp-act cp-select-all" data-select-check="cpSrtU" title="全選所有底線 &lt;u&gt; 字幕" disabled>全選</button><span class="cp-nums"></span></div>
+          <div class="cp-row" id="cpSrtFont"><span class="cp-label">　顏色 &lt;font&gt;</span><button type="button"
+              class="mini cp-act cp-select-all" data-select-check="cpSrtFont" title="全選所有顏色 &lt;font&gt; 字幕" disabled>全選</button><span class="cp-nums"></span></div>
+          <div class="cp-row" id="cpSrtPos"><span class="cp-label">　定位 {\an}</span><button type="button"
+              class="mini cp-act cp-select-all" data-select-check="cpSrtPos" title="全選所有定位 {\an} 字幕" disabled>全選</button><span class="cp-nums"></span></div>
+        </div>
+      </details>
     </div>
   </div>
 
@@ -503,10 +522,11 @@
     <div class="fp-head"><span id="notesPanelTitle">備註</span>
       <span class="spacer"></span>
       <button class="icon" data-act="export-notes" title="匯出備註為 CSV"><span data-ui-icon="download" aria-hidden="true"></span> 匯出</button>
-      <button class="icon" data-act="add-note" title="加入目前時間點的備註"><span data-ui-icon="plus" aria-hidden="true"></span> 新增</button>
+      <button class="icon" data-act="add-note" title="加入目前時間點的備註（V 備註用／M 字卡用／N 翻譯用）"><span data-ui-icon="plus" aria-hidden="true"></span> 新增</button>
       <button class="icon" data-act="clear-notes" title="清除所有備註"><span data-ui-icon="trash" aria-hidden="true"></span> 清除全部</button>
       <button class="fp-close" data-act="close-notes" aria-label="關閉備註"><span data-ui-icon="close" aria-hidden="true"></span></button>
     </div>
+    <div class="nt-filter-bar" id="notesFilterBar" role="tablist" aria-label="備註類別篩選"></div>
     <div class="fp-body" id="notesList"></div>
   </div>
 

@@ -55,6 +55,7 @@ const {
 const { createSpeechAudioReader, validateSpeechAudioRequest } = require('./speech-audio-reader');
 const { createScreenTextRuntime } = require('./screen-text-runtime');
 const { createLocalVisionGpuEngine } = require('./local-vision-gpu');
+const { createPaddleServerManager } = require('./paddle-server-models');
 const { createFrameTextRuntime } = require('./frame-text-runtime');
 const { createScreenTextSettings } = require('./screen-text-settings');
 const { createSpeechCloud } = require('./speech-cloud');
@@ -386,6 +387,7 @@ app.on('before-quit', (event) => {
   Promise.resolve()
     .then(async () => {
       for (const controller of audioNormalizationJobs.values()) controller.abort();
+      if (typeof paddleServerManager !== 'undefined') paddleServerManager?.cancelDownload?.();
       await Promise.all([
         mediaProbe?.cancelAllAndWait(),
         ffmpegExecution.cancelAllAndWait(),
@@ -1197,13 +1199,23 @@ const speechCompressionRuntime = createSpeechCompressionRuntime({ compressor: sp
 // 桌面版預設不從外部環境變數預填金鑰，確保首次開啟時欄位空白並由使用者自行輸入儲存。
 const screenTextSettings = createScreenTextSettings({ configDir: getConfigDir, safeStorage, env: {} });
 const frameOcrResourcesDir = app.isPackaged ? path.join(process.resourcesPath, 'frame-ocr') : undefined;
+const paddleServerManager = createPaddleServerManager({
+  dir: () => path.join(app.getPath('userData'), 'paddle-server'),
+  requestFn: (url, init) => session.defaultSession.fetch(url, { ...init, credentials: 'omit' }),
+  onBroadcastProgress: info => safeWinSend(mainWin, 'ocr:server-model-progress', info),
+});
 const localVisionGpu = createLocalVisionGpuEngine({
   BrowserWindow,
   ipcMain,
   resourcesDir: frameOcrResourcesDir,
+  serverPaddleDir: () => paddleServerManager.resolveDir(),
 });
 const frameTextRuntime = createFrameTextRuntime({
   resourcesDir: frameOcrResourcesDir,
+  visionGpu: localVisionGpu,
+  paddleServer: paddleServerManager,
+  settings: screenTextSettings,
+  request: (url, init) => session.defaultSession.fetch(url, { ...init, credentials: 'omit' }),
 });
 const speechCloud = createSpeechCloud({configDir:getConfigDir, safeStorage,
   request:(url, init) => session.defaultSession.fetch(url, { ...init, credentials:'omit' })});
@@ -1216,6 +1228,8 @@ const screenTextRuntime = createScreenTextRuntime({
   ffmpegPath: () => FFMPEG,
   ffprobePath: () => FFPROBE,
   visionGpu: localVisionGpu,
+  paddleServer: paddleServerManager,
+  request: (url, init) => session.defaultSession.fetch(url, { ...init, credentials: 'omit' }),
   onProgress: (sender, update) => safeSend(sender, 'ocr:progress', update),
 });
 const speechAudioReader = createSpeechAudioReader({
@@ -2131,8 +2145,23 @@ ipcMain.handle('ocr:preview-frame', (event, request) => {
   requireReadablePath('ocr:preview-frame', request?.path);
   return screenTextRuntime.capturePreviewFrame(event.sender, request);
 });
+ipcMain.handle('ocr:test-frame', (event, request) => {
+  if (!isMainWindowSender(event) || _isAppQuitting) throw new Error('無法在此視窗測試單格文字');
+  requireReadablePath('ocr:test-frame', request?.path);
+  return screenTextRuntime.testPreviewFrame(event.sender, request);
+});
 ipcMain.handle('ocr:cancel', (event, requestId, keepPartial) =>
   isMainWindowSender(event) && screenTextRuntime.cancel(event.sender, requestId, keepPartial === true));
+ipcMain.handle('ocr:server-model-status', event => {
+  if (!isMainWindowSender(event)) throw new Error('無法在此視窗查詢本機高精度模型狀態');
+  return paddleServerManager.getStatus();
+});
+ipcMain.handle('ocr:server-model-download', event => {
+  if (!isMainWindowSender(event) || _isAppQuitting) throw new Error('無法在此視窗下載本機高精度模型');
+  return paddleServerManager.ensureDownloaded();
+});
+ipcMain.handle('ocr:server-model-cancel', event =>
+  isMainWindowSender(event) && paddleServerManager.cancelDownload());
 
 /* Renderer 只能交付程式自己編出的 16 kHz mono PCM WAV bytes，不能指定輸入／輸出路徑。
    64 kbps MP3 只活在這次辨識呼叫期間；成功、失敗都由 compressor 清掉暫存檔。 */

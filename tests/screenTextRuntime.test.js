@@ -349,4 +349,185 @@ describe('畫面文字辨識 Rust/VLM 原生工作', () => {
     handler({ sender: main }, previewReq);
     expect(capturePreviewFrame).toHaveBeenCalledWith(main, previewReq);
   });
+
+  it('supports single-frame local OCR testing via testPreviewFrame with cancellation and main-window path gating', async () => {
+    const children = [];
+    const spawnChild = vi.fn(() => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 2000 + children.length,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        stdin: new PassThrough(),
+        kill: vi.fn(),
+      });
+      children.push(child);
+      return child;
+    });
+    const terminateChild = vi.fn(child => {
+      child.emit('close', null, 'SIGKILL');
+      return Promise.resolve();
+    });
+    const visionGpu = {
+      recognizeRgbaFrame: vi.fn(async () => ({
+        lines: [{ text: '於是出手攻擊她', confidence: 0.96, rect: { x: 10, y: 4, w: 20, h: 12 } }],
+        backend: 'WebGPU GPU',
+      })),
+      getBackendLabel: () => 'WebGPU GPU',
+      stop: vi.fn(async () => {}),
+    };
+    const runtime = createScreenTextRuntime({
+      executable: 'private-worker',
+      settings: { apiKey: () => '' },
+      cacheDir: 'private-cache',
+      ffmpegPath: 'private-ffmpeg',
+      ffprobePath: 'private-ffprobe',
+      visionGpu,
+      onProgress: vi.fn(),
+      spawnChild,
+      terminateChild,
+      readSourceEvidence: vi.fn(async () => ({ size: 1024n, mtimeNs: 1n, ino: 1n })),
+    });
+    const owner = sender();
+    const videoPath = path.resolve('硬字幕樣本.mp4');
+
+    await expect(runtime.testPreviewFrame(owner, { path: 'relative.mp4', time: 1, requestId: 't1' })).rejects.toThrow('來源路徑');
+    await expect(runtime.testPreviewFrame(owner, { path: videoPath, time: -1, requestId: 't1' })).rejects.toThrow('測試時間');
+    await expect(runtime.testPreviewFrame(owner, { path: videoPath, time: 1, requestId: 'bad id!' })).rejects.toThrow('工作編號');
+
+    const first = runtime.testPreviewFrame(owner, { path: videoPath, time: 4.5, requestId: 'test-1', sourceLang: 'zh' });
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+
+    // 新單格測試進來時會先中止舊測試
+    const second = runtime.testPreviewFrame(owner, {
+      path: videoPath,
+      time: 8.2,
+      requestId: 'test-2',
+      sourceLang: 'zh',
+      model: 'gpt-5.4', // 即使前端選雲端模型，單格測試仍安全退回本機預設模型
+      frameWidth: 960,
+      region: { x: 0, y: 0.5, width: 1, height: 0.5 },
+    });
+    await expect(first).rejects.toThrow('取消');
+    expect(terminateChild).toHaveBeenCalledTimes(1);
+
+    // 回應 ffprobe（32×32 小尺寸以便產出精確 RGB24 緩衝）
+    await vi.waitFor(() => expect(children).toHaveLength(2));
+    children[1].stdout.write(JSON.stringify({ streams: [{ codec_type: 'video', width: 32, height: 32 }] }));
+    children[1].emit('close', 0);
+
+    // 回應 ffmpeg raw rgb24（裁切下半 32×16 = 1536 bytes）
+    await vi.waitFor(() => expect(children).toHaveLength(3));
+    children[2].stdout.write(Buffer.alloc(32 * 16 * 3, 200));
+    children[2].emit('close', 0);
+
+    const res = await second;
+    expect(res).toMatchObject({
+      text: '於是出手攻擊她',
+      backend: 'WebGPU GPU',
+      previewTime: 8.2,
+    });
+    expect(visionGpu.recognizeRgbaFrame).toHaveBeenCalledWith(expect.objectContaining({
+      width: 32,
+      height: 16,
+      sourceLang: 'zh',
+    }));
+
+    // 驗證 main.js 的 ocr:test-frame 強制檢查視窗、退出狀態與 requireReadablePath
+    const code = readFileSync('electron/main.js', 'utf8');
+    const node = parse(code, { ecmaVersion: 'latest' }).body.find(item => item.expression?.arguments?.[0]?.value === 'ocr:test-frame');
+    const testPreviewFrame = vi.fn(), main = sender(), testReq = { path: videoPath, time: 5, requestId: 't-ok' };
+    let handler;
+    const context = {
+      ipcMain: { handle: (_, fn) => { handler = fn; } },
+      screenTextRuntime: { testPreviewFrame },
+      _isAppQuitting: false,
+      isMainWindowSender: e => e.sender === main,
+      requireReadablePath: vi.fn(() => { throw Error('未授權'); }),
+    };
+    runInNewContext(code.slice(node.start, node.end), context);
+    expect(() => handler({ sender: sender() }, testReq)).toThrow('視窗');
+    expect(() => handler({ sender: main }, testReq)).toThrow('未授權');
+    expect(context.requireReadablePath).toHaveBeenCalledWith('ocr:test-frame', videoPath);
+    context.requireReadablePath = vi.fn();
+    context._isAppQuitting = true;
+    expect(() => handler({ sender: main }, testReq)).toThrow();
+    context._isAppQuitting = false;
+    handler({ sender: main }, testReq);
+    expect(testPreviewFrame).toHaveBeenCalledWith(main, testReq);
+  });
+
+  it('masks pixels outside multi-region selections and filters OCR lines outside selected zones', async () => {
+    const children = [];
+    const spawnChild = vi.fn(() => {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 3000 + children.length,
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        stdin: new PassThrough(),
+        kill: vi.fn(),
+      });
+      children.push(child);
+      return child;
+    });
+    const visionGpu = {
+      recognizeRgbaFrame: vi.fn(async ({ rgb, width, height }) => {
+        // 驗證兩區中間未被選取的列（y = 16）像素已被遮罩清零，而選取區（y = 2 與 y = 28）保留原像素 200
+        const topPixel = rgb[(2 * width + 4) * 3];
+        const midPixel = rgb[(16 * width + 4) * 3];
+        const botPixel = rgb[(28 * width + 4) * 3];
+        expect(topPixel).toBe(200);
+        expect(midPixel).toBe(0);
+        expect(botPixel).toBe(200);
+        return {
+          lines: [
+            { text: '頂部字卡', confidence: 0.95, rect: { x: 2, y: 1, w: 12, h: 4 } },
+            { text: '中間雜訊應被濾除', confidence: 0.92, rect: { x: 2, y: 14, w: 12, h: 4 } },
+            { text: '底部字幕', confidence: 0.97, rect: { x: 2, y: 26, w: 12, h: 4 } },
+          ],
+          backend: 'WebGPU GPU',
+        };
+      }),
+      getBackendLabel: () => 'WebGPU GPU',
+      stop: vi.fn(async () => {}),
+    };
+    const runtime = createScreenTextRuntime({
+      executable: 'private-worker',
+      settings: { apiKey: () => '' },
+      cacheDir: 'private-cache',
+      ffmpegPath: 'private-ffmpeg',
+      ffprobePath: 'private-ffprobe',
+      visionGpu,
+      onProgress: vi.fn(),
+      spawnChild,
+      terminateChild: vi.fn(child => { child.emit('close', 1); return Promise.resolve(); }),
+      readSourceEvidence: vi.fn(async () => ({ size: 1024n, mtimeNs: 1n, ino: 1n })),
+    });
+    const owner = sender();
+    const videoPath = path.resolve('多區樣本.mp4');
+
+    const pending = runtime.testPreviewFrame(owner, {
+      path: videoPath,
+      time: 3.0,
+      requestId: 'multi-1',
+      sourceLang: 'zh',
+      frameWidth: 960,
+      regions: [
+        { x: 0, y: 0, width: 1, height: 0.25 },    // y: 0..8
+        { x: 0, y: 0.75, width: 1, height: 0.25 }, // y: 24..32
+      ],
+    });
+
+    await vi.waitFor(() => expect(children).toHaveLength(1));
+    children[0].stdout.write(JSON.stringify({ streams: [{ codec_type: 'video', width: 32, height: 32 }] }));
+    children[0].emit('close', 0);
+
+    await vi.waitFor(() => expect(children).toHaveLength(2));
+    children[1].stdout.write(Buffer.alloc(32 * 32 * 3, 200));
+    children[1].emit('close', 0);
+
+    const out = await pending;
+    expect(out.text).toContain('頂部字卡');
+    expect(out.text).toContain('底部字幕');
+    expect(out.text).not.toContain('中間雜訊應被濾除');
+  });
 });

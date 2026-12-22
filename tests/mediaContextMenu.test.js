@@ -127,7 +127,7 @@ vi.mock('../src/project.js', () => ({ Project: { captureWorkspaceOwnership: () =
 vi.mock('../src/audio-normalizer-dialog.js', () => ({ openHardLimiterDialog: mocks.openHardLimiterDialog }));
 
 vi.mock('../src/speech-recognition.js', () => ({ openSpeechRecognitionDialog: vi.fn() }));
-vi.mock('../src/timeline-renderer.js', () => ({ requestPointerSeek: vi.fn(), drawTimeline: vi.fn(), refreshTrackGutterActive: vi.fn(), selectExternalAudioClip: vi.fn() }));
+vi.mock('../src/timeline-renderer.js', () => ({ requestPointerSeek: vi.fn(), drawTimeline: vi.fn(), refreshTrackGutterActive: vi.fn(), selectExternalAudioClip: vi.fn(), moveSelectedToTrack: vi.fn(), moveSelectedToNewTrack: vi.fn() }));
 
 function resetState() {
   Object.assign(mocks.State, {

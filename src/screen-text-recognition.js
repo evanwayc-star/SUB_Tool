@@ -165,7 +165,7 @@ function appendWindowCues(results, cues, window, previousWindow, provider, proce
 export async function recognizeClipText(clip, {
   provider = DEFAULTS.provider, model = SCREEN_TEXT_DEFAULT_MODELS[provider], sourceLang = DEFAULTS.sourceLang,
   sampleFps = DEFAULTS.sampleFps, frameWidth = DEFAULTS.frameWidth, smartAccuracy = DEFAULTS.smartAccuracy,
-  contentMode, region, maxNewRequests, reviewMode, stageReview,
+  contentMode, region, regions, maxNewRequests, reviewMode, stageReview,
   signal, onProgress, preserveSelection = () => false,
   scope = 'clip', plan:acceptedPlan,
 } = {}) {
@@ -238,7 +238,7 @@ export async function recognizeClipText(clip, {
     signal.addEventListener('abort',abort,{once:true});
     try{
       const res=await bridge.recognizeScreenText({requestId:id,path:first.path,start,end,provider,model,sourceLang,samplesPerSecond:sampleFps,frameWidth,smartAccuracy,
-        ...(contentMode&&{contentMode}),...(region&&{region}),...(Number.isInteger(maxNewRequests)&&{maxNewRequests:Math.max(0,maxNewRequests-(totals.newRequests||0))})});
+        ...(contentMode&&{contentMode}),...(region&&{region}),...(regions?.length>1&&{regions}),...(Number.isInteger(maxNewRequests)&&{maxNewRequests:Math.max(0,maxNewRequests-(totals.newRequests||0))})});
       if(res.metrics)Object.assign(totals,totalMetrics(res.metrics));
       if(signal.aborted)throw cancelled();
       if(res.error)throw new Error(res.error);
@@ -268,7 +268,7 @@ export async function recognizeClipText(clip, {
       lastMetrics={};
       const result = await bridge.recognizeScreenText({ requestId, path, start, end,
         provider, model, sourceLang, samplesPerSecond:sampleFps, frameWidth, smartAccuracy,
-        ...(contentMode?{contentMode}:{}),...(region?{region}:{}),
+        ...(contentMode?{contentMode}:{}),...(region?{region}:{}),...(regions?.length>1?{regions}:{}),
         ...(Number.isInteger(maxNewRequests)?{maxNewRequests:Math.max(0,maxNewRequests-(totals.newRequests||0))}:{}) });
       requestId = null;
       if(result.metrics){receivedMetrics=true;Object.assign(lastMetrics,result.metrics);}

@@ -1,7 +1,7 @@
 import { Project } from './project.js';
 import { getScreenTextPlan, recognizeClipText, screenTextTrialPlan } from './screen-text-recognition.js';
 import { stageRecognitionReview } from './recognition-review.js';
-import { SCREEN_TEXT_DEFAULTS as DEFAULTS, SCREEN_TEXT_DEFAULT_MODELS } from '../shared/screen-text-options.cjs';
+import { SCREEN_TEXT_DEFAULTS as DEFAULTS, SCREEN_TEXT_DEFAULT_MODELS, isHybridScreenTextProvider } from '../shared/screen-text-options.cjs';
 
 const listeners = new Set();
 let current = null;
@@ -77,14 +77,14 @@ async function execute(run, clip, plan) {
 export function startScreenTextSession(clip, {
   provider = DEFAULTS.provider, model = SCREEN_TEXT_DEFAULT_MODELS[provider], sourceLang = DEFAULTS.sourceLang,
   sampleFps = DEFAULTS.sampleFps, frameWidth = DEFAULTS.frameWidth, smartAccuracy = DEFAULTS.smartAccuracy, scope = 'clip',
-  contentMode, region, maxNewRequests, resultMode,
+  contentMode, region, regions, maxNewRequests, resultMode,
 }) {
   if (current && (isPending(current.snapshot.status) || current.snapshot.status === 'partial')) return current.snapshot;
   const plan = resultMode==='trial'?screenTextTrialPlan(clip,scope):getScreenTextPlan(clip, scope);
   const scopeName = { all: '全片', export: '輸出 In／Out 範圍' }[scope];
   const run = {
     controller: new AbortController(),
-    options:{contentMode,region,maxNewRequests,resultMode},
+    options:{contentMode,region,...(regions?.length>1?{regions}:{}),maxNewRequests,resultMode},
     backgrounded: false,
     commitPartial: null,
     snapshot: Object.freeze({
@@ -92,9 +92,11 @@ export function startScreenTextSession(clip, {
       scope, range: Object.freeze({ ...plan.range }), windowCount: plan.windows.length,
       fps: plan.fps, dropFrame: plan.dropFrame,
       provider, model, sourceLang, sampleFps, frameWidth, smartAccuracy, status: 'running',
-      contentMode,region,maxNewRequests,resultMode,
+      contentMode,region,...(regions?.length>1?{regions}:{}),maxNewRequests,resultMode,
       progress: null,
-      message: provider === 'local' ? '正在啟動本機 GPU 與 OpenCV 擷取並辨識畫面文字…' : '正在擷取畫面並準備雲端辨識…',
+      message: provider === 'local'
+        ? (model === 'ppocr-v5-server' ? '正在準備本機 PP-OCRv5 Server 高精度辨識…' : '正在啟動本機 GPU 與 OpenCV 擷取並辨識畫面文字…')
+        : (isHybridScreenTextProvider(provider) ? '正在啟動本機 PP-OCRv5 (Det.) + 雲端 (Rec.) 混合辨識…' : '正在擷取畫面並準備雲端辨識…'),
       count: 0, dialogOpen: true,
     }),
   };

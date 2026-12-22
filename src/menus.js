@@ -7,7 +7,7 @@ import { State, isSel, setSelection, deselect, IS_DESKTOP } from './state.js';
 import { Media, Wave } from './media.js';
 import { selectCue, refreshSelectionUI, filteredSubtitleCues, enterSwapMode, deleteSelected } from './subtitles.js';
 import { addCue, addCueRelative, clearSelectedCuesTime, shiftTextsDown, shiftTextsUp, swapAdjacentCues, mergeAdjacentCues, copyCues, pasteCues, alignCuesToSpeechEnergy } from './subtitle-model.js';
-import { moveSelectedToTrack, trackFromY, tracksTop, drawTimeline, selectExternalAudioClip } from './timeline-renderer.js';
+import { moveSelectedToTrack, moveSelectedToNewTrack, trackFromY, tracksTop, drawTimeline, selectExternalAudioClip } from './timeline-renderer.js';
 import { xToTime } from './timeline-interaction-engine.js';
 import { selectClip, fitClipToStage, crossfadeWithPrev, captureClipEdit, setClipDuration, setClipSpeed, clipFreezeTarget, setClipFreeze, setClipFade, resetClipTrim } from './clip-model.js';
 import { Seq } from './sequence.js';
@@ -17,6 +17,7 @@ import { parseTimecodeInput, setupTimecodeInput } from './tcparse.js';
 import { History, recordHistory } from './history.js';
 import { Project } from './project.js';
 import { addNotesFromCues } from './notes.js';
+import { NOTE_CATEGORIES } from './note-categories.js';
 import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
 import { beginGeometryEdit } from './timeline-edit-transaction.js';
 import { emit, on } from './events.js';
@@ -52,7 +53,90 @@ const ctx=$('ctxmenu');
 const ctxHome=ctx?.parentElement;
 let ctxHomeInert=false;
 let ctxReturnFocus=null,ctxSelection=null,ctxPreservesFocus=false,ctxActiveIndex=-1,ctxReturnAria=null,ctxItemSerial=0;
+let ctxSub=null,ctxSubTrigger=null,ctxSubCloseTimer=null;
 let updateWaveMenu=null;
+function clearSubmenuTimer(){
+  if(ctxSubCloseTimer){clearTimeout(ctxSubCloseTimer);ctxSubCloseTimer=null;}
+}
+function ensureCtxSub(){
+  if(ctxSub) return ctxSub;
+  if(typeof document==='undefined') return null;
+  ctxSub=document.createElement('div');
+  ctxSub.id='ctxsubmenu';
+  ctxSub.className='ctxmenu ctxsubmenu';
+  ctxSub.setAttribute('role','menu');
+  ctxSub.tabIndex=-1;
+  ctxSub.addEventListener('mouseenter',()=>clearSubmenuTimer());
+  ctxSub.addEventListener('mouseleave',e=>{
+    if(ctxSubTrigger && (e.relatedTarget===ctxSubTrigger || ctxSubTrigger.contains?.(e.relatedTarget))) return;
+    scheduleHideSubmenu();
+  });
+  return ctxSub;
+}
+function hideSubmenu({restoreTriggerFocus=false}={}){
+  clearSubmenuTimer();
+  const prevTrigger=ctxSubTrigger;
+  ctxSubTrigger=null;
+  if(prevTrigger){
+    prevTrigger.classList.remove('sub-open');
+    prevTrigger.setAttribute('aria-expanded','false');
+  }
+  const was=Boolean(ctxSub?.classList.contains('show'));
+  if(ctxSub){
+    ctxSub.classList.remove('show');
+    ctxSub.innerHTML='';
+    delete ctxSub.dataset.ownerId;
+  }
+  if(restoreTriggerFocus && prevTrigger?.isConnected){
+    prevTrigger.focus({preventScroll:true});
+  }
+  if(was && ctx?.classList.contains('show')){ emit('mpv:sync'); }
+}
+function scheduleHideSubmenu(){
+  clearSubmenuTimer();
+  ctxSubCloseTimer=setTimeout(()=>{
+    ctxSubCloseTimer=null;
+    hideSubmenu();
+  },120);
+}
+function positionSubmenu(trigger){
+  if(!ctxSub || !trigger) return;
+  const rect=trigger.getBoundingClientRect();
+  const menuRect=ctx?.getBoundingClientRect?.() || rect;
+  const subW=ctxSub.offsetWidth||150;
+  const subH=ctxSub.offsetHeight||110;
+  const preferredLeft=Math.max(rect.right,menuRect.right)-1;
+  const left=(preferredLeft+subW<=window.innerWidth-6)
+    ? preferredLeft
+    : Math.max(6,Math.min(rect.left,menuRect.left)-subW+1);
+  const top=Math.max(6,Math.min(rect.top-4,window.innerHeight-subH-6));
+  ctxSub.style.left=left+'px';
+  ctxSub.style.top=top+'px';
+}
+function openSubmenu(trigger,subItems,{focusFirst=false}={}){
+  clearSubmenuTimer();
+  const sub=ensureCtxSub();
+  if(!sub || !trigger || !Array.isArray(subItems) || !subItems.length) return;
+  if(ctxSubTrigger && ctxSubTrigger!==trigger){
+    ctxSubTrigger.classList.remove('sub-open');
+    ctxSubTrigger.setAttribute('aria-expanded','false');
+  }
+  ctxSubTrigger=trigger;
+  trigger.classList.add('sub-open');
+  trigger.setAttribute('aria-expanded','true');
+  const host=ctx?.parentElement || document.body;
+  if(sub.parentElement!==host) host.appendChild(sub);
+  if(ctx?.dataset.ownerId) sub.dataset.ownerId=ctx.dataset.ownerId;
+  else delete sub.dataset.ownerId;
+  sub.replaceChildren(...subItems.map(item=>createCtxItem(item,{inSubmenu:true})));
+  sub.classList.add('show');
+  positionSubmenu(trigger);
+  if(focusFirst){
+    const first=sub.querySelector('[role="menuitem"]:not([aria-disabled="true"])');
+    first?.focus({preventScroll:true});
+  }
+  emit('mpv:sync');
+}
 function selectCtxItem(items,index){
   ctxActiveIndex=index;
   items.forEach((item,i)=>item.classList.toggle('keyboard-active',ctxPreservesFocus&&i===index));
@@ -61,6 +145,7 @@ function selectCtxItem(items,index){
 }
 function hideCtx({restoreFocus=true}={}){
   updateWaveMenu=null;
+  hideSubmenu();
   const was=ctx.classList.contains('show');
   const previous=ctxReturnFocus,selection=ctxSelection,aria=ctxReturnAria;
   ctxReturnFocus=null;ctxSelection=null;ctxPreservesFocus=false;ctxActiveIndex=-1;ctxReturnAria=null;
@@ -80,27 +165,47 @@ function hideCtx({restoreFocus=true}={}){
   }
   if(was) { window._ctxOpen=false; emit('mpv:sync'); emit('render:videoSub'); } // 選單若曾讓 mpv 讓位，關閉時恢復（僅在真的有開過才發，避免每次 mousedown 都打 IPC）
 }
-function createCtxItem(it){
+function createCtxItem(it,{inSubmenu=false}={}){
   const node=document.createElement('div');
   if(it.id) node.dataset.menuId=it.id;
   if(it.title) node.title=it.title;
   if(it.sep){node.className='msep';return node;}
   if(it.heading){node.className='lbl';node.textContent=it.label;return node;}
+  const hasSubmenu=Array.isArray(it.submenu)&&it.submenu.length>0;
   const {icon,text}=splitMenuLabel(it.label);
-  node.innerHTML=`<span class="c-icon">${icon}</span><span class="c-text">${escapeHTML(text)}</span>`+(it.checked?'<span class="chk">✓</span>':'');
+  const iconHtml=it.dotClass?`<span class="nt-dot ${escapeHTML(it.dotClass)}" aria-hidden="true"></span>`:icon;
+  node.innerHTML=`<span class="c-icon">${iconHtml}</span><span class="c-text">${escapeHTML(text)}</span>`
+    +(it.checked?'<span class="chk">✓</span>':'')
+    +(hasSubmenu?'<span class="c-sub-arrow" aria-hidden="true">▸</span>':'');
   if(it.note){
     node.className='ctx-note'+(it.tone?' '+it.tone:'');
     node.setAttribute('role','status');
     return node;
   }
-  node.className='ci';
+  node.className=hasSubmenu?'ci has-submenu':'ci';
   node.setAttribute('role','menuitem');
   node.tabIndex=-1;
   node.id=`ctx-item-${++ctxItemSerial}`;
   // 輸入框的複製／貼上選單需保留游標及 inline editor。
   if(ctxPreservesFocus) node.addEventListener('mousedown',e=>{if(e.button===0)e.preventDefault();});
-  if(typeof it.act==='function') node.onclick=()=>{hideCtx();it.act();};
-  else{node.classList.add('disabled');node.setAttribute('aria-disabled','true');}
+  if(hasSubmenu){
+    node._submenuItems=it.submenu;
+    node.setAttribute('aria-haspopup','menu');
+    node.setAttribute('aria-expanded','false');
+    node.addEventListener('mouseenter',()=>openSubmenu(node,it.submenu));
+    node.addEventListener('mouseleave',e=>{
+      if(ctxSub && (e.relatedTarget===ctxSub || ctxSub.contains?.(e.relatedTarget))) return;
+      scheduleHideSubmenu();
+    });
+    node.onclick=e=>{
+      e?.stopPropagation?.();
+      openSubmenu(node,it.submenu);
+    };
+  }else{
+    if(!inSubmenu) node.addEventListener('mouseenter',()=>hideSubmenu());
+    if(typeof it.act==='function') node.onclick=()=>{hideCtx();it.act();};
+    else{node.classList.add('disabled');node.setAttribute('aria-disabled','true');}
+  }
   return node;
 }
 function positionCtx(x,y){
@@ -136,30 +241,49 @@ function showCtx(x,y,items,{preserveFocus=false}={}){
   emit('render:videoSub');
 }
 if (typeof document !== 'undefined') {
+  ctx?.addEventListener('scroll',()=>hideSubmenu(),{passive:true});
   on('contextmenu:dismiss',()=>{if(ctx?.classList.contains('show'))hideCtx({restoreFocus:false});});
   document.addEventListener('focusin',e=>{
-    if(ctx?.classList.contains('show') && e.target!==ctxReturnFocus && !ctx.contains(e.target)) hideCtx({restoreFocus:false});
+    if(ctx?.classList.contains('show') && e.target!==ctxReturnFocus && !ctx.contains(e.target) && !ctxSub?.contains(e.target)) hideCtx({restoreFocus:false});
   },true);
-  document.addEventListener('mousedown',e=>{ if(e.button===2)return; if(ctx && !ctx.contains(e.target))hideCtx(); },true);
+  document.addEventListener('mousedown',e=>{ if(e.button===2)return; if(ctx && !ctx.contains(e.target) && !ctxSub?.contains(e.target))hideCtx(); },true);
   document.addEventListener('keydown',e=>{
     if(!ctx?.classList.contains('show')||e.isComposing||e.keyCode===229) return;
     const modal=document.querySelector('dialog[data-confirmation-dialog][open]') || document.getElementById('settingsModal') || document.querySelector('#modalBg.show');
     if(!ctxReturnFocus?.isConnected || (modal ? !modal.id || modal.id!==ctx.dataset.ownerId : ctx.dataset.ownerId)){
       hideCtx({restoreFocus:false});return;
     }
-    if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();hideCtx();return;}
+    const inSub=Boolean(ctxSub?.classList.contains('show') && ctxSub.contains(document.activeElement));
+    if(e.key==='Escape'){
+      e.preventDefault();e.stopImmediatePropagation();
+      if(inSub) hideSubmenu({restoreTriggerFocus:true});
+      else hideCtx();
+      return;
+    }
+    if(e.key==='ArrowLeft' && ctxSub?.classList.contains('show')){
+      e.preventDefault();e.stopPropagation();
+      hideSubmenu({restoreTriggerFocus:true});
+      return;
+    }
+    if(e.key==='ArrowRight' && !inSub && document.activeElement?._submenuItems){
+      e.preventDefault();e.stopPropagation();
+      openSubmenu(document.activeElement,document.activeElement._submenuItems,{focusFirst:true});
+      return;
+    }
     if(e.key==='Tab'||e.key==='Enter'||e.key===' '){e.preventDefault();e.stopImmediatePropagation();return;}
-    const items=[...ctx.querySelectorAll('[role="menuitem"]:not([aria-disabled="true"])')];
-    const index=ctxPreservesFocus?ctxActiveIndex:items.indexOf(document.activeElement);
+    const container=inSub?ctxSub:ctx;
+    const items=[...container.querySelectorAll('[role="menuitem"]:not([aria-disabled="true"])')];
+    const index=(!inSub&&ctxPreservesFocus)?ctxActiveIndex:items.indexOf(document.activeElement);
     if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){
       e.preventDefault();e.stopPropagation();
       if(!items.length) return;
       const next=e.key==='Home'?0:e.key==='End'?items.length-1:e.key==='ArrowDown'?(index+1)%items.length:(index<=0?items.length:index)-1;
-      selectCtxItem(items,next);
+      if(inSub) items[next].focus({preventScroll:true});
+      else selectCtxItem(items,next);
       return;
     }
     // 複製／貼上的游標仍屬於編輯器；開始輸入便結束選單，不還原過時的選取範圍。
-    if(ctxPreservesFocus&&!ctx.contains(e.target)){hideCtx({restoreFocus:false});return;}
+    if(ctxPreservesFocus&&!ctx.contains(e.target)&&!ctxSub?.contains(e.target)){hideCtx({restoreFocus:false});return;}
     e.stopPropagation();
   },true);
   window.addEventListener('blur',()=>hideCtx({restoreFocus:false}));
@@ -280,12 +404,66 @@ function showCueMenu(x,y,contextCue=null){
   if(n){
     const ownsHistory=History.captureOwnership();
     const noteSources=targets.map(({cue})=>({cue,start:cue?.start,text:cue?.text,timed:cue?.timed}));
-    items.push({id:'create-notes-from-subtitles',label:'建立備註',act:()=>{
+    const createNotesInCategory=category=>{
       if(!ownsHistory()||noteSources.some(({cue,start,text,timed})=>!Object.is(cue.start,start)||cue.text!==text||cue.timed!==timed)){
         showToast('字幕已變更，請重新開啟右鍵選單');return;
       }
-      addNotesFromCues(targets.map(({cue})=>cue));
-    }});
+      addNotesFromCues(targets.map(({cue})=>cue),{category});
+    };
+    items.push({
+      id:'create-notes-from-subtitles',
+      label:'建立備註',
+      submenu:NOTE_CATEGORIES.map(cat=>({
+        id:`create-notes-from-subtitles:${cat.id}`,
+        label:cat.label,
+        dotClass:`nt-dot-${cat.id}`,
+        act:()=>createNotesInCategory(cat.id),
+      })),
+    });
+    const currentTrackSet=new Set(targets.map(({cue})=>cue?.track||0));
+    const moveTrackSubmenu=State.tracks.map((tk,i)=>{
+      const allInThis=currentTrackSet.size===1&&currentTrackSet.has(i);
+      if(tk.locked){
+        return {id:`move-subtitles-to-track:${i}`,label:`🔒 ${tk.name}`,title:'此字幕軌已鎖定'};
+      }
+      if(allInThis){
+        return {id:`move-subtitles-to-track:${i}`,label:tk.name,checked:true,title:'選取的字幕已在此軌道'};
+      }
+      return {
+        id:`move-subtitles-to-track:${i}`,
+        label:tk.name,
+        act:()=>{
+          if(moveSelectedToTrack(i)) showToast(`已移動 ${n} 條字幕至「${tk.name}」`);
+        },
+      };
+    });
+    moveTrackSubmenu.push({sep:true},{
+      id:'move-subtitles-to-new-track',
+      label:'＋ 新增字幕軌道並移動…',
+      act:async ()=>{
+        const defaultName=`軌道 ${State.tracks.length+1}`;
+        const raw=await promptModal(
+          '移動到新字幕軌道',
+          '請輸入新字幕軌道名稱',
+          defaultName,
+          { placeholder:'例如：字卡、雙語、歌詞', okLabel:'建立並移動' }
+        );
+        if(raw===null) return;
+        const trimmed=String(raw).trim();
+        if(!trimmed){ showToast('請輸入字幕軌道名稱'); return; }
+        if(!ownsSelection()){
+          showToast('字幕選取或軌道已變更，請重新開啟右鍵選單');
+          return;
+        }
+        const res=moveSelectedToNewTrack(trimmed,targets.map(({cue})=>cue));
+        if(res) showToast(`已建立軌道「${res.track.name}」並移動 ${res.count} 條字幕`);
+      },
+    });
+    items.push({
+      id:'move-subtitles-to-track',
+      label:'→ 移動到字幕軌道',
+      submenu:moveTrackSubmenu,
+    });
     if(targets.some(({cue})=>cue?.timed!==false)){
       const timeSources=targets.map(({cue})=>({cue,start:cue?.start,end:cue?.end,timed:cue?.timed}));
       items.push({id:'speech-align-selected',label:'🎙 語音起訖對齊',act:()=>{
@@ -390,25 +568,28 @@ function showCueMenu(x,y,contextCue=null){
     items.push({sep:true});
   }
 
-  if(State.trackCount>1){
-    if(!State.selectedId) items.push({sep:true});
-    items.push({heading:true,label:'移動到軌道'});
-    State.tracks.forEach((tk,i)=>items.push({label:'→ '+tk.name,act:()=>moveSelectedToTrack(i)}));
-    items.push({sep:true});
-  }
   items.push({label:'⬆ 上方新增空白字幕',act:()=>addCueRelative(-1)});
   items.push({label:'⬇ 下方新增空白字幕',act:()=>addCueRelative(1)});
   items.push({sep:true});
   items.push({label:'⏱ 清除字幕時間點',act:()=>clearSelectedCuesTime()});
   items.push({sep:true});
   items.push({label:'🗑 刪除字幕',act:()=>deleteSelected()});
-  showCtx(x,y,items.map(item=>typeof item.act==='function'?{...item,act:()=>{
-    if(!ownsSelection()){
-      showToast('字幕選取或軌道已變更，請重新開啟右鍵選單');
-      return;
+  const wrapSelectionGuard=item=>{
+    if(Array.isArray(item.submenu)){
+      return {...item,submenu:item.submenu.map(wrapSelectionGuard)};
     }
-    return item.act();
-  }}:item));
+    if(typeof item.act==='function'){
+      return {...item,act:()=>{
+        if(!ownsSelection()){
+          showToast('字幕選取或軌道已變更，請重新開啟右鍵選單');
+          return;
+        }
+        return item.act();
+      }};
+    }
+    return item;
+  };
+  showCtx(x,y,items.map(wrapSelectionGuard));
 }
 /* 外部音訊素材的幾何與播放狀態都由 Media 持有。選單只負責意圖／重繪，
    以支援 split 的非同步載入流程，也不重複記錄 History。 */

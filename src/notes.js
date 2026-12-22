@@ -5,11 +5,12 @@
    所有修改必須遵循專案的單向資料流與職責分離原則，嚴禁在此實作越權的 DOM 操作。
 ============================================================================== */
 /* SUB Tool — 備註面板（時間點標記）
-   每條 note = {id,time,text,done}，存於 State.notes 並隨專案存檔。
-   功能：新增(記下目前播放點)、內嵌編輯時間/文字、多選(Ctrl/Shift)、右鍵批次編輯/標記/刪除、
-   播放中高亮最接近的 note(updateNoteActive)、時間尺橘色三角標記(drawRuler)、
+   每條 note = {id,time,text,done,category}，存於 State.notes 並隨專案存檔。
+   類別：note（備註用 V）、card（字卡用 M）、translate（翻譯用 N），可隨時單筆／批次互轉。
+   功能：新增(記下目前播放點)、分類篩選、內嵌編輯時間/文字、多選(Ctrl+左鍵加選/切換、Ctrl+右鍵取消該項、Shift+左鍵範圍)、
+   右鍵批次轉類/編輯/標記/刪除、播放中高亮最接近的 note(updateNoteActive)、時間尺分色三角標記(drawRuler)、
    匯出 CSV(一般 + EDIUS Marker list 兩種)。
-   public：addNote / renderNotes / exportNotes / setNoteActive / updateNoteActive / clearAllNotes */
+   public：addNote / addNotesFromCues / renderNotes / exportNotes / setNoteActive / updateNoteActive / clearAllNotes / setNoteCategoryFilter / getNoteCategoryFilter */
 import { $ } from './dom.js';
 import { State, newId, getFpsRevision } from './state.js';
 import { secToEncore } from './time.js';
@@ -25,11 +26,19 @@ import { showCtx } from './menus.js';
 import { prepareSubtitleFileExport } from './subtitle-file-export.js';
 import { Project } from './project.js';
 import { uiIcon } from './ui-icons.js';
+import {
+  DEFAULT_NOTE_CATEGORY,
+  NOTE_CATEGORIES,
+  isNoteCategory,
+  normalizeNoteCategory,
+  getNoteCategoryMeta,
+} from './note-categories.js';
 
-/* ===== 備註 active 狀態 ===== */
+/* ===== 備註 active 與篩選狀態 ===== */
 let _activeNoteId=null;
 let _selectedNoteIds=new Set(); // 多選集合
 let _lastSelectedNoteId=null; // 用於 Shift 多選
+let _noteCategoryFilter='all'; // 'all' | 'note' | 'card' | 'translate'
 // Rows can survive a list redraw only while their original workspace and note
 // still own an active editor. Retaining that DOM also retains focus and draft.
 const noteRowOwners=new WeakMap();
@@ -86,10 +95,88 @@ function _refreshNoteSelectionUI(){
     r.classList.toggle('nt-selected',_selectedNoteIds.has(id));
   });
 }
-function findNoteAtTime(t, fps = State.fps || 24){
+function getVisibleNotes(){
+  if(_noteCategoryFilter==='all') return State.notes;
+  return State.notes.filter(n=>normalizeNoteCategory(n.category)===_noteCategoryFilter);
+}
+function setNoteCategoryFilter(filter){
+  _noteCategoryFilter=(filter==='all'||isNoteCategory(filter))?filter:'all';
+  renderNotes();
+}
+function getNoteCategoryFilter(){
+  return _noteCategoryFilter;
+}
+function _renderNoteFilterBar(){
+  const bar=$('notesFilterBar'); if(!bar || typeof bar.appendChild!=='function' || typeof document==='undefined') return;
+  const counts={all:State.notes.length,note:0,card:0,translate:0};
+  for(const n of State.notes) counts[normalizeNoteCategory(n.category)]++;
+  const tabs=[
+    {id:'all',label:'全部',dotClass:''},
+    ...NOTE_CATEGORIES.map(c=>({id:c.id,label:c.label,keyHint:c.keyHint,dotClass:`nt-dot-${c.id}`})),
+  ];
+  bar.innerHTML='';
+  for(const tab of tabs){
+    const btn=document.createElement('button');
+    btn.type='button';
+    btn.className='nt-filter-btn'+(_noteCategoryFilter===tab.id?' active':'');
+    btn.dataset.filter=tab.id;
+    btn.setAttribute('role','tab');
+    btn.setAttribute('aria-selected',String(_noteCategoryFilter===tab.id));
+    if(tab.keyHint) btn.title=`篩選「${tab.label}」（快捷鍵 ${tab.keyHint} 建立）`;
+    btn.innerHTML=`${tab.dotClass?`<span class="nt-dot ${tab.dotClass}" aria-hidden="true"></span>`:''}`
+      +`<span>${escapeHTML(tab.label)}</span>`
+      +`<span class="nt-filter-cnt">${counts[tab.id]||0}</span>`;
+    btn.addEventListener('click',()=>setNoteCategoryFilter(tab.id));
+    bar.appendChild(btn);
+  }
+}
+function _changeNotesCategory(owner, nextCategory){
+  if(!owner?.current?.()) return false;
+  const cat=normalizeNoteCategory(nextCategory);
+  const label=getNoteCategoryMeta(cat).label;
+  const changed=[];
+  let skipped=0;
+  for(const n of owner.targets){
+    if(normalizeNoteCategory(n.category)===cat) continue;
+    const dup=findNoteAtTime(n.time, State.fps || 24, cat, { exclude: n });
+    if(dup){ skipped++; continue; }
+    n.category=cat;
+    changed.push(n);
+  }
+  if(!changed.length){
+    if(skipped) showToast(`該時間點已有「${label}」備註，同時間點不可有重複類別`);
+    return false;
+  }
+  renderNotes(); drawRuler();
+  recordHistory(changed.length===1?`變更備註類別：${label}`:`批次變更備註類別：${label}（${changed.length} 則）`);
+  if(skipped){
+    showToast(`已將 ${changed.length} 則備註轉換為「${label}」（略過 ${skipped} 則同時間點同類別重複）`);
+  } else {
+    showToast(changed.length===1?`已轉換為「${label}」`:`已將 ${changed.length} 則備註轉換為「${label}」`);
+  }
+  return true;
+}
+function _openCategoryPicker(anchorEl, owner){
+  if(!owner?.current?.()) return;
+  const currentCat=owner.targets.length===1?normalizeNoteCategory(owner.targets[0].category):null;
+  const rect=anchorEl.getBoundingClientRect();
+  const items=[
+    {heading:true,label:'轉換備註類別'},
+    ...NOTE_CATEGORIES.map(cat=>({
+      label:`${cat.label}（${cat.keyHint}）`,
+      checked: currentCat===cat.id,
+      act:()=>{ _changeNotesCategory(owner, cat.id); },
+    })),
+  ];
+  showCtx(rect.left, rect.bottom + 2, items);
+}
+function findNoteAtTime(t, fps = State.fps || 24, category = null, { exclude = null } = {}){
   const W = 0.5 / fps;
+  const targetCat = category != null ? normalizeNoteCategory(category) : null;
   let best = null, bd = Infinity;
   for(const n of State.notes){
+    if(exclude && n === exclude) continue;
+    if(targetCat != null && normalizeNoteCategory(n.category) !== targetCat) continue;
     const d = Math.abs(n.time - t);
     if(d <= W && d < bd){ bd = d; best = n; }
   }
@@ -102,27 +189,46 @@ function updateNoteActive(t){
 }
 
 /* ===== 備註 ===== */
-function addNote({toggle=true}={}){
+function addNote({toggle=true, category=null}={}){
+  const explicitCategory = category != null;
+  const cat = normalizeNoteCategory(category ?? (_noteCategoryFilter === 'all' ? DEFAULT_NOTE_CATEGORY : _noteCategoryFilter));
+  const meta = getNoteCategoryMeta(cat);
   const t = Media.displayTime();
-  const existing = findNoteAtTime(t);
-  if(toggle && existing){
-    State.notes = State.notes.filter(x => x.id !== existing.id);
-    _selectedNoteIds.delete(existing.id);
-    if(_activeNoteId === existing.id) _activeNoteId = null;
-    if(_lastSelectedNoteId === existing.id) _lastSelectedNoteId = null;
-    renderNotes(); drawRuler();
-    recordHistory('刪除備註');
-    showToast('已刪除該時間點的備註');
+  const existing = findNoteAtTime(t, State.fps || 24, cat);
+  if(explicitCategory) setNoteCategoryFilter(cat);
+  if(existing){
+    if(toggle){
+      State.notes = State.notes.filter(x => x.id !== existing.id);
+      _selectedNoteIds.delete(existing.id);
+      if(_activeNoteId === existing.id) _activeNoteId = null;
+      if(_lastSelectedNoteId === existing.id) _lastSelectedNoteId = null;
+      renderNotes(); drawRuler();
+      recordHistory(cat === DEFAULT_NOTE_CATEGORY ? '刪除備註' : `刪除${meta.label}備註`);
+      showToast(cat === DEFAULT_NOTE_CATEGORY ? '已刪除該時間點的備註' : `已刪除該時間點的「${meta.label}」備註`);
+      return;
+    }
+    _selectedNoteIds.clear(); _selectedNoteIds.add(existing.id); _lastSelectedNoteId = existing.id;
+    setNoteActive(existing.id);
+    renderNotes();
+    if($('notesPanel')?.classList.contains('show')){
+      $('notesList')?.querySelector(`[data-id="${existing.id}"]`)?.scrollIntoView?.({block:'nearest'});
+    }
+    showToast(`該時間點已有「${meta.label}」備註，同時間點僅可新增不同類別`);
     return;
   }
-  const n = { id: newId(), time: t, text: '', done: false };
+  const n = { id: newId(), time: t, text: '', done: false, category: cat };
   State.notes.push(n); State.notes.sort((a,b) => a.time - b.time);
   _selectedNoteIds.clear(); _selectedNoteIds.add(n.id); _lastSelectedNoteId = n.id;
   setNoteActive(n.id);
   renderNotes(); drawRuler();
-  recordHistory('新增備註');
+  if($('notesPanel')?.classList.contains('show')){
+    $('notesList')?.querySelector(`[data-id="${n.id}"]`)?.scrollIntoView?.({block:'nearest'});
+  }
+  recordHistory(cat === DEFAULT_NOTE_CATEGORY ? '新增備註' : `新增${meta.label}備註`);
 }
-function addNotesFromCues(cues){
+function addNotesFromCues(cues, {category=DEFAULT_NOTE_CATEGORY}={}){
+  const cat = normalizeNoteCategory(category);
+  const meta = getNoteCategoryMeta(cat);
   const targets=[...new Set(cues)];
   if(!targets.length){showToast('請先選取字幕');return 0;}
   if(targets.some(cue=>!State.cues.includes(cue))){showToast('字幕已變更，請重新選取');return 0;}
@@ -132,13 +238,31 @@ function addNotesFromCues(cues){
     return 0;
   }
   // Cue IN and notes share timeline seconds. OUT is irrelevant, and this
-  // explicit creation must never toggle an existing note at the same time.
-  const created=targets.map(cue=>({id:newId(),time:cue.start,text:cue.text||'',done:false})).sort((a,b)=>a.time-b.time);
+  // explicit creation must never toggle an existing note at the same time;
+  // same-timestamp same-category duplicates are skipped while different categories remain allowed.
+  const fps = State.fps || 24;
+  const W = 0.5 / fps;
+  const created=[];
+  let skipped=0;
+  const ordered=[...targets].sort((a,b)=>a.start-b.start);
+  for(const cue of ordered){
+    const dupExisting=findNoteAtTime(cue.start, fps, cat);
+    const dupCreated=created.some(item=>Math.abs(item.time-cue.start)<=W);
+    if(dupExisting||dupCreated){ skipped++; continue; }
+    created.push({id:newId(),time:cue.start,text:cue.text||'',done:false,category:cat});
+  }
+  if(!created.length){
+    showToast(`該時間點已有「${meta.label}」備註，同時間點不可重複建立`);
+    return 0;
+  }
   State.notes.push(...created);State.notes.sort((a,b)=>a.time-b.time);
+  if(_noteCategoryFilter!=='all' && _noteCategoryFilter!==cat) _noteCategoryFilter=cat;
   _selectedNoteIds=new Set(created.map(note=>note.id));_lastSelectedNoteId=created[0].id;
   setNoteActive(created[0].id);renderNotes();drawRuler();
-  recordHistory('從字幕建立備註');
-  showToast(`已建立 ${created.length} 條備註`);
+  recordHistory(cat === DEFAULT_NOTE_CATEGORY ? '從字幕建立備註' : `從字幕建立${meta.label}備註`);
+  showToast(skipped
+    ? `已建立 ${created.length} 條備註（${meta.label}，略過 ${skipped} 條同時間點同類別重複）`
+    : `已建立 ${created.length} 條備註（${meta.label}）`);
   return created.length;
 }
 function clearAllNotes(){
@@ -161,31 +285,50 @@ function clearAllNotes(){
      }}]);
 }
 
+const noteTextHtml = text => escapeHTML(text || '').replace(/\n/g, '<br>');
+
 function renderNotes(){
+  _renderNoteFilterBar();
   const validIds=new Set(State.notes.map(note=>note.id));
   _selectedNoteIds=new Set([..._selectedNoteIds].filter(id=>validIds.has(id)));
   if(!validIds.has(_activeNoteId)) _activeNoteId=null;
   if(!validIds.has(_lastSelectedNoteId)) _lastSelectedNoteId=null;
   const el=$('notesList'); if(!el)return;
+  const visibleNotes=getVisibleNotes();
   if(!State.notes.length){ el.innerHTML='<div class="empty">尚無備註</div>'; return; }
+  if(!visibleNotes.length){
+    const label=getNoteCategoryMeta(_noteCategoryFilter).label;
+    el.innerHTML=`<div class="empty">尚無「${escapeHTML(label)}」備註</div>`;
+    return;
+  }
   const focused=document.activeElement;
   const candidate=focused?.closest?.('.note-item');
   const candidateOwner=candidate&&el.contains(candidate)?noteRowOwners.get(candidate):null;
   const editingTime=focused?.classList?.contains('nt-te');
   const editingText=focused?.classList?.contains('nt-text')&&focused.contentEditable==='true';
-  const kept=(editingTime||editingText)&&candidateOwner?.current()?candidate:null;
+  const kept=(editingTime||editingText)&&candidateOwner?.current()&&visibleNotes.includes(candidateOwner.note)?candidate:null;
   for(const child of [...el.children]) if(child!==kept) child.remove();
   let beforeKept=!!kept;
-  for(const n of State.notes){
+  for(const n of visibleNotes){
+    const cat=normalizeNoteCategory(n.category);
+    const catMeta=getNoteCategoryMeta(cat);
     if(kept && candidateOwner.note===n){
-      kept.className='note-item'+(n.done?' done':'')+(n.id===_activeNoteId?' nt-active':'')+(_selectedNoteIds.has(n.id)?' nt-selected':'');
+      kept.className=`note-item nt-item-${cat}`+(n.done?' done':'')+(n.id===_activeNoteId?' nt-active':'')+(_selectedNoteIds.has(n.id)?' nt-selected':'');
+      kept.dataset.category=cat;
       kept.querySelector('.nt-done-cb').checked=!!n.done;
+      const catBtn=kept.querySelector('.nt-cat');
+      if(catBtn){
+        catBtn.className=`nt-cat nt-cat-${cat}`;
+        catBtn.textContent=catMeta.shortLabel;
+        catBtn.title=`類別：${catMeta.label}（點擊轉換類別）`;
+        catBtn.setAttribute('aria-label',`備註類別：${catMeta.label}，點擊轉換`);
+      }
       if(!editingTime){
         const time=kept.querySelector('.nt-time'),label=secToEncore(n.time,State.fps,State.dropFrame);
         time.textContent=label;time.setAttribute('aria-label',`備註時間 ${label}，雙擊或 F2 編輯`);
       }
       if(!editingText){
-        const text=kept.querySelector('.nt-text');text.innerHTML=escapeHTML(n.text);
+        const text=kept.querySelector('.nt-text');text.innerHTML=noteTextHtml(n.text);
         text.setAttribute('aria-label',`編輯備註文字：${n.text||'空白備註'}`);
       }
       beforeKept=false;
@@ -195,20 +338,31 @@ function renderNotes(){
     const isSel=_selectedNoteIds.has(n.id);
     const row=document.createElement('div');
     noteRowOwners.set(row,{note:n,current:owner.current});
-    row.className='note-item'+(n.done?' done':'')+(n.id===_activeNoteId?' nt-active':'')+(isSel?' nt-selected':'');
+    row.className=`note-item nt-item-${cat}`+(n.done?' done':'')+(n.id===_activeNoteId?' nt-active':'')+(isSel?' nt-selected':'');
     row.dataset.id=n.id;
+    row.dataset.category=cat;
     row.innerHTML=
       `<input type="checkbox" class="nt-done-cb" ${n.done?'checked':''} title="完成" aria-label="備註完成狀態">`+
+      `<button type="button" class="nt-cat nt-cat-${cat}" title="類別：${escapeHTML(catMeta.label)}（點擊轉換類別）" aria-label="備註類別：${escapeHTML(catMeta.label)}，點擊轉換">${escapeHTML(catMeta.shortLabel)}</button>`+
       `<span class="nt-time" tabindex="-1" role="button" title="點選前往時間；雙擊或 F2 編輯時間" aria-label="備註時間 ${escapeHTML(secToEncore(n.time,State.fps,State.dropFrame))}，雙擊或 F2 編輯">${escapeHTML(secToEncore(n.time,State.fps,State.dropFrame))}</span>`+
-      `<span class="nt-text" tabindex="-1" role="button" title="雙擊或 F2 編輯備註文字" aria-label="編輯備註文字：${escapeHTML(n.text||'空白備註')}" contenteditable="false" spellcheck="false">${escapeHTML(n.text)}</span>`+
+      `<span class="nt-text" tabindex="-1" role="button" title="雙擊或 F2 編輯備註文字（Enter 儲存、Shift+Enter 換行）" aria-label="編輯備註文字：${escapeHTML(n.text||'空白備註')}" contenteditable="false" spellcheck="false">${noteTextHtml(n.text)}</span>`+
       `<button type="button" class="nt-del" title="刪除備註" aria-label="刪除備註">${uiIcon('trash')}</button>`;
 
     // 勾選（完成狀態）
     row.querySelector('.nt-done-cb').onchange=e=>{ if(!owner.current())return; n.done=e.target.checked; row.classList.toggle('done',n.done); recordHistory('備註打勾'); };
 
-    // 時間點：單擊 → 跳到時間點；雙擊 → 內嵌編輯時間
+    // 類別膠囊按鈕：點擊立即開啟類別轉換選單
+    const catBtn=row.querySelector('.nt-cat');
+    catBtn.addEventListener('click',e=>{
+      e.stopPropagation();
+      if(!owner.current()) return;
+      _openCategoryPicker(catBtn, owner);
+    });
+
+    // 時間點：單擊 → 跳到時間點；Ctrl/Shift 點擊交由整列處理多選；雙擊 → 內嵌編輯時間
     const timeEl=row.querySelector('.nt-time');
     timeEl.addEventListener('click',e=>{
+      if(e.ctrlKey||e.metaKey||e.shiftKey) return;
       e.stopPropagation();
       if(!owner.current()||timeEl.querySelector('input')) return;
       setNoteActive(n.id); requestPointerSeek(n.time); updatePlayhead(); emit('playhead:ensure');
@@ -229,7 +383,10 @@ function renderNotes(){
         const returnToField=restoreFocus&&document.activeElement===inp&&owner.current();
         if(commit){
           const t=parseTimecodeInput(inp.value);
-          if(t!==null && edit.commit(t).changed){
+          const noteCat=normalizeNoteCategory(n.category);
+          if(t!==null && findNoteAtTime(t, State.fps || 24, noteCat, { exclude: n })){
+            showToast(`該時間點已有「${getNoteCategoryMeta(noteCat).label}」備註，同時間點不可有重複類別`);
+          } else if(t!==null && edit.commit(t).changed){
             // This editor has committed; remove it before redraw so draft
             // preservation cannot retain an already-finished input.
             inp.remove();
@@ -253,20 +410,28 @@ function renderNotes(){
       if(e.key==='F2'){e.preventDefault();e.stopPropagation();if(!e.repeat)beginTimeEdit();}
     });
 
-    // 備註文字：預設唯讀；雙擊進入編輯
+    // 備註文字：預設唯讀；雙擊或 F2 進入編輯（Enter 儲存，Shift+Enter 換行）
     const txt=row.querySelector('.nt-text');
     let edit=null;
     const beginTextEdit=()=>{
       if(!owner.current()||txt.contentEditable==='true') return;
       edit=beginNoteEdit([n],'text');
-      txt.innerText=n.text||'';
+      txt.dataset.orig=n.text||'';
+      txt.innerHTML=noteTextHtml(n.text);
       txt.contentEditable='true';txt.setAttribute('role','textbox');txt.setAttribute('aria-label','編輯備註文字');txt.focus();
+      try{
+        const r=document.createRange(),s=window.getSelection();
+        r.selectNodeContents(txt);r.collapse(false);
+        s?.removeAllRanges();s?.addRange(r);
+      }catch(_){}
     };
     const finishTextEdit=commit=>{
       if(txt.contentEditable!=='true')return;
-      const result=commit?edit?.commit(txt.innerText):null;
+      let val=(txt.innerText||'').replace(/\r\n?/g,'\n');
+      if(val.endsWith('\n')&&!(txt.dataset.orig||'').endsWith('\n')) val=val.slice(0,-1);
+      const result=commit?edit?.commit(val):null;
       if(!commit)edit?.cancel();
-      edit=null;txt.contentEditable='false';txt.setAttribute('role','button');txt.setAttribute('aria-label',`編輯備註文字：${n.text||'空白備註'}`);txt.innerHTML=escapeHTML(n.text);
+      edit=null;txt.contentEditable='false';txt.setAttribute('role','button');txt.setAttribute('aria-label',`編輯備註文字：${n.text||'空白備註'}`);txt.innerHTML=noteTextHtml(n.text);
       if(result?.changed) recordHistory('編輯備註');
     };
     txt.addEventListener('dblclick',e=>{e.stopPropagation();beginTextEdit();});
@@ -277,7 +442,23 @@ function renderNotes(){
       if(txt.contentEditable!=='true'&&e.key==='Escape'&&!e.isComposing&&e.keyCode!==229)return;
       e.stopPropagation();if(e.isComposing||e.keyCode===229)return;
       if(txt.contentEditable==='true'){
-        if(e.key==='Enter'){e.preventDefault();finishTextEdit(true);}
+        if(e.key==='Enter'&&e.shiftKey){
+          e.preventDefault();
+          const inserted = typeof document.execCommand==='function' && document.execCommand('insertLineBreak');
+          if(!inserted){
+            const sel=window.getSelection?.();
+            if(sel&&sel.rangeCount>0){
+              const range=sel.getRangeAt(0);
+              range.deleteContents();
+              const br=document.createElement('br');
+              range.insertNode(br);
+              range.setStartAfter(br);
+              range.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+          }
+        }else if(e.key==='Enter'){e.preventDefault();finishTextEdit(true);}
         else if(e.key==='Escape'){e.preventDefault();finishTextEdit(false);}
       }else if(!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey&&e.key==='F2'){
         e.preventDefault();if(!e.repeat)beginTextEdit();
@@ -285,26 +466,43 @@ function renderNotes(){
     });
     txt.addEventListener('blur',()=>finishTextEdit(true));
 
-    // 整列點擊 → 多選支援（Ctrl 加選，Shift 範圍，普通單選）
+    // Shift+左鍵防瀏覽器誤反白文字
+    row.addEventListener('mousedown',e=>{
+      if(e.button!==0||!e.shiftKey) return;
+      if(e.target.closest('.nt-te')||(e.target===txt && txt.contentEditable==='true')) return;
+      e.preventDefault();
+    });
+
+    // 整列點擊 → 多選支援（Ctrl+左鍵加選／切換，Shift+左鍵範圍多選，普通單選）
     row.addEventListener('click',e=>{
-      if(e.target.closest('.nt-done-cb')||e.target.closest('.nt-del')||e.target.closest('.nt-time')) return;
-      if(e.target===txt && txt.contentEditable==='true') return;
-      
-      if(e.shiftKey && _lastSelectedNoteId){
-        const allIds = State.notes.map(x=>x.id);
-        const idx1 = allIds.indexOf(_lastSelectedNoteId);
-        const idx2 = allIds.indexOf(n.id);
-        if(idx1 !== -1 && idx2 !== -1){
-          const start = Math.min(idx1, idx2);
-          const end = Math.max(idx1, idx2);
+      if(e.target.closest('.nt-done-cb')||e.target.closest('.nt-cat')||e.target.closest('.nt-del')) return;
+      if(e.target.closest('.nt-time')&&!(e.ctrlKey||e.metaKey||e.shiftKey)) return;
+      if(e.target.closest('.nt-te')||(e.target===txt && txt.contentEditable==='true')) return;
+
+      if(e.shiftKey){
+        window.getSelection?.()?.removeAllRanges?.();
+        const visibleIds=getVisibleNotes().map(x=>x.id);
+        const anchorId=_lastSelectedNoteId||_activeNoteId||[..._selectedNoteIds][0];
+        const idx1=anchorId?visibleIds.indexOf(anchorId):-1;
+        const idx2=visibleIds.indexOf(n.id);
+        if(idx1!==-1 && idx2!==-1){
+          const start=Math.min(idx1,idx2);
+          const end=Math.max(idx1,idx2);
           if(!e.ctrlKey && !e.metaKey) _selectedNoteIds.clear();
-          for(let i=start; i<=end; i++){
-            _selectedNoteIds.add(allIds[i]);
-          }
+          for(let i=start; i<=end; i++) _selectedNoteIds.add(visibleIds[i]);
+        } else {
+          if(!e.ctrlKey && !e.metaKey) _selectedNoteIds.clear();
+          _selectedNoteIds.add(n.id);
+          _lastSelectedNoteId=n.id;
         }
       } else if(e.ctrlKey||e.metaKey){
-        if(_selectedNoteIds.has(n.id)) _selectedNoteIds.delete(n.id);
-        else { _selectedNoteIds.add(n.id); _lastSelectedNoteId=n.id; }
+        if(_selectedNoteIds.has(n.id)){
+          _selectedNoteIds.delete(n.id);
+          if(_lastSelectedNoteId===n.id) _lastSelectedNoteId=[..._selectedNoteIds].at(-1)||null;
+        } else {
+          _selectedNoteIds.add(n.id);
+          _lastSelectedNoteId=n.id;
+        }
       } else {
         _selectedNoteIds.clear(); _selectedNoteIds.add(n.id); _lastSelectedNoteId=n.id;
         requestPointerSeek(n.time); updatePlayhead(); emit('playhead:ensure');
@@ -313,18 +511,28 @@ function renderNotes(){
       _refreshNoteSelectionUI();
     });
 
-    // 右鍵 → 備註右鍵選單
+    // 右鍵 → Ctrl+右鍵取消該項選取；一般右鍵開啟備註右鍵選單
     const openNoteMenu=(x,y)=>{
       if(!owner.current())return;
       // 如果右鍵的這條不在選取集合中，先選取它
       if(!_selectedNoteIds.has(n.id)){
-        _selectedNoteIds.clear(); _selectedNoteIds.add(n.id);
+        _selectedNoteIds.clear(); _selectedNoteIds.add(n.id); _lastSelectedNoteId=n.id;
         setNoteActive(n.id); _refreshNoteSelectionUI();
       }
       _showNoteCtx(x,y);
     };
     row.addEventListener('contextmenu',e=>{
-      e.preventDefault();e.stopPropagation();openNoteMenu(e.clientX,e.clientY);
+      if(e.target.closest('.nt-te')||(e.target===txt && txt.contentEditable==='true')) return;
+      e.preventDefault();e.stopPropagation();
+      if(e.ctrlKey||e.metaKey){
+        if(_selectedNoteIds.has(n.id)){
+          _selectedNoteIds.delete(n.id);
+          if(_lastSelectedNoteId===n.id) _lastSelectedNoteId=[..._selectedNoteIds].at(-1)||null;
+          _refreshNoteSelectionUI();
+        }
+        return;
+      }
+      openNoteMenu(e.clientX,e.clientY);
     });
     row.addEventListener('keydown',e=>{
       if(e.isComposing||e.keyCode===229||e.target.classList.contains('nt-te')||txt.contentEditable==='true')return;
@@ -346,6 +554,19 @@ function _showNoteCtx(x,y){
   const items=[{heading:true,label:`已選 ${cnt} 條備註`}];
   if(cnt>=1){
     items.push({label:'✏ 統一編輯文字…',act:()=>{if(owner.current()) _batchEditNotes(owner);}});
+    items.push({sep:true});
+    items.push({heading:true,label:'轉換類別'});
+    const allSameCat=cnt>0 && owner.targets.every(n=>normalizeNoteCategory(n.category)===normalizeNoteCategory(owner.targets[0].category))
+      ? normalizeNoteCategory(owner.targets[0].category)
+      : null;
+    for(const cat of NOTE_CATEGORIES){
+      items.push({
+        id:`note-cat-${cat.id}`,
+        label:`轉為「${cat.label}」（${cat.keyHint}）`,
+        checked: allSameCat===cat.id,
+        act:()=>{ _changeNotesCategory(owner, cat.id); },
+      });
+    }
   }
   if(cnt>=2){
     items.push({label:'☑ 全部標記完成',act:()=>{
@@ -385,28 +606,37 @@ function _batchEditNotes(owner){
   const first=owner.targets[0];
   const defText=first?.text||'';
   const edit=beginNoteEdit(owner.targets,'text');
-  
+  const commitBatch=()=>{
+    if(!session.isCurrent() || !owner.current()) return;
+    const newText = document.getElementById('batchNoteInput').value.replace(/\r\n?/g,'\n');
+    const result=edit.commit(newText);
+    if(!result.ok) return;
+    renderNotes();
+    if(result.changed) recordHistory('批次編輯備註');
+    showToast(`已更新 ${cnt} 條備註`);
+    session.close({committed:true});
+  };
   const session=openModal(`統一編輯 ${cnt} 條備註`, `
     <div class="dlg-stack">
       <div class="dlg-field">
         <label for="batchNoteInput">統一備註文字</label>
         <textarea id="batchNoteInput" style="height:96px;resize:vertical" placeholder="輸入備註文字…">${escapeHTML(defText)}</textarea>
+        <p class="cue-edit-hint">Enter 儲存變更 · Shift+Enter 換行</p>
       </div>
     </div>
   `,[
     {label:'取消', act: ()=>session.close()},
-    {label:'儲存變更', primary:true,enterDefault:true, act: ()=>{
-      if(!session.isCurrent() || !owner.current()) return;
-      const newText = document.getElementById('batchNoteInput').value;
-      const result=edit.commit(newText);
-      if(!result.ok) return;
-      renderNotes();
-      if(result.changed) recordHistory('批次編輯備註');
-      showToast(`已更新 ${cnt} 條備註`);
-      session.close({committed:true});
-    }}
+    {label:'儲存變更', primary:true,enterDefault:true, act: commitBatch}
   ],{onDismiss:edit.cancel,onReplaced:edit.cancel});
-  
+  const inp=document.getElementById('batchNoteInput');
+  if(inp){
+    inp.addEventListener('keydown',e=>{
+      if(e.key!=='Enter'||e.isComposing||e.keyCode===229||e.shiftKey||e.ctrlKey||e.metaKey||e.altKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if(!e.repeat) commitBatch();
+    });
+  }
   setTimeout(()=>{
     if(!session.isCurrent() || !owner.current()) return;
     const el = document.getElementById('batchNoteInput');
@@ -444,5 +674,5 @@ function exportNotes(){
     }},{label:'取消',act:()=>session.close()}],{width:'280px'});
 }
 
-export { addNote, addNotesFromCues, renderNotes, exportNotes, setNoteActive, updateNoteActive, clearAllNotes };
+export { addNote, addNotesFromCues, renderNotes, exportNotes, setNoteActive, updateNoteActive, clearAllNotes, setNoteCategoryFilter, getNoteCategoryFilter };
 

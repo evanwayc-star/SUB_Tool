@@ -457,7 +457,9 @@ function dispatchWorkspaceAction(action, ev = {}) {
       else { setStatus('目前時間點沒有字幕', ''); }
       return true;
     }
-    case 'add_note': addNote(); return true;
+    case 'add_note': addNote({ category: 'note' }); return true;
+    case 'add_note_card': addNote({ category: 'card' }); return true;
+    case 'add_note_translate': addNote({ category: 'translate' }); return true;
     case 'split_clip':
       if (State.selectedAudioClipId && typeof Media.splitExternalAudio === 'function') void Media.splitExternalAudio(State.selectedAudioClipId, Media.displayTime());
       else Media.splitClipAt(Media.displayTime());

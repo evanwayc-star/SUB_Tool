@@ -168,18 +168,37 @@ contextBridge.exposeInMainWorld('subtool', {
   speechCloudRequest: request => ipcRenderer.invoke('speech:cloud-request', request),
   cancelSpeechCloudRequest: id => ipcRenderer.invoke('speech:cloud-cancel', id),
   getScreenTextSettings: () => ipcRenderer.invoke('ocr:settings-get'),
-  recognizeFrameText: ({ pngBase64, requestId, languages }) => ipcRenderer.invoke('ocr:frame', { pngBase64, requestId, languages }),
+  recognizeFrameText: ({ pngBase64, requestId, languages, provider, model }) =>
+    ipcRenderer.invoke('ocr:frame', {
+      pngBase64, requestId, languages,
+      ...(provider !== undefined ? { provider } : {}),
+      ...(model !== undefined ? { model } : {}),
+    }),
   cancelFrameText: requestId => ipcRenderer.invoke('ocr:frame-cancel', requestId),
-  saveScreenTextSettings: ({provider, model, sourceLang, sampleFps, frameWidth, smartAccuracy, contentMode, region, apiKey}) =>
-    ipcRenderer.invoke('ocr:settings-save', {provider, model, sourceLang, sampleFps, frameWidth, smartAccuracy, contentMode, region, apiKey}),
+  saveScreenTextSettings: ({provider, keyProvider, model, sourceLang, sampleFps, frameWidth, smartAccuracy, contentMode, region, regions, apiKey}) =>
+    ipcRenderer.invoke('ocr:settings-save', {
+      provider, ...(keyProvider !== undefined ? { keyProvider } : {}),
+      model, sourceLang, sampleFps, frameWidth, smartAccuracy, contentMode, region,
+      ...(regions !== undefined ? { regions } : {}), apiKey,
+    }),
   planScreenText: request => ipcRenderer.invoke('ocr:plan', request),
   previewScreenTextFrame: request => ipcRenderer.invoke('ocr:preview-frame', request),
+  testScreenTextFrame: request => ipcRenderer.invoke('ocr:test-frame', request),
   recognizeScreenText: request => ipcRenderer.invoke('ocr:recognize', request),
   cancelScreenText: (requestId, keepPartial = false) => ipcRenderer.invoke('ocr:cancel', requestId, keepPartial === true),
   onScreenTextProgress: callback => {
     const listener = (_event, update) => callback(update);
     ipcRenderer.on('ocr:progress', listener);
     return () => ipcRenderer.removeListener('ocr:progress', listener);
+  },
+  getPaddleServerStatus: () => ipcRenderer.invoke('ocr:server-model-status'),
+  downloadPaddleServerModels: () => ipcRenderer.invoke('ocr:server-model-download'),
+  cancelPaddleServerDownload: () => ipcRenderer.invoke('ocr:server-model-cancel'),
+  onPaddleServerProgress: callback => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, info) => callback(info);
+    ipcRenderer.on('ocr:server-model-progress', listener);
+    return () => ipcRenderer.removeListener('ocr:server-model-progress', listener);
   },
   speechAudioMix: true,
   speechAudioRead: (request) => {

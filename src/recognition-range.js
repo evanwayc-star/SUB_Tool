@@ -26,6 +26,15 @@ export function getRecognitionClipRange(clip) {
   return Number.isFinite(end) && end > placement.offset ? { start:placement.offset, end } : null;
 }
 
+export function hasExportRange(state) {
+  return (state?.exportIn != null && Number.isFinite(Number(state.exportIn)))
+    || (state?.exportOut != null && Number.isFinite(Number(state.exportOut)));
+}
+
+export function defaultRecognitionRangeMode(state) {
+  return hasExportRange(state) ? 'export' : 'clip';
+}
+
 export function resolveRecognitionRange(mode, state, { pendingClips = [], liveExternalSources = [] } = {}) {
   if (mode !== 'all' && mode !== 'export') return { start:0, end:0, error:'請選擇辨識範圍。' };
   // The delivery timeline ends at media, including offline or muted media.

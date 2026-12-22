@@ -1,16 +1,29 @@
 'use strict';
 
 const SCREEN_TEXT_MODELS = Object.freeze({
-  local: Object.freeze(['ppocr-v5-gpu', 'ppocr-v5-fast']),
+  local: Object.freeze(['ppocr-v5-gpu', 'ppocr-v5-server', 'ppocr-v5-fast']),
+  'hybrid-gemini': Object.freeze(['gemini-3.5-flash-lite', 'gemini-3.8-flash']),
+  'hybrid-openai': Object.freeze(['gpt-5.4-mini', 'gpt-5.4']),
   openai: Object.freeze(['gpt-5.4-mini', 'gpt-5.4']),
   gemini: Object.freeze(['gemini-3.5-flash-lite', 'gemini-3.8-flash']),
 });
 const SCREEN_TEXT_CLOUD_PROVIDERS = Object.freeze(['openai', 'gemini']);
+const SCREEN_TEXT_HYBRID_PROVIDERS = Object.freeze(['hybrid-gemini', 'hybrid-openai']);
 const SCREEN_TEXT_DEFAULT_MODELS = Object.freeze({
   local: 'ppocr-v5-gpu',
+  'hybrid-gemini': 'gemini-3.8-flash',
+  'hybrid-openai': 'gpt-5.4',
   openai: 'gpt-5.4',
   gemini: 'gemini-3.8-flash',
 });
+function isHybridScreenTextProvider(provider) {
+  return provider === 'hybrid-gemini' || provider === 'hybrid-openai';
+}
+function cloudKeyProviderFor(provider) {
+  if (provider === 'openai' || provider === 'hybrid-openai') return 'openai';
+  if (provider === 'gemini' || provider === 'hybrid-gemini') return 'gemini';
+  return null;
+}
 const SCREEN_TEXT_DEFAULTS = Object.freeze({
   provider: 'openai', model: SCREEN_TEXT_DEFAULT_MODELS.openai, sourceLang: 'auto',
   sampleFps: 10, frameWidth: 1920, smartAccuracy: true,
@@ -22,8 +35,59 @@ const FRAME_TEXT_LANGUAGES = Object.freeze({
   chi_tra:'繁中', chi_sim:'簡中', eng:'英文', jpn:'日文', kor:'韓文', tha:'泰文',
   fra:'法文', deu:'德文', spa:'西班牙文', rus:'俄文', ara:'阿拉伯文', hin:'印地文', ell:'希臘文', heb:'希伯來文',
 });
+const FRAME_TEXT_LOCAL_MODELS = Object.freeze([
+  'auto',
+  'ppocr-v5-gpu',
+  'ppocr-v5-server',
+  'ppocr-v5-fast',
+  'tesseract',
+]);
 
 const SCREEN_TEXT_MAX_SAMPLE_FPS = 120;
+const SCREEN_TEXT_MAX_REGIONS = 64;
+
+function isValidNormalizedRect(rect) {
+  if (!rect || typeof rect !== 'object') return false;
+  const { x, y, width, height } = rect;
+  return [x, y, width, height].every(Number.isFinite)
+    && x >= 0 && y >= 0 && width > 0 && height > 0
+    && x + width <= 1 + 1e-6 && y + height <= 1 + 1e-6;
+}
+
+function clampNormalizedRect(rect) {
+  const x = Math.max(0, Math.min(1, rect.x));
+  const y = Math.max(0, Math.min(1, rect.y));
+  const width = Math.max(0, Math.min(1 - x, rect.width));
+  const height = Math.max(0, Math.min(1 - y, rect.height));
+  return { x, y, width, height };
+}
+
+function normalizeScreenTextRegions(input) {
+  if (!input) return null;
+  if (Array.isArray(input.regions) && input.regions.length > 0) {
+    const valid = input.regions.filter(isValidNormalizedRect).map(clampNormalizedRect);
+    return valid.length > 0 ? valid : null;
+  }
+  if (input.region && isValidNormalizedRect(input.region)) {
+    return [clampNormalizedRect(input.region)];
+  }
+  return null;
+}
+
+function boundingScreenTextRegion(regions) {
+  if (!Array.isArray(regions) || regions.length === 0) return null;
+  let left = 1, top = 1, right = 0, bottom = 0;
+  for (const r of regions) {
+    if (!isValidNormalizedRect(r)) continue;
+    const c = clampNormalizedRect(r);
+    left = Math.min(left, c.x);
+    top = Math.min(top, c.y);
+    right = Math.max(right, c.x + c.width);
+    bottom = Math.max(bottom, c.y + c.height);
+  }
+  if (right <= left || bottom <= top) return null;
+  return { x: left, y: top, width: Math.min(1 - left, right - left), height: Math.min(1 - top, bottom - top) };
+}
 const STANDARD_NOMINAL_FPS = Object.freeze([
   [23.976, 24000 / 1001],
   [24, 24],
@@ -92,10 +156,18 @@ function resolveExactSampleFps(sampleFps) {
 module.exports = {
   SCREEN_TEXT_MODELS,
   SCREEN_TEXT_CLOUD_PROVIDERS,
+  SCREEN_TEXT_HYBRID_PROVIDERS,
   SCREEN_TEXT_DEFAULT_MODELS,
   SCREEN_TEXT_DEFAULTS,
   SCREEN_TEXT_MAX_SAMPLE_FPS,
+  SCREEN_TEXT_MAX_REGIONS,
   FRAME_TEXT_LANGUAGES,
+  FRAME_TEXT_LOCAL_MODELS,
+  isHybridScreenTextProvider,
+  cloudKeyProviderFor,
+  isValidNormalizedRect,
+  normalizeScreenTextRegions,
+  boundingScreenTextRegion,
   computeFpsAlignedSampleTiers,
   resolveExactSampleFps,
 };

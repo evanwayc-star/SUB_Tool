@@ -17,8 +17,17 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { PNG } = require('pngjs');
+const {
+  composeDetectedBoxesPng,
+  recognizeCroppedBoxesViaCloud,
+  recognizeSingleImageViaCloud,
+} = require('./hybrid-cloud-ocr');
 const {
   normalizeCropBounds,
+  buildExcludedRowSpans,
+  maskRgb24OutsideRects,
+  filterLinesByMaskRects,
   computeSubtitleFrameSignature,
   isSubtitleSignatureUnchanged,
   temporalMedianRgb24,
@@ -27,7 +36,37 @@ const {
   groupFrameLinesBySlot,
   stitchLocalCaptionTimeline,
 } = require('./vision-opencv-ops');
-const { resolveExactSampleFps } = require('../shared/screen-text-options.cjs');
+const { resolveExactSampleFps, normalizeScreenTextRegions, boundingScreenTextRegion } = require('../shared/screen-text-options.cjs');
+
+function resolveRegionMaskPlan(frameWidth, frameHeight, request) {
+  const regions = normalizeScreenTextRegions(request);
+  if (!regions || !regions.length) {
+    return { cropSpec: null, localMaskRects: null, excludedRows: null, streamW: frameWidth, streamH: frameHeight, cropOffsetX: 0, cropOffsetY: 0 };
+  }
+  const outer = regions.length === 1 ? regions[0] : boundingScreenTextRegion(regions);
+  const cropSpec = normalizeCropBounds(frameWidth, frameHeight, outer);
+  const localMaskRects = regions.length > 1
+    ? regions.map(r => {
+      const abs = normalizeCropBounds(frameWidth, frameHeight, r);
+      return {
+        x: Math.max(0, abs.x - cropSpec.x),
+        y: Math.max(0, abs.y - cropSpec.y),
+        w: Math.max(1, Math.min(cropSpec.w - Math.max(0, abs.x - cropSpec.x), abs.w)),
+        h: Math.max(1, Math.min(cropSpec.h - Math.max(0, abs.y - cropSpec.y), abs.h)),
+      };
+    })
+    : null;
+  const excludedRows = localMaskRects ? buildExcludedRowSpans(cropSpec.w, cropSpec.h, localMaskRects) : null;
+  return {
+    cropSpec,
+    localMaskRects,
+    excludedRows,
+    streamW: cropSpec.w,
+    streamH: cropSpec.h,
+    cropOffsetX: cropSpec.x,
+    cropOffsetY: cropSpec.y,
+  };
+}
 
 const LOCAL_ENGINE_CACHE_VERSION = 'subtool-local-ppocrv5-opencv-v4';
 const WINDOW_SECONDS = 8.0;
@@ -38,7 +77,10 @@ const WINDOW_SECONDS = 8.0;
  */
 function resolveLocalOcrMaxWidth(request) {
   const requested = Number(request?.frameWidth) || 1280;
-  const modelCap = request?.model === 'ppocr-v5-fast' ? 960 : 1280;
+  const isHighDetail = request?.model === 'ppocr-v5-server'
+    || request?.provider === 'hybrid-gemini'
+    || request?.provider === 'hybrid-openai';
+  const modelCap = request?.model === 'ppocr-v5-fast' ? 960 : (isHighDetail ? 1920 : 1280);
   return Math.max(320, Math.min(requested, modelCap));
 }
 
@@ -157,10 +199,12 @@ function windowCacheFile(cacheDir, request, sourceStat, win) {
     fps: request.samplesPerSecond,
     frameWidth: request.frameWidth,
     sourceLang: request.sourceLang,
+    ...(request.provider && request.provider !== 'local' ? { provider: request.provider } : {}),
     model: request.model,
     smartAccuracy: request.smartAccuracy,
     contentMode: request.contentMode || 'faithful',
     region: request.region || null,
+    regions: request.regions || null,
   };
   return path.join(cacheDir, 'local-ocr-v4', `${sha256Hex(JSON.stringify(keyObj))}.json`);
 }
@@ -489,8 +533,45 @@ async function extractPreviewJpegBase64(ffmpegPath, videoPath, previewTime, widt
   throw new Error('無法擷取有效的本機預覽 JPEG 畫格');
 }
 
+function rgb24ToPngBase64(rgb, width, height) {
+  const png = new PNG({ width, height });
+  let s = 0;
+  let d = 0;
+  const pixels = width * height;
+  for (let i = 0; i < pixels; i++) {
+    png.data[d++] = rgb[s++];
+    png.data[d++] = rgb[s++];
+    png.data[d++] = rgb[s++];
+    png.data[d++] = 255;
+  }
+  return PNG.sync.write(png).toString('base64');
+}
+
+function mapCloudBoxTextsToLines(orderedBoxes, texts, cropOffsetX, cropOffsetY) {
+  const mappedLines = [];
+  const rawTexts = Array.isArray(texts) ? texts : [];
+  for (let i = 0; i < orderedBoxes.length; i++) {
+    const text = i === orderedBoxes.length - 1 && rawTexts.length > orderedBoxes.length
+      ? rawTexts.slice(i).map(t => String(t ?? '').trim()).filter(Boolean).join('\n')
+      : String(rawTexts[i] ?? '').trim();
+    if (!text) continue;
+    const b = orderedBoxes[i];
+    mappedLines.push({
+      text,
+      confidence: 0.96,
+      rect: {
+        x: b.x + cropOffsetX,
+        y: b.y + cropOffsetY,
+        w: b.w,
+        h: b.h,
+      },
+    });
+  }
+  return mappedLines;
+}
+
 /**
- * 執行本機離線預覽估計或整段畫面文字辨識。
+ * 執行本機離線／混合高精度預覽估計或整段畫面文字辨識。
  */
 async function runLocalScreenTextJob({
   request,
@@ -500,6 +581,8 @@ async function runLocalScreenTextJob({
   ffprobePath,
   sourceEvidence,
   visionGpu,
+  modelVariant = request.model === 'ppocr-v5-server' ? 'server' : 'mobile',
+  cloudRec = null,
   onProgress,
   onCheckpoint,
   isCancelled,
@@ -507,6 +590,7 @@ async function runLocalScreenTextJob({
   registerChild,
   spawnChild = spawn,
 }) {
+  const isHybrid = Boolean(cloudRec) || request.provider === 'hybrid-gemini' || request.provider === 'hybrid-openai';
   const { rate: exactSampleFps, ratio: sampleFpsRatio } = resolveExactSampleFps(request.samplesPerSecond);
   const windows = buildWindows(request.start, request.end, exactSampleFps);
   const step = 1 / exactSampleFps;
@@ -525,8 +609,11 @@ async function runLocalScreenTextJob({
   if (planOnly) {
     const previewTime = Math.min(request.end, request.start + Math.min(0.5, (request.end - request.start) * 0.5));
     const previewJpeg = await extractPreviewJpegBase64(ffmpegPath, request.path, previewTime, previewDims.width, previewDims.height, registerChild, { spawnChild });
+    const planStage = isHybrid
+      ? `混合高精度 (PP-OCRv5 Det. + ${request.provider === 'hybrid-gemini' ? 'Gemini' : 'OpenAI'} Rec.)`
+      : (request.model === 'ppocr-v5-server' ? '本機離線 (PP-OCRv5 Server)' : '本機離線');
     const metrics = {
-      stage: '本機離線',
+      stage: planStage,
       model: request.model,
       windows: windows.length,
       cachedWindows: cachedCount,
@@ -541,20 +628,16 @@ async function runLocalScreenTextJob({
       inputTokens: 0,
       outputTokens: 0,
       cachedInputTokens: 0,
-      estimatedCostUsd: 0,
+      estimatedCostUsd: isHybrid ? null : 0,
     };
     return { metrics, previewJpeg, previewTime };
   }
 
   const dims = targetDimensions(srcDims.width, srcDims.height, resolveLocalOcrMaxWidth(request));
-  const fastMode = request.model === 'ppocr-v5-fast';
-  const smartRescue = request.smartAccuracy !== false && !fastMode;
+  const fastMode = !isHybrid && request.model === 'ppocr-v5-fast';
+  const smartRescue = !isHybrid && request.smartAccuracy !== false && !fastMode;
   const contentMode = request.contentMode || 'faithful';
-  const cropSpec = request.region ? normalizeCropBounds(dims.width, dims.height, request.region) : null;
-  const streamW = cropSpec ? cropSpec.w : dims.width;
-  const streamH = cropSpec ? cropSpec.h : dims.height;
-  const cropOffsetX = cropSpec ? cropSpec.x : 0;
-  const cropOffsetY = cropSpec ? cropSpec.y : 0;
+  const { cropSpec, localMaskRects, excludedRows, streamW, streamH, cropOffsetX, cropOffsetY } = resolveRegionMaskPlan(dims.width, dims.height, request);
   const framesPerWindow = Math.max(8, Math.round(WINDOW_SECONDS * exactSampleFps));
   const contentStrideSec = contentMode === 'variety' ? 0.10 : 0.15;
   const maxEmptyBatchHold = exactSampleFps >= 16
@@ -586,9 +669,25 @@ async function runLocalScreenTextJob({
   let completedWindows = 0;
   let runtimeCachedWindows = 0;
   let uniqueOcrPasses = 0;
+  let cloudNewRequests = 0;
+  let cloudInputTokens = 0;
+  let cloudOutputTokens = 0;
+  let cloudCachedInputTokens = 0;
+
+  const cloudName = cloudRec?.cloudProvider === 'gemini' ? 'Gemini' : 'OpenAI';
+  const progressLabel = () => {
+    if (cloudRec) return `混合 PP-OCRv5 + ${cloudName}`;
+    return modelVariant === 'server'
+      ? `本機 Server ${visionGpu.getBackendLabel()}`
+      : `本機 ${visionGpu.getBackendLabel()}`;
+  };
 
   const currentMetrics = () => ({
-    stage: `本機離線 (${visionGpu.getBackendLabel()})`,
+    stage: cloudRec
+      ? `混合 PP-OCRv5 Det. + ${cloudName} Rec.`
+      : (modelVariant === 'server'
+        ? `本機 Server (${visionGpu.getBackendLabel()})`
+        : `本機離線 (${visionGpu.getBackendLabel()})`),
     model: request.model,
     windows: windows.length,
     cachedWindows: runtimeCachedWindows,
@@ -599,17 +698,21 @@ async function runLocalScreenTextJob({
     reviewMaxWindows: 0,
     reviewWindows: 0,
     pendingReviewWindows: 0,
-    newRequests: 0,
-    inputTokens: 0,
-    outputTokens: 0,
-    cachedInputTokens: 0,
-    estimatedCostUsd: 0,
+    newRequests: cloudNewRequests,
+    inputTokens: cloudInputTokens,
+    outputTokens: cloudOutputTokens,
+    cachedInputTokens: cloudCachedInputTokens,
+    estimatedCostUsd: cloudRec ? null : 0,
   });
 
   onProgress?.({
     progress: 0.01,
     metrics: currentMetrics(),
-    message: '正在啟動本機 GPU 與 OpenCV 畫面文字辨識…',
+    message: cloudRec
+      ? `正在啟動本機 PP-OCRv5 (Det.) + ${cloudName} (Rec.) 混合辨識…`
+      : (modelVariant === 'server'
+        ? '正在啟動本機 PP-OCRv5 Server 高精度辨識…'
+        : '正在啟動本機 GPU 與 OpenCV 畫面文字辨識…'),
   });
 
   for (let wIdx = 0; wIdx < windows.length; wIdx++) {
@@ -644,6 +747,68 @@ async function runLocalScreenTextJob({
       };
 
       const recognizeDirect = async cleanRgb => {
+        if (cloudRec) {
+          const det = await visionGpu.recognizeRgbaFrame({
+            rgb: cleanRgb,
+            width: streamW,
+            height: streamH,
+            sourceLang: request.sourceLang,
+            smartRescue: false,
+            fastMode: false,
+            modelVariant,
+            detectOnly: true,
+            jobKey,
+          });
+          winOcrPasses++;
+          uniqueOcrPasses++;
+
+          const rawBoxes = Array.isArray(det?.boxes) ? det.boxes : [];
+          const filteredBoxes = localMaskRects
+            ? filterLinesByMaskRects(rawBoxes.map(rect => ({ rect })), localMaskRects).map(item => item.rect)
+            : rawBoxes;
+          if (!filteredBoxes.length) {
+            return { events: [], boxes: [] };
+          }
+          if (request.maxNewRequests != null && cloudNewRequests >= request.maxNewRequests) {
+            const budgetErr = new Error(`已達本次新增雲端請求上限（${request.maxNewRequests} 次），已完成區段快取已保留。`);
+            budgetErr.isCloudBudgetLimit = true;
+            budgetErr.metrics = currentMetrics();
+            throw budgetErr;
+          }
+          const composed = composeDetectedBoxesPng({
+            rgb: cleanRgb,
+            width: streamW,
+            height: streamH,
+            boxes: filteredBoxes,
+          });
+          if (!composed) return { events: [], boxes: [] };
+          let cloudOut;
+          try {
+            cloudOut = await recognizeCroppedBoxesViaCloud({
+              cloudProvider: cloudRec.cloudProvider,
+              model: cloudRec.model,
+              apiKey: cloudRec.apiKey,
+              pngBase64: composed.pngBase64,
+              boxCount: composed.orderedBoxes.length,
+              sourceLang: request.sourceLang,
+              requestFn: cloudRec.requestFn,
+              signal: cloudRec.signal,
+            });
+          } catch (cloudErr) {
+            cloudErr.isCloudProviderError = true;
+            cloudErr.metrics = currentMetrics();
+            throw cloudErr;
+          }
+          cloudNewRequests++;
+          cloudInputTokens += cloudOut.usage?.inputTokens || 0;
+          cloudOutputTokens += cloudOut.usage?.outputTokens || 0;
+          cloudCachedInputTokens += cloudOut.usage?.cachedInputTokens || 0;
+
+          const mappedLines = mapCloudBoxTextsToLines(composed.orderedBoxes, cloudOut.texts, cropOffsetX, cropOffsetY);
+          const events = groupFrameLinesBySlot(mappedLines, dims.width, dims.height, contentMode);
+          return { events, boxes: composed.orderedBoxes };
+        }
+
         const ocr = await visionGpu.recognizeRgbaFrame({
           rgb: cleanRgb,
           width: streamW,
@@ -651,13 +816,15 @@ async function runLocalScreenTextJob({
           sourceLang: request.sourceLang,
           smartRescue,
           fastMode,
+          modelVariant,
           jobKey,
         });
         winOcrPasses++;
         uniqueOcrPasses++;
 
-        // 將裁切座標還原回完整畫面座標，確保 5 槽位分類精確無誤
-        const mappedLines = (ocr.lines || []).map(line => ({
+        // 將裁切座標還原回完整畫面座標，確保 5 槽位分類精確無誤；多區域時過濾遮罩外殘餘行
+        const filteredRawLines = localMaskRects ? filterLinesByMaskRects(ocr.lines || [], localMaskRects) : (ocr.lines || []);
+        const mappedLines = filteredRawLines.map(line => ({
           text: line.text,
           confidence: line.confidence,
           rect: {
@@ -668,9 +835,12 @@ async function runLocalScreenTextJob({
           },
         }));
         const events = groupFrameLinesBySlot(mappedLines, dims.width, dims.height, contentMode);
-        const boxes = Array.isArray(ocr.boxes) && ocr.boxes.length
+        const rawBoxes = Array.isArray(ocr.boxes) && ocr.boxes.length
           ? ocr.boxes
-          : (ocr.lines || []).map(l => l.rect).filter(Boolean);
+          : filteredRawLines.map(l => l.rect).filter(Boolean);
+        const boxes = localMaskRects
+          ? filterLinesByMaskRects(rawBoxes.map(rect => ({ rect })), localMaskRects).map(item => item.rect)
+          : rawBoxes;
         return { events, boxes };
       };
 
@@ -801,7 +971,7 @@ async function runLocalScreenTextJob({
           onProgress?.({
             progress: Math.min(0.999, (wIdx + frac) / windows.length),
             metrics: currentMetrics(),
-            message: `本機 ${visionGpu.getBackendLabel()} 辨識中（第 ${wIdx + 1}/${windows.length} 段 · ${Math.round(frac * 100)}%）…`,
+            message: `${progressLabel()} 辨識中（第 ${wIdx + 1}/${windows.length} 段 · ${Math.round(frac * 100)}%）…`,
           });
         }
       };
@@ -820,7 +990,10 @@ async function runLocalScreenTextJob({
         sampleFpsRatio,
         dims.width,
         dims.height,
-        frame => agg.pushFrame(frame),
+        frame => {
+          if (excludedRows) maskRgb24OutsideRects(frame, streamW, streamH, excludedRows);
+          return agg.pushFrame(frame);
+        },
         {
           useHwaccel: false,
           onSpawn: registerChild,
@@ -864,7 +1037,7 @@ async function runLocalScreenTextJob({
     onProgress?.({
       progress: completedWindows / windows.length,
       metrics,
-      message: `本機 ${visionGpu.getBackendLabel()} 辨識中（已完成 ${completedWindows}/${windows.length} 段，${cuesSoFar.length} 則字幕）…`,
+      message: `${progressLabel()} 辨識中（已完成 ${completedWindows}/${windows.length} 段，${cuesSoFar.length} 則字幕）…`,
     });
   }
 
@@ -885,12 +1058,177 @@ async function runLocalScreenTextJob({
   };
 }
 
+/**
+ * 單格即時測試：擷取指定時間點單一畫格，依目前設定與框選區域直接跑本機 PP-OCRv5 推論，
+ * 讓使用者在啟動整段掃描前即時確認框選範圍、語系與辨識效果。
+ */
+async function extractSingleFrameRgb24(ffmpegPath, videoPath, time, width, height, cropSpec, onSpawn, { spawnChild = spawn } = {}) {
+  const vfParts = [`scale=${width}:${height}:flags=bicubic`];
+  if (cropSpec) vfParts.push(`crop=${cropSpec.w}:${cropSpec.h}:${cropSpec.x}:${cropSpec.y}`);
+  const outW = cropSpec ? cropSpec.w : width;
+  const outH = cropSpec ? cropSpec.h : height;
+  const expectedBytes = outW * outH * 3;
+  const runAt = async targetTime => {
+    const buf = await runProcessBuffer(ffmpegPath, [
+      '-hide_banner', '-loglevel', 'error',
+      '-ss', Math.max(0, targetTime).toFixed(6),
+      '-i', videoPath,
+      '-frames:v', '1',
+      '-vf', vfParts.join(','),
+      '-pix_fmt', 'rgb24',
+      '-f', 'rawvideo',
+      'pipe:1',
+    ], { onSpawn, maxBytes: Math.max(expectedBytes + 4096, 16 * 1024 * 1024), spawnChild });
+    return buf.length >= expectedBytes ? buf.subarray(0, expectedBytes) : null;
+  };
+  let rgb = await runAt(time);
+  if (!rgb && time > 0.08) rgb = await runAt(Math.max(0, time - 0.12));
+  if (!rgb) throw new Error('無法擷取目前影格進行文字測試');
+  return { rgb, width: outW, height: outH };
+}
+
+async function testLocalScreenTextFrame({
+  request,
+  ffmpegPath,
+  ffprobePath,
+  visionGpu,
+  modelVariant = request.model === 'ppocr-v5-server' ? 'server' : 'mobile',
+  cloudRec = null,
+  isCancelled,
+  registerChild,
+  spawnChild = spawn,
+}) {
+  const startedAt = Date.now();
+  const srcDims = await probeVideoDimensions(ffprobePath, request.path, registerChild, { spawnChild });
+  if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
+  const dims = targetDimensions(srcDims.width, srcDims.height, resolveLocalOcrMaxWidth(request));
+  const fastMode = !cloudRec && request.model === 'ppocr-v5-fast';
+  const smartRescue = !cloudRec && request.smartAccuracy !== false && !fastMode;
+  const contentMode = request.contentMode || 'faithful';
+  const { cropSpec, localMaskRects, excludedRows, cropOffsetX, cropOffsetY } = resolveRegionMaskPlan(dims.width, dims.height, request);
+  const frame = await extractSingleFrameRgb24(
+    ffmpegPath,
+    request.path,
+    request.time,
+    dims.width,
+    dims.height,
+    cropSpec,
+    registerChild,
+    { spawnChild },
+  );
+  if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
+  if (excludedRows) maskRgb24OutsideRects(frame.rgb, frame.width, frame.height, excludedRows);
+
+  if (cloudRec) {
+    const det = await visionGpu.recognizeRgbaFrame({
+      rgb: frame.rgb,
+      width: frame.width,
+      height: frame.height,
+      sourceLang: request.sourceLang || 'auto',
+      smartRescue: false,
+      fastMode: false,
+      modelVariant,
+      detectOnly: true,
+    });
+    if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
+    const rawBoxes = Array.isArray(det?.boxes) ? det.boxes : [];
+    const filteredBoxes = localMaskRects
+      ? filterLinesByMaskRects(rawBoxes.map(rect => ({ rect })), localMaskRects).map(item => item.rect)
+      : rawBoxes;
+    const cloudName = cloudRec.cloudProvider === 'gemini' ? 'Gemini' : 'OpenAI';
+    const backendLabel = `PP-OCRv5${modelVariant === 'server' ? ' Server' : ''} Det. + ${cloudName} Rec.`;
+    if (filteredBoxes.length > 0) {
+      const composed = composeDetectedBoxesPng({
+        rgb: frame.rgb,
+        width: frame.width,
+        height: frame.height,
+        boxes: filteredBoxes,
+      });
+      const cloudOut = await recognizeCroppedBoxesViaCloud({
+        cloudProvider: cloudRec.cloudProvider,
+        model: cloudRec.model,
+        apiKey: cloudRec.apiKey,
+        pngBase64: composed.pngBase64,
+        boxCount: composed.orderedBoxes.length,
+        sourceLang: request.sourceLang || 'auto',
+        requestFn: cloudRec.requestFn,
+        signal: cloudRec.signal,
+      });
+      if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
+      const mappedLines = mapCloudBoxTextsToLines(composed.orderedBoxes, cloudOut.texts, cropOffsetX, cropOffsetY);
+      const events = groupFrameLinesBySlot(mappedLines, dims.width, dims.height, contentMode);
+      const groupedText = events.map(item => item.text).filter(Boolean).join('\n').trim();
+      const fallbackText = mappedLines.map(item => item.text).filter(Boolean).join('\n').trim();
+      return {
+        text: groupedText || fallbackText,
+        lines: mappedLines.map(({ text, confidence }) => ({ text, confidence })),
+        backend: backendLabel,
+        elapsedMs: Math.max(1, Date.now() - startedAt),
+        previewTime: request.time,
+      };
+    }
+    const fallbackOut = await recognizeSingleImageViaCloud({
+      cloudProvider: cloudRec.cloudProvider,
+      model: cloudRec.model,
+      apiKey: cloudRec.apiKey,
+      pngBase64: rgb24ToPngBase64(frame.rgb, frame.width, frame.height),
+      sourceLang: request.sourceLang || 'auto',
+      requestFn: cloudRec.requestFn,
+      signal: cloudRec.signal,
+    });
+    if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
+    const text = String(fallbackOut?.text || '').trim();
+    return {
+      text,
+      lines: text ? [{ text, confidence: 0.96 }] : [],
+      backend: `${backendLabel}（整區備援）`,
+      elapsedMs: Math.max(1, Date.now() - startedAt),
+      previewTime: request.time,
+    };
+  }
+
+  const ocr = await visionGpu.recognizeRgbaFrame({
+    rgb: frame.rgb,
+    width: frame.width,
+    height: frame.height,
+    sourceLang: request.sourceLang || 'auto',
+    smartRescue,
+    fastMode,
+    modelVariant,
+  });
+  if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
+  const filteredRawLines = localMaskRects ? filterLinesByMaskRects(ocr?.lines || [], localMaskRects) : (ocr?.lines || []);
+  const mappedLines = filteredRawLines.map(line => ({
+    text: line.text,
+    confidence: line.confidence,
+    rect: {
+      x: (line.rect?.x || 0) + cropOffsetX,
+      y: (line.rect?.y || 0) + cropOffsetY,
+      w: line.rect?.w || 0,
+      h: line.rect?.h || 0,
+    },
+  }));
+  const events = groupFrameLinesBySlot(mappedLines, dims.width, dims.height, contentMode);
+  const groupedText = events.map(item => item.text).filter(Boolean).join('\n').trim();
+  const fallbackText = mappedLines.map(item => item.text).filter(Boolean).join('\n').trim();
+  const rawBackend = ocr?.backend || visionGpu.getBackendLabel?.() || '本機引擎';
+  return {
+    text: groupedText || fallbackText,
+    lines: mappedLines.map(({ text, confidence }) => ({ text, confidence })),
+    backend: modelVariant === 'server' ? `PP-OCRv5 Server (${rawBackend})` : rawBackend,
+    elapsedMs: Math.max(1, Date.now() - startedAt),
+    previewTime: request.time,
+  };
+}
+
 module.exports = {
   LOCAL_ENGINE_CACHE_VERSION,
   buildWindows,
   createStreamingRunAggregator,
   extractPreviewJpegBase64,
+  extractSingleFrameRgb24,
   extractWindowRgbFramesWithFallback,
   resolveLocalOcrMaxWidth,
   runLocalScreenTextJob,
+  testLocalScreenTextFrame,
 };

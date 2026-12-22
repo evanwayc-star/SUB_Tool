@@ -26,7 +26,7 @@ beforeEach(()=>{
   Object.assign(State,{cues:[
     {id:'first',track:0,start:1.24,end:2,text:'第一句\n第二行'},
     {id:'second',track:0,start:3.56,end:4,text:'另一句'},
-  ],notes:[{id:'existing',time:1.24,text:'原有備註',done:true}],
+  ],notes:[{id:'existing',time:1.24,text:'原有字卡',done:true,category:'card'}],
   tracks:[{name:'字幕 1',visible:true,locked:false}],listTrack:0,trackCount:1,
   clips:[],externalAudioState:[],videoTracks:[{visible:true}],duration:100,fps:25,dropFrame:false});
   setSelection({kind:'sub',ids:[],primary:null});
@@ -37,26 +37,74 @@ beforeEach(()=>{
 
 afterAll(()=>{Menus.hideCtx();UI.closeModal();vi.restoreAllMocks();vi.clearAllTimers();vi.useRealTimers();});
 
-function openCueMenu(ids=['first'],target=ids[0]){
+function openCueMenu(ids=['first'],target=ids[0],category='note'){
   setSelection({kind:'sub',ids,primary:ids[0]});
   Subtitles.renderSubList();
   const row=document.querySelector(`.sub-row[data-id="${target}"]`);
   expect(row).not.toBeNull();
   row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:100,clientY:100}));
-  const action=document.querySelector('[data-menu-id="create-notes-from-subtitles"]');
-  expect(action).not.toBeNull();expect(action.textContent).toBe('建立備註');
+  const trigger=document.querySelector('[data-menu-id="create-notes-from-subtitles"]');
+  expect(trigger).not.toBeNull();
+  expect(trigger.querySelector('.c-text').textContent).toBe('建立備註');
+  expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+  trigger.dispatchEvent(new MouseEvent('mouseenter',{bubbles:false}));
+  const sub=document.getElementById('ctxsubmenu');
+  expect(sub?.classList.contains('show')).toBe(true);
+  const action=sub.querySelector(`[data-menu-id="create-notes-from-subtitles:${category}"]`);
+  expect(action).not.toBeNull();
   return action;
 }
 
-it('右鍵單句以字幕 IN 與完整文字建立備註，保留同時點既有備註',()=>{
+it('右鍵「建立備註」展開第二層類別子選單，可選擇建立至備註用／字卡用／翻譯用，亦支援鍵盤展開收合',()=>{
+  setSelection({kind:'sub',ids:['second'],primary:'second'});
+  Subtitles.renderSubList();
+  const row=document.querySelector('.sub-row[data-id="second"]');
+  row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:100,clientY:100}));
+  const trigger=document.querySelector('[data-menu-id="create-notes-from-subtitles"]');
+  expect(document.getElementById('ctxsubmenu')?.classList.contains('show')).toBeFalsy();
+
+  // 點擊父項只展開子選單，不未經選擇直接建立
+  trigger.click();
+  const sub=document.getElementById('ctxsubmenu');
+  expect(sub.classList.contains('show')).toBe(true);
+  expect([...sub.querySelectorAll('.ci .c-text')].map(el=>el.textContent)).toEqual(['備註用','字卡用','翻譯用']);
+  expect(State.notes).toHaveLength(1);
+
+  // 鍵盤 ArrowLeft 收合子選單並退回父項，ArrowRight 重新展開並聚焦第一項
+  trigger.focus();
+  document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true,cancelable:true}));
+  expect(sub.classList.contains('show')).toBe(false);
+  document.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));
+  expect(sub.classList.contains('show')).toBe(true);
+  expect(document.activeElement?.dataset.menuId).toBe('create-notes-from-subtitles:note');
+
+  // 選擇「字卡用」建立
+  sub.querySelector('[data-menu-id="create-notes-from-subtitles:card"]').click();
+  expect(State.notes.at(-1)).toMatchObject({time:3.56,text:'另一句',category:'card',done:false});
+  expect(document.getElementById('toast').textContent).toContain('字卡用');
+  expect(sub.classList.contains('show')).toBe(false);
+
+  // 同一句再選擇「翻譯用」建立，不同類別可在同時間點共存
+  openCueMenu(['second'],'second','translate').click();
+  expect(State.notes.filter(n=>n.time===3.56).map(n=>n.category)).toEqual(['card','translate']);
+  expect(document.getElementById('toast').textContent).toContain('翻譯用');
+});
+
+it('右鍵單句以字幕 IN 與完整文字建立備註，保留同時點不同類別既有備註，同類別重複則不重複建立',()=>{
   openCueMenu().click();
-  expect(State.notes.map(({time,text,done})=>({time,text,done}))).toEqual([
-    {time:1.24,text:'原有備註',done:true},{time:1.24,text:'第一句\n第二行',done:false},
+  expect(State.notes.map(({time,text,done,category})=>({time,text,done,category}))).toEqual([
+    {time:1.24,text:'原有字卡',done:true,category:'card'},{time:1.24,text:'第一句\n第二行',done:false,category:'note'},
   ]);
   expect(State.notes[1].id).not.toBe('existing');
   expect(document.querySelectorAll('.note-item')).toHaveLength(2);
   expect(document.getElementById('toast').textContent).toContain('已建立 1 條備註');
   expect(History.stack).toHaveLength(2);
+
+  // 同時間點已有同類別備註用時，不可重複建立第二條備註用，亦不刪除既有備註
+  openCueMenu().click();
+  expect(State.notes).toHaveLength(2);
+  expect(History.stack).toHaveLength(2);
+  expect(document.getElementById('toast').textContent).toContain('不可重複建立');
 });
 
 it('右鍵已多選的字幕保持整組，每句各一備註並以一次 Undo/Redo 往返',()=>{
@@ -65,7 +113,7 @@ it('右鍵已多選的字幕保持整組，每句各一備註並以一次 Undo/R
   expect(State.selectedIds).toEqual(['second','first']);
   const created=structuredClone(State.notes);
   expect(created.map(({time,text})=>({time,text}))).toEqual([
-    {time:1.24,text:'原有備註'},{time:1.24,text:'第一句\n第二行'},{time:3.56,text:'另一句'},
+    {time:1.24,text:'原有字卡'},{time:1.24,text:'第一句\n第二行'},{time:3.56,text:'另一句'},
   ]);
   expect(new Set(created.map(note=>note.id)).size).toBe(3);
   expect(State.cues).toEqual(cues);expect(History.stack).toHaveLength(2);
@@ -80,15 +128,21 @@ it('右鍵未選中的字幕只替該句建立備註',()=>{
   expect(State.notes).toHaveLength(2);
 });
 
-it('時間軸字幕右鍵共用整組選取與建立備註入口',()=>{
+it('時間軸字幕右鍵共用整組選取與建立備註類別子選單',()=>{
   setSelection({kind:'sub',ids:['first','second'],primary:'first'});
   const block=document.createElement('div');block.className='cue-block';block.dataset.id='second';
   document.getElementById('tlLayer').appendChild(block);
   try{
     block.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:100,clientY:100}));
-    const action=document.querySelector('[data-menu-id="create-notes-from-subtitles"]');
-    expect(action).not.toBeNull();action.click();
-    expect(State.notes.map(note=>note.time)).toEqual([1.24,1.24,3.56]);
+    const trigger=document.querySelector('[data-menu-id="create-notes-from-subtitles"]');
+    expect(trigger).not.toBeNull();
+    trigger.dispatchEvent(new MouseEvent('mouseenter',{bubbles:false}));
+    const action=document.querySelector('#ctxsubmenu [data-menu-id="create-notes-from-subtitles:translate"]');
+    expect(action).not.toBeNull();
+    action.click();
+    expect(State.notes.map(({time,category})=>({time,category}))).toEqual([
+      {time:1.24,category:'card'},{time:1.24,category:'translate'},{time:3.56,category:'translate'},
+    ]);
     expect(State.selectedIds).toEqual(['first','second']);expect(History.stack).toHaveLength(2);
   }finally{block.remove();}
 });

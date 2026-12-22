@@ -217,6 +217,7 @@ function createCommands() {
     // Notes
     'notes': () => { togglePanel('notesPanel'); renderNotes(); },
     'add-note': () => addNote({toggle:false}),
+    'add-note-general': () => addNote({toggle:false, category:'note'}),
     'clear-notes': clearAllNotes,
 
     // Scene Cuts

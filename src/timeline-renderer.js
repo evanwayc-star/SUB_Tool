@@ -32,7 +32,7 @@ import { State, trackVisible, newTrack, syncTrackCount, isSel, isClipSel, cueSuf
 import { clamp, pad, escapeHTML, escapeHTMLWithSpaces } from './util.js';
 import { Media, Wave } from './media.js';
 import { selectCue, refreshSelectionUI, renderSubRow } from './subtitles.js';
-import { sortCues, sweepContainedCues, planContainedCueRemovals, trackLocked, cueTrackLocked, moveCuesToTrack } from './subtitle-model.js';
+import { sortCues, sweepContainedCues, planContainedCueRemovals, trackLocked, cueTrackLocked, cuesTrackLocked, moveCuesToTrack } from './subtitle-model.js';
 import { encoreParts, snapTimeToFrame, fmtClock, secToSRT, secToASS, secToEncore, getExactFps } from './time.js';
 import { emit } from './events.js';
 import { isProjectGuardDone, ensureProjectSaved, Project } from './project.js';
@@ -43,6 +43,7 @@ import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
 import { refreshMpvSubs } from './video-renderer.js';
 import { subtitlePreviewIndex } from './subtitle-preview-index.js';
 import { subtitleOverlapRanges } from './subtitle-audit.js';
+import { getNoteCategoryMeta } from './note-categories.js';
 import { beginTimelineTrackEdit, updateTimelineTrack, ABSENT } from './timeline-edit-transaction.js';
 import {
   beginTimelineGestureLifecycle,
@@ -166,6 +167,29 @@ function minorDiv(step){
   return t[step]||5;
 }
 
+function findRulerNoteHit(x){
+  if(!State.notes.length)return null;
+  const groups=new Map();
+  const eps=0.5/(State.fps||24);
+  for(const n of State.notes){
+    let bucket=null;
+    for(const [bt,arr] of groups){ if(Math.abs(bt-n.time)<=eps){ bucket=arr; break; } }
+    if(bucket) bucket.push(n);
+    else groups.set(n.time,[n]);
+  }
+  let best=null,bestDist=Infinity;
+  for(const arr of groups.values()){
+    const count=arr.length;
+    for(let i=0;i<count;i++){
+      const n=arr[i];
+      const offset=count===1?0:(i-(count-1)/2)*6;
+      const d=Math.abs(timeToX(n.time)+offset-x);
+      if(d<=9&&d<bestDist){ bestDist=d; best=n; }
+    }
+  }
+  return best;
+}
+
 function drawRuler(){
   const ctx=rulerCv.getContext('2d'); const dpr=devicePixelRatio;
   ctx.save();ctx.scale(dpr,dpr);
@@ -235,13 +259,27 @@ function drawRuler(){
       }
     }
   }
-  // 備忘標記（可點擊橘色三角）
+  // 備忘標記（依類別分色三角：備註用橘／字卡用藍／翻譯用綠；同時間點多類別微錯開以便辨識）
   if(State.notes.length){
+    const groups=new Map();
+    const eps=0.5/(State.fps||24);
     for(const n of State.notes){
-      const nx=timeToX(n.time); if(nx<-10||nx>vw+10)continue;
-      ctx.fillStyle='#f0a030';
-      ctx.beginPath();ctx.moveTo(nx,RULER_H);ctx.lineTo(nx-8,RULER_H-14);ctx.lineTo(nx+8,RULER_H-14);ctx.closePath();ctx.fill();
-      ctx.strokeStyle='#ffcc60';ctx.lineWidth=1;ctx.stroke();
+      let bucket=null;
+      for(const [bt,arr] of groups){ if(Math.abs(bt-n.time)<=eps){ bucket=arr; break; } }
+      if(bucket) bucket.push(n);
+      else groups.set(n.time,[n]);
+    }
+    for(const arr of groups.values()){
+      const count=arr.length;
+      for(let i=0;i<count;i++){
+        const n=arr[i];
+        const offset=count===1?0:(i-(count-1)/2)*6;
+        const nx=timeToX(n.time)+offset; if(nx<-10||nx>vw+10)continue;
+        const meta=getNoteCategoryMeta(n.category);
+        ctx.fillStyle=meta.rulerFill;
+        ctx.beginPath();ctx.moveTo(nx,RULER_H);ctx.lineTo(nx-8,RULER_H-14);ctx.lineTo(nx+8,RULER_H-14);ctx.closePath();ctx.fill();
+        ctx.strokeStyle=meta.rulerStroke;ctx.lineWidth=1;ctx.stroke();
+      }
     }
   }
   // 輸出範圍標記
@@ -1782,15 +1820,16 @@ tlScroll?.addEventListener?.('mousedown',e=>{
     e.preventDefault(); return;
   }
   if(y<=RULER_H){ // 時間尺：拖曳移動播放點
-    // 備註標記點擊偵測（時間尺範圍內 ±9px）
+    // 備註標記點擊偵測（時間尺範圍內 ±9px，依同時間點錯開位置精準命中該類別三角）
     if(State.notes.length){
-      const hitNote=State.notes.find(n=>Math.abs(timeToX(n.time)-x)<=9);
+      const hitNote=findRulerNoteHit(x);
       if(hitNote){
         const now=performance.now();
         if(_noteClickState&&_noteClickState.id===hitNote.id&&now-_noteClickState.t<400){
           emit('note:openInPanel', hitNote); _noteClickState=null;
         } else {
           _noteClickState={id:hitNote.id,t:now};
+          emit('note:selectInPanel', hitNote);
         }
         requestPointerSeek(hitNote.time); updatePlayhead(); emit('render:videoSub'); emit('playhead:ensure');
         e.preventDefault(); return;
@@ -2405,10 +2444,33 @@ export function removeTrack(i,expectedTrack=State.tracks[i]){
 
 export function moveSelectedToTrack(target){
   const ids=State.selectedIds.length?State.selectedIds:[State.selectedId].filter(Boolean);
-  if(!ids.length)return;
+  if(!ids.length)return false;
   const targetTk=clamp(target,0,State.trackCount-1);
   const cues=ids.map(id=>State.cues.find(x=>x.id===id)).filter(Boolean);
-  if(moveCuesToTrack(cues,targetTk)) drawTimeline();
+  if(!moveCuesToTrack(cues,targetTk))return false;
+  drawTimeline();
+  return true;
+}
+
+export function moveSelectedToNewTrack(name, explicitCues=null){
+  const cues=Array.isArray(explicitCues)
+    ? [...new Set(explicitCues)].filter(c=>State.cues.includes(c))
+    : (State.selectedIds.length?State.selectedIds:[State.selectedId].filter(Boolean))
+      .map(id=>State.cues.find(x=>x.id===id)).filter(Boolean);
+  if(!cues.length || cuesTrackLocked(cues,'移動字幕')) return null;
+  const trackName=String(name||'').trim() || ('軌道 '+(State.tracks.length+1));
+  const created=newTrack(trackName);
+  State.tracks.push(created);
+  syncTrackCount();
+  const targetTk=State.tracks.length-1;
+  if(!moveCuesToTrack(cues,targetTk)){
+    State.tracks.pop();
+    syncTrackCount();
+    return null;
+  }
+  emit('render:listTrackSel');
+  drawTimeline();
+  return { index:targetTk, track:created, count:cues.length };
 }
 
 export function setZoom(px,centerTime){

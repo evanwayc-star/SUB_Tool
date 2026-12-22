@@ -14,7 +14,7 @@ import { openSpeechWaveSource } from './speech-wave-source.js';
 import { recognitionCheckpoints } from './speech-recognition-checkpoints.js';
 import { storedSpeechKey } from './speech-cloud.js';
 import { sourcePresentationMetadata } from './decode/source-frame-index.js';
-import { resolveRecognitionRange, sliceRecognitionClip, getRecognitionClipRange } from './recognition-range.js';
+import { defaultRecognitionRangeMode, resolveRecognitionRange, sliceRecognitionClip, getRecognitionClipRange } from './recognition-range.js';
 import { openRecognitionReview, stageRecognitionReview } from './recognition-review.js';
 import { normalizeRecognitionTerms } from './recognition-terms.js';
 import { normalizeRecognitionEvidence, attachAlignmentEvidence } from './recognition-evidence.js';
@@ -1210,7 +1210,9 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
       items,
     };
   }
-  const initialSourceSummary=sourceSummary(clips);
+  const initialRangeMode = defaultRecognitionRangeMode(State);
+  const initialPlan = recognitionRangePlan(initialRangeMode, clips);
+  const initialSourceSummary = sourceSummary(initialPlan.clips, initialPlan.range);
 
   const allAvailableClips = [
     ...(Array.isArray(State.clips) ? State.clips : []),
@@ -1233,17 +1235,17 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
         <div class="asr-field asr-source-selector">
           <label for="asrRecognitionRange">辨識範圍</label>
           <select id="asrRecognitionRange">
-            <option value="clip">選取的片段</option>
-            <option value="all">全片</option>
-            <option value="export">輸出 In／Out 範圍</option>
+            <option value="clip" ${initialRangeMode === 'clip' ? 'selected' : ''}>選取的片段</option>
+            <option value="all" ${initialRangeMode === 'all' ? 'selected' : ''}>全片</option>
+            <option value="export" ${initialRangeMode === 'export' ? 'selected' : ''}>輸出 In／Out 範圍</option>
           </select>
           <div id="asrRangeHelp" class="asr-helper" aria-live="polite"></div>
         </div>
-        <div id="asrClipSelectorRow" class="asr-field asr-source-selector" style="display:${allAvailableClips.length > 1 ? 'flex' : 'none'};">
+        <div id="asrClipSelectorRow" class="asr-field asr-source-selector" style="display:${initialRangeMode === 'clip' && allAvailableClips.length > 1 ? 'flex' : 'none'};">
           <label for="asrClipSelect">選擇辨識素材</label>
           <select id="asrClipSelect">${clipChoicesHtml}</select>
         </div>
-        <div id="asrRecognitionAudioSourceRow" class="asr-field asr-source-selector" style="display:${recognitionAudioChoices.length > 1 ? 'flex' : 'none'};">
+        <div id="asrRecognitionAudioSourceRow" class="asr-field asr-source-selector" style="display:${initialRangeMode === 'clip' && recognitionAudioChoices.length > 1 ? 'flex' : 'none'};">
           <label for="asrRecognitionAudioSource">辨識音訊來源</label>
           <select id="asrRecognitionAudioSource">${recognitionAudioOptions}</select>
         </div>
@@ -1474,7 +1476,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
         let apiKey = providerMeta ? apiKeyEl?.value?.trim() || '' : '';
         const language = asrLanguage(langEl?.value);
         const rangeEl = document.getElementById('asrRecognitionRange');
-        const rangeMode = rangeEl?.value || 'clip';
+        const rangeMode = rangeEl?.value || initialRangeMode;
         const plan = recognitionRangePlan(rangeMode, clips);
         const resultMode=document.getElementById('asrResultMode')?.value||'apply';
         const projectTerms=normalizeRecognitionTerms((document.getElementById('asrProjectTerms')?.value||'').split(/\r?\n/));

@@ -315,7 +315,7 @@ export function mergeImportedKeymap(defaults, imported) {
 // only the exact old defaults move; custom alternatives and disabled actions
 // stay owned by the user. Loading and importing share this one migration.
 function migrateDefaultBindings(defaults, source, merged, inherited) {
-  const actions = new Set(['playhead_ocr']);
+  const actions = new Set(['playhead_ocr', 'add_note_card', 'add_note_translate']);
   for (const [newAction, action, oldBind] of [
     ['scroll_playhead', 'toggle_mixer', {key:'u'}],
     ['scroll_playhead', 'toggle_sub_mode', {key:'y'}],
@@ -330,13 +330,27 @@ function migrateDefaultBindings(defaults, source, merged, inherited) {
       inherited.add(action);
     }
   }
+  // 舊版 add_note 預設同時綁 V 與 M；升版後 M 改為「字卡用」、N 為「翻譯用」，
+  // 若使用者仍為原版預設 V+M 且尚未儲存過 add_note_card，自動收斂回 V。
+  if (Array.isArray(defaults.add_note) && Array.isArray(defaults.add_note_card)
+      && !Object.hasOwn(source, 'add_note_card') && !inherited.has('add_note')
+      && merged.add_note.length === 2
+      && sameBind(merged.add_note[0], { key: 'v' })
+      && sameBind(merged.add_note[1], { key: 'm' })) {
+    merged.add_note = structuredClone(defaults.add_note);
+    inherited.add('add_note');
+    actions.add('add_note');
+  }
   const custom=Object.fromEntries(Object.entries(merged).filter(([action])=>!inherited.has(action)));
   for(const action of actions){
-    if(!inherited.has(action))continue;
-    merged[action]=merged[action].filter(bind=>!matchAction(custom,{
-      key:bind.key||'',code:bind.code||( /^[a-z]$/.test(bind.key||'')?'Key'+bind.key.toUpperCase():undefined),
-      ctrlKey:!!bind.ctrl,shiftKey:!!bind.shift,altKey:!!bind.alt,
-    }));
+    if(!inherited.has(action) || !Array.isArray(merged[action]))continue;
+    merged[action]=merged[action].filter(bind=>{
+      if(!bind.key && !bind.code) return true;
+      return !matchAction(custom,{
+        key:bind.key||'',code:bind.code||( /^[a-z]$/.test(bind.key||'')?'Key'+bind.key.toUpperCase():undefined),
+        ctrlKey:!!bind.ctrl,shiftKey:!!bind.shift,altKey:!!bind.alt,
+      });
+    });
   }
 }
 

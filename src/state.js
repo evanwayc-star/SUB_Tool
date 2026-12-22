@@ -665,7 +665,9 @@ State.defaultKeymap = {
   'copy_cues': [{key:'c', ctrl:true}],
   'paste_cues': [{key:'v', ctrl:true}],
   'select_current': [{key:'g'}],
-  'add_note': [{key:'v'}, {key:'m'}],
+  'add_note': [{key:'v'}],
+  'add_note_card': [{key:'m'}],
+  'add_note_translate': [{key:'n'}],
   'split_clip': [{key:'k', ctrl:true}], // 在播放點切割影片段（影片序列）
   'toggle_safe_frame': [{key:'h', ctrl:true}],
   'toggle_timecode_watermark': [{key:'g', ctrl:true}],

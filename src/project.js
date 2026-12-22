@@ -31,6 +31,7 @@ import { drawTimeline } from './timeline-renderer.js';
 import { History } from './history.js';
 import { snapAllCuesToFrames, snapshotProvisionalCueEnds, snapshotTimelineDuration } from './subtitle-model.js';
 import { renderNotes } from './notes.js';
+import { normalizeNoteCategory } from './note-categories.js';
 import { emit } from './events.js';
 import { openModal, closeModal, showToast, setStatus } from './ui.js';
 import { getAllPresets, effStyle, trackStyleSnapshot, STYLE_DEFAULTS, isBuiltinPresetName, savePresets, getPresets, loadFonts,
@@ -120,7 +121,7 @@ function validateProjectIntegrity(projectData) {
   }
   // 列表文字與字幕檔名需要字串；不能套用後才讓列表或匯出失敗。
   // 缺值與 null 仍沿舊檔規則還原成空文字／預設軌名。
-  for (const [key, field] of [['cues', 'text'], ['notes', 'text'], ['tracks', 'name']]) {
+  for (const [key, field] of [['cues', 'text'], ['notes', 'text'], ['notes', 'category'], ['tracks', 'name']]) {
     if (Array.isArray(projectData[key]) && projectData[key].some(item =>
       isRecord(item) && item[field] != null && typeof item[field] !== 'string')) {
       errors.push(`專案 ${key}.${field} 必須為字串`);
@@ -347,7 +348,7 @@ function _buildProjectData({snapshot=null,workspace=null}={}){
     audioProject:committed.audioProject,
     // v3：外部音檔獨立於影片 clip，路徑只在桌面版用來重開。
     externalAudioSources:committed.externalAudioState,
-    notes:committed.notes.map(n=>({time:n.time,text:n.text,done:!!n.done})),
+    notes:committed.notes.map(n=>({time:n.time,text:n.text,done:!!n.done,category:normalizeNoteCategory(n.category)})),
     cues:committed.cues.map(c=>({start:c.start,end:c.end,text:c.text,track:(c.track||0)+1,timed:c.timed!==false,
       recognition:normalizeRecognitionEvidence(c.recognition),
       ...(c.style&&Object.keys(c.style).length?{style:c.style}:{})})), // v4.23 逐句樣式覆蓋（有才存）
@@ -950,7 +951,7 @@ const Project = {
     if(Array.isArray(data.tracks)&&data.tracks.length) State.tracks=data.tracks.map(_restoreSubtitleTrack);
     else State.tracks=[];
     ensureTrackCount(data.trackCount);
-    State.notes=(data.notes||[]).map(n=>({id:newId(),time:n.time||0,text:n.text||'',done:!!n.done}));
+    State.notes=(data.notes||[]).map(n=>({id:newId(),time:n.time||0,text:n.text||'',done:!!n.done,category:normalizeNoteCategory(n.category)}));
 
     // v3 專案音訊資料；v1/v2 沒有可可靠還原的來源聲道資訊，安全遷移為空的 auto 專案。
     // 待媒體重新載入時，Media 會以來源 metadata 呼叫 ensureAudioSourceMap 建立一對一預設路由。

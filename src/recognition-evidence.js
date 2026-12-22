@@ -1,5 +1,5 @@
 const timingKinds = new Set(['word', 'segment', 'interpolated', 'mixed', 'none', 'frame']);
-const providers = new Set(['builtin', 'openai', 'groq', 'azure', 'google', 'elevenlabs', 'gemini', 'openrouter']);
+const providers = new Set(['builtin', 'local', 'hybrid-gemini', 'hybrid-openai', 'openai', 'groq', 'azure', 'google', 'elevenlabs', 'gemini', 'openrouter']);
 
 // Persist only the material needed to inspect a cue. File locations, request
 // payloads and credentials can never enter a project through this record.

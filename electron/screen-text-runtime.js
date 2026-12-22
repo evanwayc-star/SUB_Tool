@@ -4,8 +4,14 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
 const { validateScreenTextOptions } = require('./screen-text-settings');
-const { SCREEN_TEXT_DEFAULTS } = require('../shared/screen-text-options.cjs');
-const { runLocalScreenTextJob, extractPreviewJpegBase64 } = require('./local-screen-text-engine');
+const {
+  SCREEN_TEXT_DEFAULTS,
+  SCREEN_TEXT_MODELS,
+  SCREEN_TEXT_DEFAULT_MODELS,
+  isHybridScreenTextProvider,
+  cloudKeyProviderFor,
+} = require('../shared/screen-text-options.cjs');
+const { runLocalScreenTextJob, extractPreviewJpegBase64, testLocalScreenTextFrame } = require('./local-screen-text-engine');
 const { createLocalVisionGpuEngine } = require('./local-vision-gpu');
 
 const MAX_LINE_LENGTH = 32 * 1024 * 1024;
@@ -118,10 +124,11 @@ function recognitionError(message) {
 }
 
 function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, ffprobePath,
-  visionGpu, onProgress, spawnChild = spawn, terminateChild = terminateWorker,
+  visionGpu, paddleServer = null, request: requestFn = fetch, onProgress, spawnChild = spawn, terminateChild = terminateWorker,
   readSourceEvidence = source => fs.stat(source, { bigint: true }) }) {
   const jobs = new Map();
   const previewJobs = new Map();
+  const testJobs = new Map();
   const abort = () => new Error('已取消畫面文字辨識');
   const resolve = value => typeof value === 'function' ? value() : value;
   let fallbackVisionGpu = null;
@@ -132,16 +139,20 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
     if (sender.isDestroyed()) throw abort();
     if (jobs.has(sender)) throw new Error('畫面文字辨識進行中');
     const isLocal = request.provider === 'local';
+    const isHybrid = isHybridScreenTextProvider(request.provider);
+    const useJsPipeline = isLocal || isHybrid;
     const needsCredential = !isLocal && !planOnly && request.maxNewRequests !== 0;
-    const apiKey = needsCredential ? settings.apiKey(request.provider) : '';
+    const keyProvider = cloudKeyProviderFor(request.provider);
+    const apiKey = needsCredential ? (settings.apiKey(keyProvider || request.provider) || '') : '';
     if (needsCredential && !apiKey) throw new Error('請先在畫面文字辨識設定中儲存 API 金鑰');
     const redact = value => (apiKey ? String(value).split(apiKey).join('[已隱藏金鑰]') : String(value)).slice(-8192);
-    const worker = isLocal ? null : resolve(executable);
+    const worker = useJsPipeline ? null : resolve(executable);
     const ffmpeg = resolve(ffmpegPath), ffprobe = resolve(ffprobePath);
     if (!ffmpeg || !ffprobe) throw new Error('找不到 FFmpeg／FFprobe，無法辨識畫面文字');
 
-    if (isLocal) {
+    if (useJsPipeline) {
       const localChildren = new Set();
+      const abortController = new AbortController();
       let failure = null, saving = false, checkpoint = { cues: [], processedEnd: request.start }, metrics;
       const killAllLocal = () => {
         const pendingKills = [];
@@ -154,6 +165,7 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
       const stop = (error = abort()) => {
         if (failure) return false;
         failure = error;
+        try { abortController.abort(); } catch (_) {}
         void killAllLocal();
         return true;
       };
@@ -161,6 +173,7 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
         if (keepPartial !== true) return stop();
         if (saving || failure) return false;
         saving = true;
+        try { abortController.abort(); } catch (_) {}
         void killAllLocal();
         return true;
       };
@@ -179,36 +192,98 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
         if (failure) throw failure;
         if (saving) return { ...checkpoint, cancelled: true };
 
-        const localOut = await runLocalScreenTextJob({
-          request,
-          planOnly,
-          cacheDir: resolve(cacheDir),
-          ffmpegPath: ffmpeg,
-          ffprobePath: ffprobe,
-          sourceEvidence,
-          visionGpu: getVisionGpu(),
-          registerChild: c => {
-            localChildren.add(c);
-            c.once?.('close', () => localChildren.delete(c));
-          },
-          isCancelled: () => Boolean(failure),
-          isSavingPartial: () => saving,
-          onCheckpoint: snap => {
-            metrics = snap.metrics || metrics;
-            const through = normalizeTimeBoundary(normalizeTimeBoundary(snap.processedEnd, checkpoint.processedEnd), request.end);
-            checkpoint = { cues: readCues(snap, request.start, through), processedEnd: through };
-          },
-          onProgress: prog => {
-            if (failure || saving) return;
-            if (prog.metrics) metrics = prog.metrics;
-            onProgress(sender, {
-              requestId: request.requestId,
-              ...(metrics && { metrics }),
-              progress: Math.min(1, Math.max(0, prog.progress)),
-              message: prog.message || '正在於本機辨識畫面文字',
+        if (isLocal && request.model === 'ppocr-v5-server' && !planOnly) {
+          if (!paddleServer) throw new Error('PP-OCRv5 Server 高精度模型管理員尚未就緒');
+          if (!paddleServer.isReady()) {
+            await paddleServer.ensureDownloaded({
+              onProgress: info => {
+                if (failure || saving) return;
+                const pct = Math.round((info.percent || 0) * 100);
+                onProgress(sender, {
+                  requestId: request.requestId,
+                  progress: Math.min(0.05, (info.percent || 0) * 0.05),
+                  message: `正在下載 ${info.label || 'PP-OCRv5 Server 高精度模型'}（${pct}%）…`,
+                });
+              },
             });
-          },
-        });
+          }
+          if (failure) throw failure;
+          if (saving) return { ...checkpoint, cancelled: true };
+        }
+
+        const modelVariant = isLocal
+          ? (request.model === 'ppocr-v5-server' ? 'server' : 'mobile')
+          : (paddleServer?.isReady?.() ? 'server' : 'mobile');
+        const cloudRec = isHybrid
+          ? {
+            cloudProvider: keyProvider,
+            model: request.model,
+            apiKey,
+            requestFn,
+            signal: abortController.signal,
+          }
+          : null;
+
+        let localOut;
+        try {
+          localOut = await runLocalScreenTextJob({
+            request,
+            planOnly,
+            cacheDir: resolve(cacheDir),
+            ffmpegPath: ffmpeg,
+            ffprobePath: ffprobe,
+            sourceEvidence,
+            visionGpu: getVisionGpu(),
+            modelVariant,
+            cloudRec,
+            spawnChild,
+            registerChild: c => {
+              localChildren.add(c);
+              c.once?.('close', () => localChildren.delete(c));
+            },
+            isCancelled: () => Boolean(failure),
+            isSavingPartial: () => saving,
+            onCheckpoint: snap => {
+              metrics = snap.metrics || metrics;
+              const through = normalizeTimeBoundary(normalizeTimeBoundary(snap.processedEnd, checkpoint.processedEnd), request.end);
+              checkpoint = { cues: readCues(snap, request.start, through), processedEnd: through };
+            },
+            onProgress: prog => {
+              if (failure || saving) return;
+              if (prog.metrics) metrics = prog.metrics;
+              onProgress(sender, {
+                requestId: request.requestId,
+                ...(metrics && { metrics }),
+                progress: Math.min(1, Math.max(0, prog.progress)),
+                message: redact(prog.message || '正在於本機辨識畫面文字'),
+              });
+            },
+          });
+        } catch (err) {
+          await killAllLocal();
+          if (failure) throw failure;
+          if (saving) {
+            const currentEvidence = await readSourceEvidence(request.path);
+            if (!['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => sourceEvidence[key] === currentEvidence[key])) {
+              throw new Error('辨識期間來源影片已變更，未加入字幕，請重新辨識');
+            }
+            return { ...checkpoint, cancelled: true, ...(metrics && { metrics }) };
+          }
+          const finalMetrics = err?.metrics || metrics;
+          const recoverable = isHybrid && !planOnly
+            && (err?.isCloudBudgetLimit
+              || (err?.isCloudProviderError && (Number.isSafeInteger(finalMetrics?.newRequests) && finalMetrics.newRequests > 0
+                || (checkpoint.processedEnd > request.start && checkpoint.cues.length > 0))));
+          const cleanedMsg = recognitionError(redact(err?.message || '畫面文字辨識失敗'));
+          if (recoverable) {
+            const currentEvidence = await readSourceEvidence(request.path);
+            if (!['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => sourceEvidence[key] === currentEvidence[key])) {
+              throw new Error('辨識期間來源影片已變更，未加入字幕，請重新辨識');
+            }
+            return { ...checkpoint, cancelled: true, error: cleanedMsg, ...(finalMetrics && { metrics: finalMetrics }) };
+          }
+          throw new Error(cleanedMsg);
+        }
 
         await killAllLocal();
         if (failure) throw failure;
@@ -336,7 +411,9 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
       }, fail);
       // Secrets and application-owned paths go only through the private pipe;
       // renderer input cannot replace tools, cache roots, or credentials.
-      child.stdin.write(JSON.stringify({ ...request, ...(planOnly && { operation:'plan' }), apiKey, cacheDir: resolve(cacheDir),
+      const cloudRequest = { ...request };
+      delete cloudRequest.regions;
+      child.stdin.write(JSON.stringify({ ...cloudRequest, ...(planOnly && { operation:'plan' }), apiKey, cacheDir: resolve(cacheDir),
         ffmpegPath: ffmpeg, ffprobePath: ffprobe }) + '\n', 'utf8');
       if (planOnly) child.stdin.end();
       const code = await exited;
@@ -441,14 +518,125 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
     }
   }
 
+  async function testPreviewFrame(sender, input) {
+    const { path: source, time, requestId } = input || {};
+    if (typeof source !== 'string' || !path.isAbsolute(source) || source.includes('\0')) throw new Error('缺少影片來源路徑');
+    if (!Number.isFinite(time) || time < 0) throw new Error('測試時間無效');
+    if (typeof requestId !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(requestId)) throw new Error('無效的測試工作編號');
+    const isHybrid = isHybridScreenTextProvider(input?.provider);
+    const effectiveProvider = isHybrid ? input.provider : 'local';
+    const effectiveModel = isHybrid
+      ? (typeof input?.model === 'string' && input.model.trim() ? input.model.trim() : SCREEN_TEXT_DEFAULT_MODELS[effectiveProvider])
+      : (SCREEN_TEXT_MODELS.local.includes(input?.model) ? input.model : SCREEN_TEXT_DEFAULT_MODELS.local);
+    const validated = validateScreenTextOptions({
+      provider: effectiveProvider,
+      model: effectiveModel,
+      sourceLang: input?.sourceLang ?? SCREEN_TEXT_DEFAULTS.sourceLang,
+      sampleFps: SCREEN_TEXT_DEFAULTS.sampleFps,
+      frameWidth: input?.frameWidth ?? SCREEN_TEXT_DEFAULTS.frameWidth,
+      smartAccuracy: input?.smartAccuracy ?? SCREEN_TEXT_DEFAULTS.smartAccuracy,
+      contentMode: input?.contentMode,
+      region: input?.region,
+      ...(input?.regions !== undefined ? { regions: input.regions } : {}),
+    });
+    const keyProvider = isHybrid ? cloudKeyProviderFor(effectiveProvider) : null;
+    const apiKey = isHybrid ? (settings?.apiKey?.(keyProvider) || '') : '';
+    if (isHybrid && !apiKey) {
+      throw new Error(`請先儲存 ${keyProvider === 'gemini' ? 'Google Gemini' : 'OpenAI'} API 金鑰再測試目前影格`);
+    }
+    if (sender.isDestroyed()) throw abort();
+    const ffmpeg = resolve(ffmpegPath), ffprobe = resolve(ffprobePath);
+    if (!ffmpeg || !ffprobe) throw new Error('找不到 FFmpeg／FFprobe，無法測試目前影格');
+    const previous = testJobs.get(sender);
+    if (previous) {
+      previous.stop();
+      await previous.closed.catch(() => {});
+    }
+    if (sender.isDestroyed()) throw abort();
+    const children = new Set();
+    const abortController = new AbortController();
+    let failure = null;
+    const killAll = () => {
+      const pendingKills = [];
+      for (const c of [...children]) {
+        children.delete(c);
+        pendingKills.push(Promise.resolve(terminateChild(c)).catch(() => null));
+      }
+      return Promise.all(pendingKills);
+    };
+    const stop = (error = abort()) => {
+      if (failure) return false;
+      failure = error;
+      try { abortController.abort(); } catch (_) {}
+      void killAll();
+      return true;
+    };
+    const cancelled = () => stop();
+    const navigation = (event, _url, inPlace, mainFrame) => {
+      if ((event.isMainFrame ?? mainFrame) && !(event.isSameDocument ?? inPlace)) stop();
+    };
+    let finishJob;
+    const closed = new Promise(done => { finishJob = done; });
+    const entry = { requestId, stop, cancel: () => stop(), closed };
+    testJobs.set(sender, entry);
+    sender.once('destroyed', cancelled);
+    sender.once('render-process-gone', cancelled);
+    sender.on('did-start-navigation', navigation);
+    try {
+      await readSourceEvidence(source);
+      if (failure) throw failure;
+      if (!isHybrid && validated.model === 'ppocr-v5-server') {
+        if (!paddleServer) throw new Error('PP-OCRv5 Server 高精度模型管理員尚未就緒');
+        if (!paddleServer.isReady()) {
+          await paddleServer.ensureDownloaded();
+        }
+        if (failure) throw failure;
+      }
+      const modelVariant = isHybrid
+        ? (paddleServer?.isReady?.() ? 'server' : 'mobile')
+        : (validated.model === 'ppocr-v5-server' ? 'server' : 'mobile');
+      const cloudRec = isHybrid
+        ? { cloudProvider: keyProvider, model: validated.model, apiKey, requestFn, signal: abortController.signal }
+        : null;
+      const result = await testLocalScreenTextFrame({
+        request: { path: source, time, ...validated },
+        ffmpegPath: ffmpeg,
+        ffprobePath: ffprobe,
+        visionGpu: getVisionGpu(),
+        modelVariant,
+        cloudRec,
+        isCancelled: () => Boolean(failure),
+        registerChild: child => {
+          children.add(child);
+          child.once?.('close', () => children.delete(child));
+        },
+        spawnChild,
+      });
+      await killAll();
+      if (failure) throw failure;
+      return result;
+    } catch (error) {
+      throw failure || error;
+    } finally {
+      await killAll();
+      if (testJobs.get(sender) === entry) testJobs.delete(sender);
+      sender.removeListener('destroyed', cancelled);
+      sender.removeListener('render-process-gone', cancelled);
+      sender.removeListener('did-start-navigation', navigation);
+      finishJob(null);
+    }
+  }
+
   function cancel(sender, requestId, keepPartial = false) {
     const job = jobs.get(sender);
     if (job && job.requestId === requestId) return job.cancel(keepPartial);
     const preview = previewJobs.get(sender);
-    return preview && preview.requestId === requestId ? preview.cancel() : false;
+    if (preview && preview.requestId === requestId) return preview.cancel();
+    const test = testJobs.get(sender);
+    return test && test.requestId === requestId ? test.cancel() : false;
   }
   async function cancelAllAndWait() {
-    const pending = [...jobs.values(), ...previewJobs.values()];
+    const pending = [...jobs.values(), ...previewJobs.values(), ...testJobs.values()];
     if (pending.length) {
       for (const job of pending) job.stop();
       let timer;
@@ -461,7 +649,7 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
     }
     await (visionGpu || fallbackVisionGpu)?.stop?.();
   }
-  return { recognize, capturePreviewFrame, cancel, cancelAllAndWait };
+  return { recognize, capturePreviewFrame, testPreviewFrame, cancel, cancelAllAndWait };
 }
 
 module.exports = { createScreenTextRuntime, validateScreenTextRequest };

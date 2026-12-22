@@ -309,3 +309,92 @@ it('包含文字預設值包含連續空白與半形／全形括號引號組合�
     results.parentElement.remove();
   }
 });
+
+it('十項檢查項目均提供全選按鈕，SRT 標籤檢查可收合并顯示命中摘要', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  const realPanel = parsed.getElementById('checkPanel');
+  const srtSection = realPanel.querySelector('#cpSrtSection');
+  expect(srtSection?.tagName).toBe('DETAILS');
+  expect(srtSection?.hasAttribute('open')).toBe(false);
+
+  const expectedKeys = [
+    'cpNoTime', 'cpMulti', 'cpContains', 'cpBlank', 'cpTwo',
+    'cpSrtB', 'cpSrtI', 'cpSrtU', 'cpSrtFont', 'cpSrtPos',
+  ];
+  for (const key of expectedKeys) {
+    const btn = realPanel.querySelector(`.cp-select-all[data-select-check="${key}"]`);
+    expect(btn, `missing select-all button for ${key}`).not.toBeNull();
+  }
+
+  // 將真實檢查面板骨架掛入測試 DOM 驗證點擊「全選」按鈕一次全選該類字幕
+  const origBody = document.body.innerHTML;
+  document.body.innerHTML = `<div id="sublist"></div><span id="subCount"></span><span id="stSel"></span><select id="subStyleFilter"><option value="">所有樣式</option></select>${realPanel.outerHTML}`;
+  const panel = document.getElementById('checkPanel');
+  panel.classList.add('show');
+  try {
+    Object.assign(state.State, {
+      fps: 24,
+      listTrack: 0,
+      tracks: [{ name: 'CH', visible: true, locked: false }],
+      cues: [
+        { id: 'c1', text: '', start: 0, end: 1, track: 0, timed: true },
+        { id: 'c2', text: '   ', start: 1, end: 2, track: 0, timed: true },
+        { id: 'c3', text: '第一行\n第二行', start: 2, end: 3, track: 0, timed: true },
+        { id: 'c4', text: '一\n二\n三', start: 3, end: 4, track: 0, timed: true },
+        { id: 'c5', text: '無時間句', start: 0, end: 0, track: 0, timed: false },
+        { id: 'c6', text: '<b>粗體</b> 與 (括號)', start: 4, end: 5, track: 0, timed: true },
+        { id: 'c7', text: '<i>斜體</i> <u>底線</u> <font color="#fff">色</font> {\\an8}頂', start: 5, end: 6, track: 0, timed: true },
+      ],
+    });
+    renderSubList();
+
+    // 確認 SRT 收合摘要徽章正確顯示 2 句（c6、c7）
+    const badge = document.getElementById('cpSrtSummaryBadge');
+    expect(badge.textContent).toBe('2 句');
+    expect(badge.classList.contains('has-hits')).toBe(true);
+
+    // 空白字幕全選：一次選取 c1 與 c2
+    const blankBtn = panel.querySelector('[data-select-check="cpBlank"]');
+    expect(blankBtn.disabled).toBe(false);
+    blankBtn.click();
+    expect(state.State.selectedIds).toEqual(['c1', 'c2']);
+    expect(state.State.selectedId).toBe('c1');
+
+    // 無時間碼全選：選取 c5
+    panel.querySelector('[data-select-check="cpNoTime"]').click();
+    expect(state.State.selectedIds).toEqual(['c5']);
+
+    // 3 行以上全選：選取 c4
+    panel.querySelector('[data-select-check="cpMulti"]').click();
+    expect(state.State.selectedIds).toEqual(['c4']);
+
+    // 2 行全選：選取 c3
+    panel.querySelector('[data-select-check="cpTwo"]').click();
+    expect(state.State.selectedIds).toEqual(['c3']);
+
+    // 包含文字全選（預設含連續空白、括號、引號）：一次選取 c2、c6、c7
+    panel.querySelector('[data-select-check="cpContains"]').click();
+    expect(state.State.selectedIds).toEqual(['c2', 'c6', 'c7']);
+
+    // SRT 五項各自全選
+    panel.querySelector('[data-select-check="cpSrtB"]').click();
+    expect(state.State.selectedIds).toEqual(['c6']);
+    panel.querySelector('[data-select-check="cpSrtI"]').click();
+    expect(state.State.selectedIds).toEqual(['c7']);
+    panel.querySelector('[data-select-check="cpSrtU"]').click();
+    expect(state.State.selectedIds).toEqual(['c7']);
+    panel.querySelector('[data-select-check="cpSrtFont"]').click();
+    expect(state.State.selectedIds).toEqual(['c7']);
+    panel.querySelector('[data-select-check="cpSrtPos"]').click();
+    expect(state.State.selectedIds).toEqual(['c7']);
+
+    // 清除無時間碼句後，該項全選按鈕自動停用
+    state.State.cues[4].timed = true;
+    state.State.cues[4].end = 1;
+    renderCheckPanel();
+    expect(panel.querySelector('[data-select-check="cpNoTime"]').disabled).toBe(true);
+  } finally {
+    document.body.innerHTML = origBody;
+  }
+});

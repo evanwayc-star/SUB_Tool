@@ -140,6 +140,30 @@ it('identifies which end of the export interval uses the timeline default', asyn
   } finally { Object.assign(State, original); }
 });
 
+it('已設定輸出 In／Out 時預設選取「輸出 In／Out 範圍」，未設定時維持「目前片段」', async () => {
+  const original = { exportIn: State.exportIn, exportOut: State.exportOut };
+  try {
+    Object.assign(State, { exportIn: null, exportOut: null });
+    await openDialog(clip, () => true);
+    expect(element('ocrScope').value).toBe('clip');
+
+    Object.assign(State, { exportIn: 2, exportOut: 8 });
+    await openDialog(clip, () => true);
+    expect(element('ocrScope').value).toBe('export');
+    expect(element('ocrScopeRange').textContent).toBe('In 00:00:02:00　Out 00:00:08:00');
+
+    Object.assign(State, { exportIn: 2, exportOut: null });
+    await openDialog(clip, () => true);
+    expect(element('ocrScope').value).toBe('export');
+    expect(element('ocrScopeDefault').hidden).toBe(false);
+
+    Object.assign(State, { exportIn: null, exportOut: 8 });
+    await openDialog(clip, () => true);
+    expect(element('ocrScope').value).toBe('export');
+    expect(element('ocrScopeDefault').hidden).toBe(false);
+  } finally { Object.assign(State, original); }
+});
+
 it('rejects a stale project even for whole-timeline OCR', async () => {
   let current = true;
   await openDialog(clip, () => true, () => current);
@@ -311,11 +335,15 @@ it('零預算可免金鑰啟動，實際估價 0.00001 與零請求均顯示',as
 it('重試扣除前次已經送出的請求並保留內容模式與區域',async()=>{
   recognizeClipText.mockRejectedValue(Object.assign(new Error('連線中斷'),{metrics:{newRequests:2}}));
   await openDialog(clip,()=>true);
-  element('ocrUseRegion').click();element('ocrRegion3').value='30';
+  expect(element('ocrUseRegion')).toBeNull();
+  expect(element('ocrRegionFields')).toBeNull();
+  expect(element('ocrAccuracyHelp')).toBeNull();
+  expect(element('ocrPrivacyHelp')).toBeNull();
+  document.querySelector('#ocrRegionPresets .ocr-region-preset[data-preset="top-third"]').click();
   element('ocrBudget').value='5';element('ocrContentMode').value='variety';element('ocrStart').click();
   await vi.waitFor(()=>expect(element('ocrError')?.textContent).toBe('連線中斷'));
   expect(element('ocrBudget').valueAsNumber).toBe(3);
-  expect(element('ocrUseRegion').checked).toBe(true);expect(element('ocrRegion3').valueAsNumber).toBe(30);
+  expect(document.querySelector('#ocrRegionPresets .ocr-region-preset[data-preset="top-third"]').getAttribute('aria-pressed')).toBe('true');
   expect(element('ocrContentMode').value).toBe('variety');
 });
 
@@ -331,9 +359,19 @@ it('a relink or removed clip invalidates an open setup dialog', async () => {
 it('switches providers without carrying a typed key and stores only nonsecret job options', async () => {
   recognizeClipText.mockReturnValue(new Promise(() => {}));
   await openDialog(clip, () => true);
+  // 切到 OpenAI / Gemini 時顯示對應的取得 API Key 外部連結並透過 openExternal 開啟
+  window.subtool.openExternal = vi.fn(async () => {});
+  expect(element('ocrApiKeyHelp').hidden).toBe(false);
+  expect(element('ocrApiKeyHelp').textContent).toContain('OpenAI API Key');
+  element('ocrApiKeyHelp').click();
+  expect(window.subtool.openExternal).toHaveBeenCalledWith('https://platform.openai.com/api-keys');
+
   element('ocrApiKey').value = 'openai-private';
   element('ocrProvider').value = 'gemini';
   element('ocrProvider').dispatchEvent(new Event('change'));
+  expect(element('ocrApiKeyHelp').textContent).toContain('Google');
+  element('ocrApiKeyHelp').click();
+  expect(window.subtool.openExternal).toHaveBeenCalledWith('https://aistudio.google.com/app/apikey');
   expect(element('ocrApiKey').value).toBe('');
   const defaultModel=element('ocrModel').selectedOptions[0];
   expect(defaultModel.textContent).toContain('預設');
@@ -375,18 +413,21 @@ it('ignores late settings when the setup dialog has closed', async () => {
   expect(recognizeClipText).not.toHaveBeenCalled();
 });
 
-it('畫面框選提供時間軸滑動滾軸與秒數微調按鈕，滑動切換畫格時保留已框選區域並在變更範圍時重置', async () => {
+it('開啟即自動載入預覽畫格與時間軸滑桿，滑動切換與更改設定時保留框選，切換至無效範圍才收合預覽', async () => {
   const { Media } = await import('../src/media.js');
   Media.displayTime = vi.fn(() => 12.4);
-  getScreenTextPlan.mockImplementation(() => ({
-    range: { start: 0, end: 60 },
-    windows: [
-      { clip, path: 'D:/film_part1.mxf', start: 100, end: 130, placement: { in: 100, out: 130, offset: 0, speed: 1, reverse: false } },
-      { clip: otherClip, path: 'D:/film_part2.mxf', start: 0, end: 30, placement: { in: 0, out: 30, offset: 30, speed: 1, reverse: false } },
-    ],
-    fps: 24,
-    dropFrame: false,
-  }));
+  getScreenTextPlan.mockImplementation((_target, scope) => {
+    if (scope === 'export') throw Object.assign(new Error('輸出範圍內沒有可辨識的影片。'), { range: { start: 12, end: 15 } });
+    return {
+      range: scope === 'all' ? { start: 0, end: 90 } : { start: 0, end: 60 },
+      windows: [
+        { clip, path: 'D:/film_part1.mxf', start: 100, end: 130, placement: { in: 100, out: 130, offset: 0, speed: 1, reverse: false } },
+        { clip: otherClip, path: 'D:/film_part2.mxf', start: 0, end: 30, placement: { in: 0, out: 30, offset: 30, speed: 1, reverse: false } },
+      ],
+      fps: 24,
+      dropFrame: false,
+    };
+  });
   window.subtool.previewScreenTextFrame = vi.fn(async ({ path, time }) => ({
     previewJpeg: Buffer.from(`jpeg:${path}@${time.toFixed(2)}`).toString('base64'),
     previewTime: time,
@@ -395,30 +436,29 @@ it('畫面框選提供時間軸滑動滾軸與秒數微調按鈕，滑動切換�
 
   try {
     await openDialog(clip, () => true);
-    element('ocrCropFrame').click();
     await vi.waitFor(() => expect(window.subtool.previewScreenTextFrame).toHaveBeenCalledTimes(1));
 
-    // 初次開啟優先落於目前播放點 12.4s -> 對應第一段來源 112.4s
+    // 初次開啟即自動落於目前播放點 12.4s -> 對應第一段來源 112.4s
     expect(window.subtool.previewScreenTextFrame.mock.lastCall[0]).toMatchObject({
       path: 'D:/film_part1.mxf',
       time: 112.4,
     });
     expect(element('ocrPreviewFrame').hidden).toBe(false);
+    expect(element('ocrPreviewPlaceholder').hidden).toBe(true);
     expect(element('ocrPreviewScrubber').hidden).toBe(false);
     expect(element('ocrPreviewSlider').min).toBe('0');
     expect(element('ocrPreviewSlider').max).toBe('60');
     expect(element('ocrPreviewSlider').valueAsNumber).toBeCloseTo(12.4, 3);
     expect(element('ocrPreviewTimeLabel').textContent).toContain('00:00:12:');
 
-    // 設定框選區域後滑動至第二段（45s -> film_part2.mxf 15s），框選框仍保持顯示且位置一致
-    element('ocrUseRegion').checked = true;
-    element('ocrUseRegion').dispatchEvent(new Event('change'));
-    element('ocrRegion0').value = '10';
-    element('ocrRegion1').value = '78';
-    element('ocrRegion2').value = '80';
-    element('ocrRegion3').value = '16';
-    element('ocrRegion0').dispatchEvent(new Event('input'));
+    // 設定框選區域後調整語言與 FPS，預覽畫面與框選維持顯示不收合
+    document.querySelector('#ocrRegionPresets .ocr-region-preset[data-preset="bottom-third"]').click();
+    element('ocrSourceLang').value = 'zh';
+    element('ocrSourceLang').dispatchEvent(new Event('change'));
+    expect(element('ocrPreviewFrame').hidden).toBe(false);
+    expect(element('ocrRegionRect').hidden).toBe(false);
 
+    // 滑動至第二段（45s -> film_part2.mxf 15s），框選框仍保持顯示且位置一致
     const slider = element('ocrPreviewSlider');
     slider.value = '45';
     slider.dispatchEvent(new Event('change'));
@@ -429,7 +469,7 @@ it('畫面框選提供時間軸滑動滾軸與秒數微調按鈕，滑動切換�
     });
     expect(element('ocrPreviewTimeLabel').textContent).toContain('00:00:45:00');
     expect(element('ocrRegionRect').hidden).toBe(false);
-    expect(element('ocrRegionRect').style.top).toBe('78%');
+    expect(parseFloat(element('ocrRegionRect').style.top)).toBeCloseTo(66.7, 1);
 
     // 點擊 +5 秒微調按鈕 -> 推進到 50s（來源 20s）
     const plus5 = [...document.querySelectorAll('.ocr-preview-step')].find(btn => btn.dataset.step === '5');
@@ -441,11 +481,19 @@ it('畫面框選提供時間軸滑動滾軸與秒數微調按鈕，滑動切換�
     });
     expect(slider.valueAsNumber).toBe(50);
 
-    // 切換辨識範圍時自動收合預覽與時間軸滑桿
+    // 切換至另一個有效範圍（all）時自動刷新預覽與時間軸上限（0..90）
     element('ocrScope').value = 'all';
+    element('ocrScope').dispatchEvent(new Event('change'));
+    await vi.waitFor(() => expect(window.subtool.previewScreenTextFrame).toHaveBeenCalledTimes(4));
+    expect(element('ocrPreviewFrame').hidden).toBe(false);
+    expect(element('ocrPreviewSlider').max).toBe('90');
+
+    // 切換至沒有可辨識影片的無效範圍時收合預覽與時間軸滑桿
+    element('ocrScope').value = 'export';
     element('ocrScope').dispatchEvent(new Event('change'));
     expect(element('ocrPreviewFrame').hidden).toBe(true);
     expect(element('ocrPreviewScrubber').hidden).toBe(true);
+    expect(element('ocrPreviewPlaceholder').hidden).toBe(false);
   } finally {
     delete Media.displayTime;
   }
@@ -533,17 +581,16 @@ it('畫面框選於按住左鍵拖曳途中即時顯示橘色框選範圍，取�
   expect(parseFloat(rectEl.style.top)).toBeCloseTo(78.7, 1);
   expect(parseFloat(rectEl.style.width)).toBeCloseTo(43.6, 1);
   expect(parseFloat(rectEl.style.height)).toBeCloseTo(10.3, 1);
-  // 拖曳途中尚未提交欄位
-  expect(element('ocrUseRegion').checked).toBe(false);
-
   // 繼續拖曳至目標位置並放開滑鼠左鍵：正式提交框選區域
   dispatchPointer('pointermove', 488.8, 388.4); // x=97.2% (width=90.8%), y=94.2% (height=15.5%)
   expect(parseFloat(rectEl.style.width)).toBeCloseTo(90.8, 1);
   expect(parseFloat(rectEl.style.height)).toBeCloseTo(15.5, 1);
   dispatchPointer('pointerup', 488.8, 388.4);
-  expect(element('ocrUseRegion').checked).toBe(true);
-  expect([0, 1, 2, 3].map(i => element('ocrRegion' + i).valueAsNumber)).toEqual([6.4, 78.7, 90.8, 15.5]);
   expect(rectEl.hidden).toBe(false);
+  expect(parseFloat(rectEl.style.left)).toBeCloseTo(6.4, 1);
+  expect(parseFloat(rectEl.style.top)).toBeCloseTo(78.7, 1);
+  expect(parseFloat(rectEl.style.width)).toBeCloseTo(90.8, 1);
+  expect(parseFloat(rectEl.style.height)).toBeCloseTo(15.5, 1);
 
   // 2. 再次拖曳但中途觸發 pointercancel：應立即還原回已提交的 6.4% / 78.7% / 90.8% / 15.5%
   dispatchPointer('pointerdown', 140, 220);
@@ -554,4 +601,332 @@ it('畫面框選於按住左鍵拖曳途中即時顯示橘色框選範圍，取�
   expect(parseFloat(rectEl.style.top)).toBeCloseTo(78.7, 1);
   expect(parseFloat(rectEl.style.width)).toBeCloseTo(90.8, 1);
   expect(parseFloat(rectEl.style.height)).toBeCloseTo(15.5, 1);
+});
+
+it('掃描區域預設按鈕、藍框拖曳移動與八點縮放把手可即時聯動像素尺寸與百分比欄位', async () => {
+  const hdClip = { name: 'trailer.mp4', width: 1920, height: 1080 };
+  getScreenTextPlan.mockImplementation(() => ({
+    range: { start: 0, end: 30 },
+    windows: [{ clip: hdClip, path: 'D:/trailer.mp4', start: 0, end: 30, placement: { in: 0, out: 30, offset: 0, speed: 1, reverse: false } }],
+    fps: 24,
+    dropFrame: false,
+  }));
+  window.subtool.previewScreenTextFrame = vi.fn(async ({ time }) => ({
+    previewJpeg: Buffer.from(`jpeg:${time.toFixed(2)}`).toString('base64'),
+    previewTime: time,
+  }));
+
+  await openDialog(hdClip, () => true);
+  await vi.waitFor(() => expect(element('ocrPreviewFrame').hidden).toBe(false));
+
+  const presetBtn = id => document.querySelector(`#ocrRegionPresets .ocr-region-preset[data-preset="${id}"]`);
+  expect(presetBtn('full').getAttribute('aria-pressed')).toBe('true');
+  expect(element('ocrRegionDim').textContent).toBe('1920×1080（全螢幕）');
+
+  // 1. 點擊「底端三分之一」
+  presetBtn('bottom-third').click();
+  expect(presetBtn('bottom-third').getAttribute('aria-pressed')).toBe('true');
+  expect(element('ocrRegionDim').textContent).toBe('1920×360 (0, 720)');
+
+  // 2. 點擊「底端二分之一」
+  presetBtn('bottom-half').click();
+  expect(presetBtn('bottom-half').getAttribute('aria-pressed')).toBe('true');
+  expect(element('ocrRegionDim').textContent).toBe('1920×540 (0, 540)');
+
+  // 3. 拖曳藍框縮放把手 (n 與 w) 調整大小，確認不超出邊界且即時更新藍框與尺寸
+  const img = element('ocrPreviewImage');
+  img.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 200 });
+  const rectEl = element('ocrRegionRect');
+  const nwHandle = rectEl.querySelector('.ocr-region-handle[data-handle="nw"]');
+  const fireOn = (target, type, clientX, clientY, extra = {}) => {
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    Object.assign(ev, { clientX, clientY, button: 0, pointerId: 2, isPrimary: true, ...extra });
+    target.dispatchEvent(ev);
+  };
+  // nw 把手從 (0, 100) 往右下拉至 (40, 140) -> left=10%, top=70%, width=90%, height=30%
+  fireOn(nwHandle, 'pointerdown', 0, 100);
+  fireOn(rectEl, 'pointermove', 40, 140);
+  fireOn(rectEl, 'pointerup', 40, 140);
+  expect(parseFloat(rectEl.style.left)).toBeCloseTo(10, 1);
+  expect(parseFloat(rectEl.style.top)).toBeCloseTo(70, 1);
+  expect(parseFloat(rectEl.style.width)).toBeCloseTo(90, 1);
+  expect(parseFloat(rectEl.style.height)).toBeCloseTo(30, 1);
+
+  // 4. 拖曳藍框內部向上移動 20%（-40px） -> left=10%, top=50%, width=90%, height=30%
+  fireOn(rectEl, 'pointerdown', 200, 160);
+  fireOn(rectEl, 'pointermove', 200, 120);
+  fireOn(rectEl, 'pointerup', 200, 120);
+  expect(parseFloat(rectEl.style.left)).toBeCloseTo(10, 1);
+  expect(parseFloat(rectEl.style.top)).toBeCloseTo(50, 1);
+  expect(parseFloat(rectEl.style.width)).toBeCloseTo(90, 1);
+  expect(parseFloat(rectEl.style.height)).toBeCloseTo(30, 1);
+
+  // 5. 點擊「全螢幕」清除指定區域
+  presetBtn('full').click();
+  expect(rectEl.hidden).toBe(true);
+  expect(element('ocrRegionDim').textContent).toBe('1920×1080（全螢幕）');
+});
+
+it('不顯示只辨識指定區域核取方塊；支援 Shift＋拖曳增加多個分離區域、Alt＋拖曳扣除範圍並完整送出 regions', async () => {
+  recognizeClipText.mockReturnValue(new Promise(() => {}));
+  getScreenTextPlan.mockImplementation(() => ({
+    range: { start: 0, end: 30 },
+    windows: [{ clip, path: 'D:/concert.mp4', start: 0, end: 30, placement: { in: 0, out: 30, offset: 0, speed: 1, reverse: false } }],
+    fps: 24,
+    dropFrame: false,
+  }));
+  window.subtool.previewScreenTextFrame = vi.fn(async ({ time }) => ({
+    previewJpeg: Buffer.from(`jpeg:${time.toFixed(2)}`).toString('base64'),
+    previewTime: time,
+  }));
+  window.subtool.testScreenTextFrame = vi.fn(async () => ({
+    text: '上方字卡\n下方歌詞',
+    backend: 'WebGPU GPU',
+    elapsedMs: 88,
+  }));
+
+  await openDialog(clip, () => true);
+  await vi.waitFor(() => expect(element('ocrPreviewFrame').hidden).toBe(false));
+  expect(element('ocrUseRegion')).toBeNull();
+
+  const img = element('ocrPreviewImage');
+  img.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 200 });
+  const rectEl = element('ocrRegionRect');
+  const drag = (target, x0, y0, x1, y1, extra = {}) => {
+    const mk = (type, clientX, clientY) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(ev, { clientX, clientY, button: 0, pointerId: 7, isPrimary: true, ...extra });
+      target.dispatchEvent(ev);
+    };
+    mk('pointerdown', x0, y0);
+    mk('pointermove', x1, y1);
+    mk('pointerup', x1, y1);
+  };
+
+  // 1. 拖曳建立第一個下方字幕區域（y=70%..90%, x=10%..90%）
+  drag(img, 40, 140, 360, 180);
+  expect(element('ocrRegionList').hidden).toBe(true);
+  expect(element('ocrRegionDim').textContent).toBe('1536×216 (192, 756)');
+
+  // 2. Shift＋拖曳在畫面頂部增加第二個分離區域（y=5%..20%, x=10%..50%）
+  drag(img, 40, 10, 200, 40, { shiftKey: true });
+  expect(element('ocrRegionList').hidden).toBe(false);
+  expect(document.querySelectorAll('#ocrRegionList .ocr-region-chip')).toHaveLength(2);
+  expect(element('ocrRegionDim').textContent).toContain('已選 2 個區域');
+  expect(element('ocrRegionOverlay').hasAttribute('hidden')).toBe(false);
+  expect(element('ocrRegionOutline').getAttribute('d')).toBeTruthy();
+
+  // 測試目前影格與開始辨識都會送出完整 regions 陣列與外接 bounding region
+  element('ocrTestFrameBtn').click();
+  await vi.waitFor(() => expect(window.subtool.testScreenTextFrame).toHaveBeenCalledTimes(1));
+  expect(window.subtool.testScreenTextFrame.mock.calls[0][0].regions).toHaveLength(2);
+  expect(window.subtool.testScreenTextFrame.mock.calls[0][0].region).toMatchObject({
+    x: expect.closeTo(0.1, 2),
+    y: expect.closeTo(0.05, 2),
+    width: expect.closeTo(0.8, 2),
+    height: expect.closeTo(0.85, 2),
+  });
+
+  // 3. Alt＋拖曳從下方框右側扣除一部分（即使從藍框內部起手也能扣除！）
+  drag(rectEl, 280, 140, 360, 180, { altKey: true });
+  // 下方框原本 x=10%..90%，扣除 70%..90% 後剩 x=10%..70%（width=60%）
+  const savedRegionsAfterAlt = (() => {
+    element('ocrStart').click();
+    return null;
+  })();
+  expect(savedRegionsAfterAlt).toBeNull();
+  await tick();
+  expect(recognizeClipText).toHaveBeenCalledTimes(1);
+  const sentOpts = recognizeClipText.mock.lastCall[1];
+  expect(sentOpts.regions).toHaveLength(2);
+  expect(sentOpts.regions).toEqual(expect.arrayContaining([
+    expect.objectContaining({ x: expect.closeTo(0.1, 2), y: expect.closeTo(0.05, 2), width: expect.closeTo(0.4, 2), height: expect.closeTo(0.15, 2) }),
+    expect.objectContaining({ x: expect.closeTo(0.1, 2), y: expect.closeTo(0.7, 2), width: expect.closeTo(0.6, 2), height: expect.closeTo(0.2, 2) }),
+  ]));
+});
+
+it('測試目前影格會帶入目前時間點、掃描區域與語言呼叫本機測試，顯示結果並於關閉視窗時取消進行中的測試', async () => {
+  getScreenTextPlan.mockImplementation(() => ({
+    range: { start: 0, end: 30 },
+    windows: [{ clip, path: 'D:/redshoes.mp4', start: 0, end: 30, placement: { in: 0, out: 30, offset: 0, speed: 1, reverse: false } }],
+    fps: 24,
+    dropFrame: false,
+  }));
+  window.subtool.previewScreenTextFrame = vi.fn(async ({ time }) => ({
+    previewJpeg: Buffer.from(`jpeg:${time.toFixed(2)}`).toString('base64'),
+    previewTime: time,
+  }));
+  let pendingResolve;
+  window.subtool.testScreenTextFrame = vi.fn()
+    .mockResolvedValueOnce({ text: '於是出手攻擊她', backend: 'WebGPU GPU', elapsedMs: 118 })
+    .mockResolvedValueOnce({ text: '', backend: 'WebGPU GPU', elapsedMs: 95 })
+    .mockImplementationOnce(() => new Promise(resolve => { pendingResolve = resolve; }));
+  window.subtool.cancelScreenText = vi.fn(async () => true);
+
+  await openDialog(clip, () => true);
+  await vi.waitFor(() => expect(element('ocrPreviewFrame').hidden).toBe(false));
+  expect(element('ocrTestFrameBtn').disabled).toBe(false);
+
+  // 套用底端三分之一與中文語系並點擊測試
+  document.querySelector('#ocrRegionPresets .ocr-region-preset[data-preset="bottom-third"]').click();
+  element('ocrSourceLang').value = 'zh';
+  element('ocrSourceLang').dispatchEvent(new Event('change'));
+  element('ocrTestFrameBtn').click();
+
+  await vi.waitFor(() => expect(element('ocrTestText').textContent).toBe('於是出手攻擊她'));
+  expect(element('ocrTestResult').hidden).toBe(false);
+  expect(element('ocrTestMeta').hidden).toBe(false);
+  expect(element('ocrTestMeta').textContent).toContain('WebGPU GPU');
+  expect(element('ocrTestMeta').textContent).toContain('118 ms');
+  expect(window.subtool.testScreenTextFrame.mock.calls[0][0]).toMatchObject({
+    path: 'D:/redshoes.mp4',
+    sourceLang: 'zh',
+    region: { x: 0, y: expect.closeTo(0.667, 3), width: 1, height: expect.closeTo(0.333, 3) },
+  });
+
+  // 無文字結果顯示友善提示
+  element('ocrTestFrameBtn').click();
+  await vi.waitFor(() => expect(element('ocrTestResult').classList.contains('is-empty')).toBe(true));
+  expect(element('ocrTestText').textContent).toContain('未偵測到文字');
+
+  // 進行中的單格測試在關閉視窗時取消
+  element('ocrTestFrameBtn').click();
+  await vi.waitFor(() => expect(window.subtool.testScreenTextFrame).toHaveBeenCalledTimes(3));
+  const thirdId = window.subtool.testScreenTextFrame.mock.calls[2][0].requestId;
+  closeModal();
+  expect(window.subtool.cancelScreenText).toHaveBeenCalledWith(thirdId);
+  pendingResolve?.({ text: 'late' });
+});
+
+it('預覽框支援方向鍵移動、Shift＋方向鍵調整寬高、Alt 單像素微調與雙擊／Home 回到整張', async () => {
+  const hdClip = { name: 'hd.mp4', width: 1920, height: 1080 };
+  getScreenTextPlan.mockImplementation(() => ({
+    range: { start: 0, end: 30 },
+    windows: [{ clip: hdClip, path: 'D:/hd.mp4', start: 0, end: 30, placement: { in: 0, out: 30, offset: 0, speed: 1, reverse: false } }],
+    fps: 24,
+    dropFrame: false,
+  }));
+  window.subtool.previewScreenTextFrame = vi.fn(async ({ time }) => ({
+    previewJpeg: Buffer.from(`jpeg:${time.toFixed(2)}`).toString('base64'),
+    previewTime: time,
+  }));
+
+  await openDialog(hdClip, () => true);
+  await vi.waitFor(() => expect(element('ocrPreviewFrame').hidden).toBe(false));
+
+  const frame = element('ocrPreviewFrame');
+  const sendKey = (key, extra = {}) => {
+    const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra });
+    frame.dispatchEvent(ev);
+    return ev;
+  };
+
+  // 先建立 50%×50% 左上角框 (x=10%, y=20%, w=50%, h=30%) -> 960×324 (192, 216)
+  const img = element('ocrPreviewImage');
+  img.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 200 });
+  const fire = (type, x, y) => {
+    const ev = new Event(type, { bubbles: true, cancelable: true });
+    Object.assign(ev, { clientX: x, clientY: y, button: 0, pointerId: 9, isPrimary: true });
+    img.dispatchEvent(ev);
+  };
+  fire('pointerdown', 40, 40);
+  fire('pointermove', 240, 100);
+  fire('pointerup', 240, 100);
+  expect(element('ocrRegionDim').textContent).toBe('960×324 (192, 216)');
+
+  // 1. Alt + ArrowRight：精準右移 1 像素 -> (193, 216)
+  const altMove = sendKey('ArrowRight', { altKey: true });
+  expect(altMove.defaultPrevented).toBe(true);
+  expect(element('ocrRegionDim').textContent).toBe('960×324 (193, 216)');
+
+  // 2. Shift + Alt + ArrowDown：高度精準增加 1 像素 -> 960×325 (193, 216)
+  sendKey('ArrowDown', { shiftKey: true, altKey: true });
+  expect(element('ocrRegionDim').textContent).toBe('960×325 (193, 216)');
+
+  // 3. 一般 ArrowDown（1% = 11px）：往下移 11px -> 960×325 (193, 227)
+  sendKey('ArrowDown');
+  expect(element('ocrRegionDim').textContent).toBe('960×325 (193, 227)');
+
+  // 4. Shift + ArrowRight（1% = 19px）：寬度增加 19px -> 979×325 (193, 227)
+  sendKey('ArrowRight', { shiftKey: true });
+  expect(element('ocrRegionDim').textContent).toBe('979×325 (193, 227)');
+
+  // 5. Home 回到整張（全螢幕）
+  sendKey('Home');
+  expect(element('ocrRegionDim').textContent).toBe('1920×1080（全螢幕）');
+  expect(element('ocrRegionRect').hidden).toBe(true);
+
+  // 6. 全螢幕下按方向鍵自動建立預設中央框，再雙擊回到整張
+  sendKey('ArrowUp');
+  expect(element('ocrRegionRect').hidden).toBe(false);
+  frame.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  expect(element('ocrRegionDim').textContent).toBe('1920×1080（全螢幕）');
+});
+
+it('支援 PP-OCRv5 Server 模型下載狀態條與混合高精度（PP-OCRv5 Det. + Gemini／OpenAI Rec.）共用金鑰', async () => {
+  let progressCb = null;
+  window.subtool.getScreenTextSettings.mockResolvedValue({
+    ...settings,
+    provider: 'local',
+    model: 'ppocr-v5-gpu',
+    hasApiKey: { openai: false, gemini: true },
+  });
+  window.subtool.getPaddleServerStatus = vi.fn(async () => ({
+    ready: false,
+    downloading: false,
+    downloadedBytes: 0,
+    totalBytes: 172619818,
+  }));
+  window.subtool.downloadPaddleServerModels = vi.fn(async () => {
+    progressCb?.({ downloading: true, downloadedBytes: 86309909, totalBytes: 172619818, percent: 0.5 });
+    return { ready: true, downloading: false, downloadedBytes: 172619818, totalBytes: 172619818 };
+  });
+  window.subtool.onPaddleServerProgress = vi.fn(cb => {
+    progressCb = cb;
+    return () => { progressCb = null; };
+  });
+  window.subtool.openExternal = vi.fn(async () => {});
+  recognizeClipText.mockReturnValue(new Promise(() => {}));
+
+  await openDialog(clip, () => true);
+  // 預設 local + ppocr-v5-gpu 不顯示 Server 模型列
+  expect(element('ocrServerModelRow').hidden).toBe(true);
+
+  // 切換至 PP-OCRv5 Server 高精度版顯示狀態與下載按鈕
+  element('ocrModel').value = 'ppocr-v5-server';
+  element('ocrModel').dispatchEvent(new Event('change'));
+  expect(element('ocrServerModelRow').hidden).toBe(false);
+  expect(element('ocrServerModelStatus').textContent).toContain('尚未下載');
+  expect(element('ocrServerModelBtn').hidden).toBe(false);
+
+  element('ocrServerModelBtn').click();
+  await tick();
+  expect(window.subtool.downloadPaddleServerModels).toHaveBeenCalledTimes(1);
+  expect(element('ocrServerModelStatus').textContent).toContain('已就緒');
+  expect(element('ocrServerModelBtn').hidden).toBe(true);
+
+  // 切換至混合高精度 Gemini：共用 gemini 金鑰且顯示 Google API Key 連結
+  element('ocrProvider').value = 'hybrid-gemini';
+  element('ocrProvider').dispatchEvent(new Event('change'));
+  expect(element('ocrServerModelRow').hidden).toBe(true);
+  expect(element('ocrApiKeyField').hidden).toBe(false);
+  expect(element('ocrBudgetWrap').hidden).toBe(false);
+  expect(element('ocrEngineStatusText').textContent).toContain('混合高精度就緒');
+  expect(element('ocrApiKeyHelp').textContent).toContain('Google');
+  element('ocrApiKeyHelp').click();
+  expect(window.subtool.openExternal).toHaveBeenCalledWith('https://aistudio.google.com/app/apikey');
+
+  // 切換至混合高精度 OpenAI：未存金鑰時提示需設定，且儲存時以 keyProvider: 'openai' 寫入
+  element('ocrProvider').value = 'hybrid-openai';
+  element('ocrProvider').dispatchEvent(new Event('change'));
+  expect(element('ocrEngineStatusText').textContent).toContain('需設定金鑰');
+  expect(element('ocrApiKeyHelp').textContent).toContain('OpenAI');
+  element('ocrApiKey').value = 'sk-hybrid-oa';
+  element('ocrSaveKeyBtn').click();
+  await tick();
+  expect(window.subtool.saveScreenTextSettings).toHaveBeenCalledWith(expect.objectContaining({
+    provider: 'hybrid-openai',
+    keyProvider: 'openai',
+    apiKey: 'sk-hybrid-oa',
+  }));
 });

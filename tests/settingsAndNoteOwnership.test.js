@@ -313,12 +313,17 @@ it('composition Enter does not open or commit a note keyboard editor',()=>{
  key(field,'Escape');
 });
 
-it('explicit Add keeps an existing note at the same playhead and is one reversible operation',async()=>{
+it('explicit Add blocks duplicate same-category note at the same playhead, and keeps existing note when adding a different category reversibly',async()=>{
  const {Media}=await import('../src/media.js');const display=vi.spyOn(Media,'displayTime').mockReturnValue(1);
  try{
-  const original=structuredClone(State.notes);Notes.addNote({toggle:false});
+  const original=structuredClone(State.notes);
+  Notes.addNote({toggle:false,category:'note'});
+  expect(State.notes).toEqual(original);
+  expect(History.stack).toHaveLength(1);
+
+  Notes.addNote({toggle:false,category:'card'});
   expect(State.notes).toHaveLength(2);expect(State.notes[0]).toEqual(original[0]);
-  expect(State.notes[1]).toMatchObject({time:1,text:'',done:false});expect(State.notes[1].id).not.toBe('note');
+  expect(State.notes[1]).toMatchObject({time:1,text:'',done:false,category:'card'});expect(State.notes[1].id).not.toBe('note');
   expect(History.stack).toHaveLength(2);History.undo();expect(State.notes).toEqual(original);
  }finally{display.mockRestore();}
 });
