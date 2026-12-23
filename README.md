@@ -1,48 +1,36 @@
 # SUB Tool
 
-在同一條時間軸排列字幕、影片、圖片與音訊，逐格打點、校稿、混音，最後交付字幕檔或燒錄字幕的影片。
+多軌字幕、影音剪輯、64 軌混音與廣播規格交付工具（逐格時碼、AI 語音／畫面辨識、直書／橫排三路一致排版）。
 
-**[下載 Windows 安裝版](https://github.com/evanwayc-star/SUB_Tool/releases/latest)** · [使用說明](docs/使用說明.md) · [版本紀錄](docs/版本變更紀錄.md)
+**[下載最新版（Windows x64／macOS Apple Silicon）](https://github.com/evanwayc-star/SUB_Tool/releases/latest)** · [使用說明](docs/使用說明.md) · [版本紀錄](docs/版本變更紀錄.md)
 
 ![SUB Tool 工作區，含播放器、字幕列表與多軌時間軸](docs/images/workspace-overview.png)
 
-## 開始使用
+## 平台與啟動
 
-1. 安裝最新 Windows Setup，拖入影音母素材並以 `Ctrl+S` 建立 `.subtool` 專案（交接須保留母素材）。
-2. 選字幕軌以 `I`／`O` 打點（或 `Shift+Y` 逐行上字幕），`←`／`→` 逐格確認首格出、終格消。[快速流程](docs/使用說明.md#3-五分鐘完成第一條字幕)
-3. 匯入 SRT／VTT／ASS／Encore／TXT 或按「匯出字幕」輸出 SRT／ASS／Encore／TXT／XLSX，亦可以桌面版「匯出影片」設定多語 64 軌音訊、XDCAM HD 50（MXF）等多規格燒錄與交付。[交付設定](docs/使用說明.md#影片與音訊交付)
-
-亦內建離線／雲端**語音辨識**、逐行稿**文本匹配**、`Ctrl+E` **播放點單格 OCR** 與片段／區間**畫面文字辨識**。[語音辨識與文本匹配](docs/使用說明.md#8-語音辨識與文本匹配) · [播放點單格 OCR](docs/使用說明.md#播放點單格-ocr) · [辨識一段影片](docs/使用說明.md#辨識一段影片)
-
-## 平台與開發
-
-| 平台 | 如何執行 |
+| 平台 | 規格與範圍 |
 | --- | --- |
-| Windows 桌面版 | Setup 內含 ffmpeg、ffprobe 與 mpv，支援長片、多聲道及正式影音交付。 |
-| 網頁版 | 適用於瀏覽器可解碼的素材，可編輯時間軸與匯出字幕。開發環境執行 `npm run dev`。 |
-| Apple Silicon | arm64 DMG／ZIP 供本機 unsigned 測試。[Mac 建置與驗收](docs/開發與驗證.md#apple-silicon-本機測試版) |
+| Windows x64 | Setup 內建 FFmpeg、FFprobe、mpv、光碟工具與離線 OCR；支援全部交付格式。 |
+| macOS Apple Silicon | 原生 arm64 DMG／ZIP（ad-hoc 測試包首次開啟遇 Gatekeeper 見使用說明），含 FFmpeg／FFprobe／畫面文字核心與 VideoToolbox（不含 DVD／BD ISO 與航空 DMPES）。[Mac 建置](docs/開發與驗證.md#apple-silicon-本機測試版) |
+| 網頁版 | 受瀏覽器解碼與記憶體限制，適合輕量剪輯與字幕檔進出。 |
 
-從原始碼啟動桌面版，在專案根目錄執行：
+原始碼啟動（Node.js 24）：
 
 ```bash
 npm ci
 npm run electron
 ```
 
-桌面熱更新需先啟動 `npm run dev`，再於另一個終端執行 `npm run electron:dev`。[環境與指令](docs/開發與驗證.md#1-指令)
+桌面熱更新先跑 `npm run dev`，另開終端執行 `npm run electron:dev`。[開發指令](docs/開發與驗證.md#1-指令)
 
 ## 文件導覽
 
-| 工作 | 從這裡讀 |
+| 主題 | 入口 |
 | --- | --- |
-| 操作與交付 | [使用說明](docs/使用說明.md) · [快捷鍵](docs/使用說明.md#11-常用快捷鍵) · [波形與 Proxy](docs/使用說明.md#proxy取消與換專案) |
-| 逐句聽打與校稿 | [播放倍率](docs/使用說明.md#播放倍率) · [語音辨識](docs/使用說明.md#語音辨識) · [字幕檢查與字庫](docs/使用說明.md#字幕檢查) |
-| 擷取影片畫面文字 | [本機框選一格](docs/使用說明.md#播放點單格-ocr) · [按片段或範圍辨識](docs/使用說明.md#辨識一段影片) |
-| Agent 接手專案 | [AGENTS.md](AGENTS.md) · [Issue 工作流程](docs/agents/issue-tracker.md) · [分流標籤](docs/agents/triage-labels.md) · [領域文件設定](docs/agents/domain.md) |
-| 查指令、驗收、打包、發版 | [開發與驗證](docs/開發與驗證.md) |
-| 修改 renderer、主行程或跨行程規則 | [架構與鐵律](docs/技術架構說明.md) · [Electron 維護](docs/Electron_維護手冊.md) · [shared 加入條件](shared/README.md) |
-| 修改 FPS、seek、逐格、倒帶或時碼 | [FPS／時碼一致性](docs/FPS_時碼一致性.md) |
-| 查用語、設計理由、版本證據 | [領域詞彙](CONTEXT.md) · [版本紀錄](docs/版本變更紀錄.md) |
-| 查技術評估與來源 | [效能與穩定性檢視](docs/research/2026-11-27-效能與穩定性檢視.md) · [語音與畫面文字辨識規劃](docs/research/2026-11-27-語音與畫面文字辨識優化規劃.md) · [語音辨識引擎](docs/research/語音辨識引擎改善評估.md) · [人聲波形模型](docs/research/人聲波形模型研究.md) |
+| 操作、快捷鍵、交付與快取 | [使用說明](docs/使用說明.md) · [核心流程](docs/使用說明.md#3-核心流程) · [快捷鍵](docs/使用說明.md#11-常用快捷鍵) · [交付規格](docs/使用說明.md#影片與音訊交付) · [Proxy 與快取](docs/使用說明.md#proxy取消與換專案) |
+| 聽打、AI 辨識與校對 | [播放倍率](docs/使用說明.md#播放倍率) · [語音辨識與文本匹配](docs/使用說明.md#8-語音辨識與文本匹配) · [語音辨識](docs/使用說明.md#語音辨識) · [單格 OCR](docs/使用說明.md#播放點單格-ocr) · [整段畫面辨識](docs/使用說明.md#辨識一段影片) · [字幕檢查](docs/使用說明.md#字幕檢查) |
+| 開發、驗收與發版 | [開發與驗證](docs/開發與驗證.md) · [AGENTS.md](AGENTS.md) · [Issue 流程](docs/agents/issue-tracker.md) · [分流標籤](docs/agents/triage-labels.md) · [領域設定](docs/agents/domain.md) |
+| 架構、主行程與時碼契約 | [技術架構與鐵律](docs/技術架構說明.md) · [Electron 維護](docs/Electron_維護手冊.md) · [FPS／時碼一致性](docs/FPS_時碼一致性.md) · [shared 規則](shared/README.md) |
+| 詞彙、版本與技術評估 | [CONTEXT.md](CONTEXT.md) · [版本變更紀錄](docs/版本變更紀錄.md) · [效能與穩定性](docs/research/2026-11-27-效能與穩定性檢視.md) · [辨識規劃](docs/research/2026-11-27-語音與畫面文字辨識優化規劃.md) · [語音引擎](docs/research/語音辨識引擎改善評估.md) · [人聲波形](docs/research/人聲波形模型研究.md) |
 
 授權：ISC。
