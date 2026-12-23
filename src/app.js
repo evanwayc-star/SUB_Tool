@@ -2,6 +2,9 @@ import { StylePanelController } from './style-panel-controller.js';
 import { bindNumberInputWheel } from './keybinding-engine.js';
 import { initMediaView } from './video-renderer.js';
 import { bindPlayerFullscreen } from './media-player-adapter.js';
+import { buildSubtitleGroups, shouldShowTimelineSubtitleGroups } from './subtitle-groups.js';
+import audioGroups from '../shared/audio-groups.cjs';
+const { audioLanguageLabel } = audioGroups;
 /* ==============================================================================
    SUB Tool — 應用程式協調層與 UI 進入點 (App Layer / Entry Point)
    ==============================================================================
@@ -42,7 +45,7 @@ import { renderPointerSeekControl, requestPointerSeek, timeToX, xToTime, snapTar
 import { getAsrSession, onAsrSessionChange } from './speech-recognition-session.js';
 import { getScreenTextSession, onScreenTextSessionChange } from './screen-text-session.js';
 import { initSceneCutPanel, renderSceneCutPanel } from './scene-cut-panel.js';
-import { togglePanel, bindOverlayDrag, bindOverlayResize, keepPanelInViewport, renderQueueMonitorIndicator, renderAsrIndicator, bindScreenTextIndicator, renderProjectIdentity, renderCurrentTimecode, bindAudioEffectStatusView } from './ui.js';
+import { togglePanel, bindOverlayDrag, bindOverlayResize, createViewportLayoutSync, keepPanelInViewport, renderQueueMonitorIndicator, renderAsrIndicator, bindScreenTextIndicator, renderProjectIdentity, renderCurrentTimecode, bindAudioEffectStatusView } from './ui.js';
 import { State, syncTrackCount, FPS_SET, snapFps, setFps, ensureTrackCount, trackVisible, videoTrackVisible, newId, DESK, IS_DESKTOP, isSel, cueSuffix, loadConfig, saveConfig, loadKeys, saveKeys, clearSelection, setSelection, deselect } from './state.js';
 import { Media, Wave } from './media.js';
 import { bindMediaIntakeView, handleMediaIntakeProgress } from './media-intake-view.js';
@@ -156,8 +159,8 @@ on('project:relinkBrowserMedia', (generation, projectRestore)=>{
   void Commands.run('open-media', { relink: { generation, plan: projectRestore } })
     .catch(error=>console.warn('relink browser project media:',error));
 });
-// 還原專案音訊設定後，Web Audio 的實際 gain 與混音器 UI 也要回到同一份快照。
-on('audio:projectRestored', ()=>{ Media.applyGains(); renderAudioTracks(); });
+// 還原專案音訊設定後，Web Audio 的實際 gain、混音器與時間軸音軌列也要回到同一份快照。
+on('audio:projectRestored', ()=>{ Media.applyGains(); renderAudioTracks(); drawTimeline(); });
 // A1：fps 變更後的 DOM 同步（原本在 state.setFps 內，現下沉到此處，state.js 不再相依 DOM）
 on('fps:changed', ()=>{
   const sel=$('fpsSel'); if(sel) sel.value=State.dropFrame?String(State.fps)+'df':String(State.fps);
@@ -454,8 +457,33 @@ function renderListTrackSel(){
   const prev=clamp(State.listTrack,0,State.tracks.length-1);
   State.listTrack=prev;
   sel.disabled=State.tracks.length===0;
-  sel.innerHTML=sel.disabled ? '<option value="">尚無字幕軌</option>'
-    : State.tracks.map((t,i)=>`<option value="${i}">${escapeHTML(t.name)}</option>`).join('');
+  if(sel.disabled){
+    sel.innerHTML='<option value="">尚無字幕軌</option>';
+  }else if(shouldShowTimelineSubtitleGroups(State.tracks)){
+    const { groups, ungrouped } = buildSubtitleGroups(State.tracks);
+    const parts=[];
+    for(const grp of groups){
+      const label=`${grp.name}（${grp.trackIndices.length} 軌${grp.metaLabel?` · ${grp.metaLabel}`:''}）`;
+      const opts=grp.trackIndices.map(i=>{
+        const t=State.tracks[i];
+        return `<option value="${i}">${escapeHTML(t?.name||`軌道 ${i+1}`)}</option>`;
+      }).join('');
+      parts.push(`<optgroup label="${escapeHTML(label)}">${opts}</optgroup>`);
+    }
+    if(ungrouped.length){
+      const opts=ungrouped.map(({trackIndex:i,track:t})=>{
+        const lang=t?.language?audioLanguageLabel(t.language):'';
+        return `<option value="${i}">${escapeHTML(t?.name||`軌道 ${i+1}`)}${lang?` [${escapeHTML(lang)}]`:''}</option>`;
+      }).join('');
+      parts.push(`<optgroup label="其他字幕軌">${opts}</optgroup>`);
+    }
+    sel.innerHTML=parts.join('');
+  }else{
+    sel.innerHTML=State.tracks.map((t,i)=>{
+      const lang=t.language?audioLanguageLabel(t.language):'';
+      return `<option value="${i}">${escapeHTML(t.name)}${lang?` [${escapeHTML(lang)}]`:''}</option>`;
+    }).join('');
+  }
   if(!sel.disabled) sel.value=String(prev);
   StylePanelController.renderTrackStyle();
   updateSearchCount();
@@ -481,12 +509,23 @@ function renderListTrackSel(){
 /* ===== 時間軸：雙擊字幕區塊內嵌編輯文字 ===== */
 
 
+function handleCheckInputKeydown(e) {
+  if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.blur();
+    return;
+  }
+  e.stopPropagation();
+}
+
 /* ===== UI 接線（區塊切換 / 樣式 / 分隔線 / 捲動同步 / 雙擊） ===== */
 function initUI(){
   // 搜尋 → 字幕選取是 UI 接線；待模組初始化完成後再註冊，避免循環載入時回寫 TDZ。
   setSelectCueHandler(selectCue);
   // 軌道切換下拉
-  $('listTrackSel').addEventListener('change',e=>{ State.listTrack=+e.target.value; deselect('sub'); $('stSel').textContent=''; const jump=$('subJumpInput'); if(jump){ jump.value=''; jump.classList.remove('out-of-range'); } searchUpdate(); renderSubList(); StylePanelController.renderTrackStyle(); refreshSelectionUI(); refreshTrackGutterActive(); });
+  $('listTrackSel').addEventListener('change',e=>{ State.listTrack=+e.target.value; deselect('sub'); $('stSel').textContent=''; const jump=$('subJumpInput'); if(jump){ jump.value=''; jump.classList.remove('out-of-range'); } searchUpdate(); renderSubList(); StylePanelController.renderTrackStyle(); refreshSelectionUI(); refreshTrackGutterActive(); emit('subtitle:trackChanged', { trackIndex: State.listTrack }); });
   bindSubtitleJumpInput($('subJumpInput'));
   const sf = $('subStyleFilter');
   if (sf) {
@@ -501,12 +540,12 @@ function initUI(){
   ;
   // 字幕檢查：字數上限輸入
   $('cpLenInput').addEventListener('input',renderCheckPanel);
-  $('cpLenInput').addEventListener('keydown',e=>{if(e.key!=='Escape'||e.isComposing||e.keyCode===229)e.stopPropagation();});
+  $('cpLenInput').addEventListener('keydown',handleCheckInputKeydown);
   // 全域數值輸入框滾輪微調：每個欄位遵守自己的 step（行距＝0.1、字距＝0.5）。
   bindNumberInputWheel(document);
   // 字幕檢查：包含文字輸入
   $('cpContainsInput').addEventListener('input',renderCheckPanel);
-  $('cpContainsInput').addEventListener('keydown',e=>{if(e.key!=='Escape'||e.isComposing||e.keyCode===229)e.stopPropagation();});
+  $('cpContainsInput').addEventListener('keydown',handleCheckInputKeydown);
   // 字幕檢查：切鏡防跨鏡規則輸入
   for (const [id, key, min, max] of [
     ['cpShotDangerInput', 'sceneCutQcDangerFrames', 1, 12],
@@ -532,7 +571,7 @@ function initUI(){
       syncRule();
       el.value = String(State[key]);
     });
-    el.addEventListener('keydown', e => { if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) e.stopPropagation(); });
+    el.addEventListener('keydown', handleCheckInputKeydown);
   }
   // 搜尋浮動視窗
   const searchInput=$('searchInput');
@@ -602,7 +641,8 @@ function initUI(){
       if(handle.hasPointerCapture?.(activeId)) handle.releasePointerCapture(activeId);
       activeId=null;
       handle.classList.remove('dragging');
-      drawTimeline();saveLayout();
+      viewportLayoutSync?.flush({ timeline:true, video:true });
+      saveLayout();
     };
     handle.addEventListener('pointerdown',e=>{
       if(e.button!==0 || e.isPrimary===false) return;
@@ -620,8 +660,15 @@ function initUI(){
     handle.addEventListener('lostpointercapture',stop);
   };
   const right=$('rightPanel'), tl=$('timelinePanel');
-  dragSplit($('splitV'),ev=>{ right.style.width=clamp(window.innerWidth-ev.clientX-3,220,window.innerWidth-360)+'px'; });
-  dragSplit($('splitH'),ev=>{ const r=tl.getBoundingClientRect(); tl.style.height=clamp(r.bottom-ev.clientY,140,window.innerHeight-200)+'px'; drawTimeline(); });
+  dragSplit($('splitV'),ev=>{
+    right.style.width=clamp(window.innerWidth-ev.clientX-3,260,Math.max(260,window.innerWidth-360))+'px';
+    viewportLayoutSync?.schedule({ timeline:true, video:true });
+  });
+  dragSplit($('splitH'),ev=>{
+    const r=tl.getBoundingClientRect();
+    tl.style.height=clamp(r.bottom-ev.clientY,140,Math.max(140,window.innerHeight-220))+'px';
+    viewportLayoutSync?.schedule({ timeline:true, video:true });
+  });
   // 軌道欄寬度調整
   { const sp=$('tlGutterSplitter'), gt=$('tlGutter');
     if(sp&&gt){ let sx=0,sw=0,activeId=null;
@@ -630,6 +677,7 @@ function initUI(){
         if(sp.hasPointerCapture?.(activeId)) sp.releasePointerCapture(activeId);
         activeId=null;
         sp.classList.remove('dragging');
+        viewportLayoutSync?.flush({ timeline:true });
         saveLayout();
       };
       sp.addEventListener('pointerdown',e=>{
@@ -640,7 +688,8 @@ function initUI(){
       });
       sp.addEventListener('pointermove',e=>{
         if(e.pointerId!==activeId) return;
-        gt.style.width=clamp(sw+(e.clientX-sx),60,360)+'px'; drawTimeline();
+        gt.style.width=clamp(sw+(e.clientX-sx),60,360)+'px';
+        viewportLayoutSync?.schedule({ timeline:true });
       });
       sp.addEventListener('pointerup',e=>{ if(e.pointerId===activeId) stop(); });
       sp.addEventListener('pointercancel',e=>{ if(e.pointerId===activeId) stop(); });
@@ -649,6 +698,7 @@ function initUI(){
   }
   $('tlToolbarToggle')?.addEventListener('click',()=>{
     toggleTimelineToolbar({ button:$('tlToolbarToggle'), options:$('tlToolbarOptions') });
+    viewportLayoutSync?.schedule({ timeline:true, video:true });
     saveLayout();
   });
   loadLayout();
@@ -734,7 +784,7 @@ function initExtras(){
       syncSpeechRule();
       el.value = String(State[key]);
     });
-    el.addEventListener('keydown', e => { if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) e.stopPropagation(); });
+    el.addEventListener('keydown', handleCheckInputKeydown);
   }
   const speechIoChk = $('speechIoSnapChk');
   if (speechIoChk) {
@@ -790,19 +840,31 @@ function initExtras(){
   });
 }
 
-/* resize */
-let rzT;
-window.addEventListener('resize',()=>{
-  document.querySelectorAll('.float-panel.show, #searchDialog').forEach(panel=>keepPanelInViewport(panel));
-  clearTimeout(rzT);
-  rzT=setTimeout(()=>{drawTimeline();renderVideoSub();_syncMpvPanel();},120);
+/* resize：即時同步視窗縮放、分隔線拖曳、工具列折行與全螢幕切換 */
+const viewportLayoutSync = createViewportLayoutSync({
+  videoWrap: _videoWrap,
+  timelineScroll: tlScroll,
+  onVideoResize: () => { renderVideoSub(); _syncMpvPanel(); },
+  onTimelineResize: () => drawTimeline(),
+  onWindowResize: () => {
+    document.querySelectorAll('.float-panel.show, #searchDialog').forEach(panel => keepPanelInViewport(panel));
+  },
 });
 
-/* 工作區下拉選單用完交回播放快捷鍵，視窗內則保留鍵盤操作的焦點。 */
+/* 下拉選單、核取方塊、滑桿與色票變更後立刻交回焦點，避免鎖定控制項。 */
 document.addEventListener('change',(e)=>{
   const t=e.target;
+  if(t.tagName==='SELECT' || (t.tagName==='INPUT' && (t.type==='checkbox' || t.type==='radio' || t.type==='range' || t.type==='color'))){
+    setTimeout(()=>{
+      if(document.activeElement!==t) return;
+      const scope=t.closest?.('[role="dialog"], dialog, [data-enter-scope], .float-panel');
+      if(scope?.hasAttribute('tabindex')) scope.focus({preventScroll:true});
+      else t.blur();
+    },0);
+    return;
+  }
   if(t.closest?.(WINDOW_CONTROLS)) return;
-  if(t.tagName==='SELECT' || (t.tagName==='INPUT' && (t.type==='number' || t.type==='range' || t.type==='color'))){
+  if(t.tagName==='INPUT' && t.type==='number'){
     setTimeout(()=>t.blur(),0);
   }
 });
@@ -824,7 +886,8 @@ function updateConfigUI() {
   });
   document.querySelectorAll('.ow-toggle-btn').forEach(btn => {
     btn.textContent = State.overwriteMode ? '可覆蓋' : '不覆蓋';
-    btn.classList.toggle('primary', State.overwriteMode);
+    btn.classList.remove('primary');
+    btn.classList.toggle('on', State.overwriteMode);
   });
   document.querySelectorAll('.ow-keep-btn').forEach(btn => {
     btn.classList.toggle('inactive-mode', !State.overwriteMode);
@@ -837,7 +900,8 @@ function updateConfigUI() {
   const rippleBtn = $('clipRippleBtn');
   if (rippleBtn) {
     const on = !!State.clipRippleMove;
-    rippleBtn.classList.toggle('primary', on);
+    rippleBtn.classList.remove('primary');
+    rippleBtn.classList.toggle('on', on);
     rippleBtn.setAttribute('aria-pressed', String(on));
     const lbl = rippleBtn.querySelector('.lbl');
     if (lbl) lbl.textContent = on ? '連鎖移動' : '僅移選取';
@@ -972,6 +1036,7 @@ async function initDesktop(){
   const brand=document.querySelector('.brand');
   if(brand && !brand.querySelector('small')){ const sm=document.createElement('small'); sm.style.cssText='opacity:.55;font-size:11px;margin-left:6px;vertical-align:middle'; sm.textContent='桌面版'; brand.appendChild(sm); }
   document.querySelectorAll('.desktop-only').forEach(el=>{ el.style.display=''; }); // 顯示桌面專屬功能（匯出影片等）
+  viewportLayoutSync.schedule({ timeline:true, video:true });
   try{
     const s=await desktopStatus;
     const eng=$('stEngine');
@@ -1192,7 +1257,7 @@ setTimeout(() => {
   if (audioTracksCountInput) {
     audioTracksCountInput.addEventListener('change', async () => {
       const val = parseInt(audioTracksCountInput.value, 10);
-      if (val >= 1 && val <= 32) {
+      if (val >= 1 && val <= 64) {
         if (typeof AudioRouting !== 'undefined' && AudioRouting.setBusCount) {
           if (await AudioRouting.setBusCount(val)) {
             setStatus(`已將專案音軌數設定為 ${val}`, 'ok');

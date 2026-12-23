@@ -461,3 +461,120 @@ it('5.1-FM 切換為 2.0 降混保留全部 6 軌 bus、自動更名 2.0-FM 並�
   }));
   expect(State.audioProject).toEqual(initial);
 });
+
+it('素材配置視窗可先設定 1-6 為 5.1FM-國語、7-8 為 2.0FM-國語，再一鍵同步專案並儲存', () => {
+  source();
+  const presetBtn = document.querySelector('.audio-sg-preset-btn[data-sg-preset="src-8-51-20"]');
+  expect(presetBtn).not.toBeNull();
+  presetBtn.click();
+  vi.runAllTimers();
+
+  const sgRows = [...document.querySelectorAll('.audio-src-grp-table tbody tr[data-sg-index]')];
+  expect(sgRows).toHaveLength(2);
+  expect(sgRows[0].querySelector('.audio-sg-name').value).toBe('5.1FM-國語');
+  expect(sgRows[1].querySelector('.audio-sg-name').value).toBe('2.0FM-國語');
+  expect(document.querySelectorAll('.audio-route-ch-grp-tag')[0].textContent).toBe('5.1FM-國語 · L');
+  expect(document.querySelectorAll('.audio-route-ch-grp-tag')[6].textContent).toBe('2.0FM-國語 · L');
+
+  document.getElementById('audioSyncSourceGroupsToProject').click();
+  vi.runAllTimers();
+  act('儲存配線');
+
+  expect(State.audioProject.sourceMaps.master.groups).toHaveLength(2);
+  expect(State.audioProject.exportLayout.streams.map(s => [s.name, s.role, s.language, s.busIds.length])).toEqual([
+    ['5.1FM-國語', '5.1FM', 'cmn', 6],
+    ['2.0FM-國語', '2.0FM', 'cmn', 2],
+  ]);
+  expect(State.audioProject.sourceMaps.master.channels[0].busIds).toEqual([State.audioProject.buses[0].id]);
+  expect(State.audioProject.sourceMaps.master.channels[6].busIds).toEqual([State.audioProject.buses[6].id]);
+});
+
+it('專案音訊套用 5.1-FM + 2.0-FM 範本後將語言改為國語，名稱自動更新為 5.1FM-國語／2.0FM-國語並同步刷新音量表', () => {
+  AudioRouting.openOutputSettings();
+  vi.runAllTimers();
+  document.querySelector('.audio-delivery-preset[data-preset="8-fm"]').click();
+  vi.runAllTimers();
+
+  const rows = [...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')];
+  expect(rows).toHaveLength(2);
+  expect(rows[0].querySelector('.audio-output-name').value).toBe('5.1-FM');
+  expect(rows[1].querySelector('.audio-output-name').value).toBe('2.0-FM');
+
+  for (const row of rows) {
+    const langSel = row.querySelector('.audio-output-lang');
+    langSel.value = 'cmn';
+    langSel.dispatchEvent(new Event('change'));
+  }
+  vi.runAllTimers();
+
+  expect(rows[0].querySelector('.audio-output-name').value).toBe('5.1FM-國語');
+  expect(rows[1].querySelector('.audio-output-name').value).toBe('2.0FM-國語');
+
+  act('儲存輸出設定');
+  expect(State.audioProject.exportLayout.streams.map(s => [s.name, s.language])).toEqual([
+    ['5.1FM-國語', 'cmn'],
+    ['2.0FM-國語', 'cmn'],
+  ]);
+});
+
+it('輸出設定支援上下按鈕重排、衍生降混插入、4ch/10ch 無障礙範本、內嵌錯誤標示與交付 Esc 安全返回', async () => {
+  State.audioProject.buses = Array.from({ length: 10 }, (_, i) => ({ id: `b${i + 1}`, name: `A${i + 1}`, volume: 1 }));
+  AudioRouting.openOutputSettings();
+  vi.runAllTimers();
+
+  // 4ch 與 10ch 無障礙範本皆存在且可套用
+  expect(document.querySelector('.audio-delivery-preset[data-preset="4-fm-hi-vin"]')).not.toBeNull();
+  const preset10 = document.querySelector('.audio-delivery-preset[data-preset="10-hi-vin"]');
+  expect(preset10).not.toBeNull();
+  preset10.click();
+  vi.runAllTimers();
+  let rows = [...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')];
+  expect(rows.map(r => r.querySelector('.audio-output-name').value)).toEqual(['5.1-FM', '2.0-FM', 'HI', 'VI-N']);
+
+  // 點擊第一列「下移」按鈕真正將 5.1-FM 與 2.0-FM 交換順序
+  rows[0].querySelector('.audio-output-move-down').click();
+  vi.runAllTimers();
+  rows = [...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')];
+  expect(rows.map(r => r.querySelector('.audio-output-name').value)).toEqual(['2.0-FM', '5.1-FM', 'HI', 'VI-N']);
+
+  // 軌數欄位按 Enter 只套用軌數而不直接關閉對話框
+  const countInput = document.getElementById('audioOutputBusCount');
+  countInput.value = '12';
+  countInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await vi.runAllTimersAsync();
+  expect(document.getElementById('modalBg').classList.contains('show')).toBe(true);
+  expect(State.audioProject.buses).toHaveLength(12);
+
+  // 將新增一組輸出的起始音軌設為未指定，儲存會顯示內嵌 role="alert" 錯誤並標記 aria-invalid
+  document.getElementById('audioOutputAdd').click();
+  vi.runAllTimers();
+  const lastStartSel = [...document.querySelectorAll('.audio-output-start')].at(-1);
+  lastStartSel.value = '';
+  lastStartSel.dispatchEvent(new Event('change'));
+  act('儲存輸出設定');
+  const errBox = document.getElementById('audioOutputError');
+  expect(errBox?.hidden).toBe(false);
+  expect(errBox?.textContent).toContain('專案音訊軌');
+  expect(document.querySelector('.audio-output-start.input-error')?.getAttribute('aria-invalid')).toBe('true');
+  act('取消');
+
+  // 交付輸出設定：點擊「+ 衍生 2.0 降混」插入衍生串流；按 Esc (closeModal) 會呼叫 onBack({ saved: false }) 返回交付清單
+  const spec = createDeliveryAudioSpec(State.audioProject, {
+    audioPlan: {
+      streams: [{ id: 'grp-main', name: '5.1FM-國語', role: '5.1FM', language: 'cmn', layout: '5.1', busIds: ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'] }],
+    },
+  });
+  const back = vi.fn();
+  AudioRouting.openDeliveryOutputSettings(spec, back, { deliveryFormat: 'h264' });
+  vi.runAllTimers();
+  const deriveBtn = document.querySelector('.audio-output-derive[data-derive="stereoFrom51"]');
+  expect(deriveBtn).not.toBeNull();
+  deriveBtn.click();
+  vi.runAllTimers();
+  const dRows = [...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')];
+  expect(dRows).toHaveLength(2);
+  expect(dRows[1].querySelector('.audio-output-layout').value).toBe('stereoFrom51');
+
+  closeModal(); // 模擬按 Esc 或右上角 ×
+  expect(back).toHaveBeenCalledWith({ saved: false });
+});

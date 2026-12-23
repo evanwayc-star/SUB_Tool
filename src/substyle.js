@@ -266,12 +266,20 @@ export function hexToRgba(hex, a){
 }
 
 /* ---- ASS ---- */
-/* #rrggbb → &HAABBGGRR&（AA=alpha，00=不透明、FF=全透明） */
+/* #rrggbb → &HAABBGGRR（Style 行專用，8 碼含前置 Alpha） */
 export function hexToAssColor(hex, alpha01){
   const c = (hex || '#ffffff').replace('#', '');
   const v = c.length === 6 ? c : 'ffffff';
   const aa = alpha01 == null ? '00' : Math.round((1 - Math.max(0, Math.min(1, alpha01))) * 255).toString(16).padStart(2, '0').toUpperCase();
   return `&H${aa}${v.slice(4,6)}${v.slice(2,4)}${v.slice(0,2)}`.toUpperCase();
+}
+
+/* #rrggbb → &HBBGGRR&（行內 \c / \3c / \4c 覆寫標籤專用 6 碼標準格式；
+   避免 VSFilter / MPC-HC / PotPlayer 將 8 碼誤解為 &HBBGGRRAA& 尾端透明度而變透明或偏色） */
+export function hexToAssTagColor(hex){
+  const c = (hex || '#ffffff').replace('#', '');
+  const v = c.length === 6 ? c : 'ffffff';
+  return `&H${v.slice(4,6)}${v.slice(2,4)}${v.slice(0,2)}&`.toUpperCase();
 }
 
 /* 生效樣式 → ASS Alignment（\an 的 1-9 numpad）＝ 垂直基數(下1/中4/上7) ＋ 水平(左0/中1/右2)。
@@ -325,12 +333,12 @@ export function cueAssTags(diff, st=null){
   let t = '';
   if(diff.font != null) t += `\\fn${assFontName(diff.font)}`; // 同 Style：ASS 認的是內部家族名
   if(diff.fontSize != null || (st && (diff.font != null || diff.vertical != null))) t += `\\fs${st ? assFontSize(st) : diff.fontSize}`;
-  if(diff.color != null) t += `\\c${hexToAssColor(diff.color)}&`;
+  if(diff.color != null) t += `\\c${hexToAssTagColor(diff.color)}`;
   if(diff.bold != null) t += `\\b${diff.bold ? 1 : 0}`;
   if(diff.italic != null) t += `\\i${diff.italic ? 1 : 0}`;
   if(diff.letterSpacing != null) t += `\\fsp${diff.letterSpacing}`;
   if(diff.outline != null) t += `\\bord${st?.bgBox ? Math.max(1, finiteNonNegative(diff.outline)) : diff.outline}`;
-  if(diff.outlineColor != null) t += `\\3c${hexToAssColor(diff.outlineColor)}&`;
+  if(diff.outlineColor != null) t += `\\3c${hexToAssTagColor(diff.outlineColor)}`;
   if(diff.shadow != null) t += `\\shad${diff.shadow}`;
   if(diff.angle != null) t += `\\frz${-diff.angle}`; // ASS \frz 逆時針為正 → 取負
   return t ? `{${t}}` : '';

@@ -69,7 +69,40 @@ function normalizeMp3Kbps(value) {
   return kbps;
 }
 
-const DELIVERY_FORMAT_PRESETS = Object.freeze([DVD_ISO, BD_ISO, MOD_FHD, AIRLINE_DMPES, AIRLINE_DMPES_4M, AIRLINE_EXW]);
+const XDCAM_HD50 = Object.freeze({
+  format: 'xdcam-hd50', label: 'XDCAM HD 50 NTSC (MXF)', fileLabel: 'XDCAM-HD50', extension: '.mxf', kind: 'mxf',
+  displayAspect: '16:9', scan: 'progressive', audioLabel: '24-bit PCM 離散單聲道',
+  width: 1920, height: 1080, fps: 29.97, videoKbps: 50000,
+  sampleRate: 48000, maxAudioChannels: 16,
+});
+
+// 來源：Premiere Pro / Sony XDCAM HD422 50 Mbps NTSC (MXF OP1a)。
+// 29.97 支援漸進式 (30p) 與上圖場優先 (60i)，23.976 固定漸進式 (24p)。
+const XDCAM_VIDEO_MODES = Object.freeze([
+  Object.freeze({ id: '29.97p', fps: 29.97, width: 1920, height: 1080, scan: 'progressive', gop: 15, label: '1080p 漸進式 (30p)' }),
+  Object.freeze({ id: '29.97i', fps: 29.97, width: 1920, height: 1080, scan: 'interlaced', gop: 15, label: '1080i 上圖場優先 (60i)' }),
+  Object.freeze({ id: '23.976p', fps: 23.976, width: 1920, height: 1080, scan: 'progressive', gop: 12, label: '1080p 漸進式 (24p)' }),
+]);
+
+function xdcamVideoMode(fps, scan) {
+  if (typeof fps === 'string') {
+    const byId = XDCAM_VIDEO_MODES.find(mode => mode.id === fps.trim().toLowerCase());
+    if (byId) return byId;
+  }
+  const rate = Number(fps);
+  if (!Number.isFinite(rate)) return null;
+  if (Math.abs(rate - 23.976) < 0.01) {
+    if (scan === 'interlaced') return null;
+    return XDCAM_VIDEO_MODES.find(mode => mode.id === '23.976p') || null;
+  }
+  if (Math.abs(rate - 29.97) < 0.01) {
+    const wantScan = scan === 'interlaced' ? 'interlaced' : 'progressive';
+    return XDCAM_VIDEO_MODES.find(mode => mode.scan === wantScan && Math.abs(mode.fps - 29.97) < 0.01) || null;
+  }
+  return null;
+}
+
+const DELIVERY_FORMAT_PRESETS = Object.freeze([XDCAM_HD50, DVD_ISO, BD_ISO, MOD_FHD, AIRLINE_DMPES, AIRLINE_DMPES_4M, AIRLINE_EXW]);
 const DELIVERY_FORMAT_OPTIONS = Object.freeze([
   Object.freeze({ format: 'prores', label: 'ProRes422HQ-MOV', extension: '.mov' }),
   Object.freeze({ format: 'h264', label: 'H264-MP4', extension: '.mp4' }),
@@ -99,8 +132,34 @@ function discVideoKbps(preset, duration, streamCount) {
 }
 
 function aacKbps(channels) {
-  return channels >= 6 ? 640 : channels >= 2 ? 320 : 192;
+  return channels >= 8 ? 768 : channels >= 6 ? 640 : channels >= 3 ? 384 : channels >= 2 ? 320 : 192;
 }
+
+const STREAM_INPUT_CHANNELS = Object.freeze({
+  mono: 1,
+  stereo: 2,
+  stereoLtRt: 2,
+  '2.1': 3,
+  stereoFrom21: 3,
+  '5.1': 6,
+  stereoFrom51: 6,
+  '7.1': 8,
+  stereoFrom71: 8,
+  surround51From71: 8,
+});
+
+const STREAM_OUTPUT_CHANNELS = Object.freeze({
+  mono: 1,
+  stereo: 2,
+  stereoLtRt: 2,
+  '2.1': 3,
+  stereoFrom21: 2,
+  '5.1': 6,
+  stereoFrom51: 2,
+  '7.1': 8,
+  stereoFrom71: 2,
+  surround51From71: 6,
+});
 
 function validStreamBuses(stream, count) {
   return Number.isInteger(count) && Array.isArray(stream?.busIds) && stream.busIds.length === count
@@ -119,7 +178,7 @@ function normalizeDeliveryPresetAudio(format, plan) {
       return { ...plan, streams: [{ id: 'mp3-output', layout: busIds.length === 1 ? 'mono' : 'stereo', busIds }] };
     }
   }
-  if ((format !== 'mp3' && !preset) || preset?.kind === 'disc' || !Array.isArray(plan?.streams)) return plan;
+  if ((format !== 'mp3' && !preset) || preset?.kind === 'disc' || preset?.kind === 'mxf' || !Array.isArray(plan?.streams)) return plan;
   const streams = plan.streams;
   if (streams.length !== 2 || !streams.every(s => s?.layout === 'mono' && validStreamBuses(s, 1))) return plan;
   const busIds = streams.flatMap(s => s.busIds);
@@ -132,25 +191,37 @@ function deliveryPresetAudioProblem(format, plan) {
   if (format === 'mp3') {
     const streams = normalizeDeliveryPresetAudio(format, plan)?.streams;
     const stream = Array.isArray(streams) && streams.length === 1 ? streams[0] : null;
-    const channels = { mono: 1, stereo: 2, stereoLtRt: 2, '5.1': 6, stereoFrom51: 6 };
-    if (stream && validStreamBuses(stream, channels[stream.layout])) return null;
-    return 'MP3 需要一組音軌，請在「音軌」選擇 Mono、Stereo、Lt/Rt 或一組 5.1（混為立體聲）。';
+    if (stream && validStreamBuses(stream, STREAM_INPUT_CHANNELS[stream.layout])) return null;
+    return 'MP3 需要一組音軌，請在「音軌」選擇 Mono、Stereo、Lt/Rt，或單一 2.1 / 5.1 / 7.1（自動降混為立體聲）。';
   }
   if (!preset || plan == null) return null;
   const normalized = normalizeDeliveryPresetAudio(format, plan);
   const streams = normalized.streams;
   // 只有省略 plan 才能由主程序從母素材選取音訊；空或不合法的編組必須修正。
-  if (preset.kind === 'disc') {
-    const channels = { mono: 1, stereo: 2, stereoLtRt: 2, '5.1': 6, stereoFrom51: 6 };
-    if (Array.isArray(streams) && streams.length > 0 && streams.length <= preset.maxAudioStreams
-        && streams.every(stream => validStreamBuses(stream, channels[stream?.layout]))) return null;
-    return `${preset.label} 需要 1–${preset.maxAudioStreams} 條 Mono、Stereo、Lt/Rt、5.1 或 5.1→2.0 降混音訊串流；請在「音軌」設定完整的交付編組。`;
+  if (preset.kind === 'mxf') {
+    const totalChannels = Array.isArray(streams)
+      ? streams.reduce((sum, stream) => sum + (STREAM_OUTPUT_CHANNELS[stream?.layout] || 0), 0)
+      : 0;
+    if (Array.isArray(streams) && streams.length > 0 && totalChannels > 0
+        && totalChannels <= preset.maxAudioChannels
+        && streams.every(stream => validStreamBuses(stream, STREAM_INPUT_CHANNELS[stream?.layout]))) return null;
+    return `${preset.label} 需要 1–${preset.maxAudioChannels} 聲道有效音軌編組（自動展開為獨立 24-bit PCM 離散單聲道）。`;
   }
-  if (Array.isArray(streams) && streams.length === 1 && (
-    (streams[0]?.layout === 'stereo' && validStreamBuses(streams[0], 2))
-    || (streams[0]?.layout === 'stereoFrom51' && validStreamBuses(streams[0], 6))
-  )) return null;
-  return `${preset.label} 需要單一 Stereo（2 聲道）；請在「音軌」選擇兩條專案音軌，或改用「5.1 → 2.0 降混」。`;
+  if (preset.kind === 'disc') {
+    if (Array.isArray(streams) && streams.some(stream => stream?.layout === '7.1')) {
+      return `${preset.label} 使用 AC-3 編碼（最高 5.1），不支援原生 7.1；請改用一鍵「7.1 → 5.1」或「7.1 → 2.0」降混。`;
+    }
+    const discChannels = {
+      mono: 1, stereo: 2, stereoLtRt: 2, '2.1': 3, stereoFrom21: 3,
+      '5.1': 6, stereoFrom51: 6, stereoFrom71: 8, surround51From71: 8,
+    };
+    if (Array.isArray(streams) && streams.length > 0 && streams.length <= preset.maxAudioStreams
+        && streams.every(stream => validStreamBuses(stream, discChannels[stream?.layout]))) return null;
+    return `${preset.label} 需要 1–${preset.maxAudioStreams} 條 Mono、2.0、2.1、5.1 或降混音訊串流；請在「音軌」設定完整的交付編組。`;
+  }
+  const stereoLayouts = { stereo: 2, stereoFrom21: 3, stereoFrom51: 6, stereoFrom71: 8 };
+  if (Array.isArray(streams) && streams.length === 1 && validStreamBuses(streams[0], stereoLayouts[streams[0]?.layout])) return null;
+  return `${preset.label} 需要單一 Stereo（2 聲道）；請在「音軌」選擇兩條專案音軌，或改用「2.1 / 5.1 / 7.1 → 2.0 降混」。`;
 }
 
 // Return a planning estimate in decimal bytes. Encoded payload, mux headers and
@@ -161,15 +232,28 @@ function estimateDeliveryBytes(spec) {
   const preset = getDeliveryFormatPreset(format);
   const streams = audioPlan?.streams ?? [{ layout: 'stereo' }];
   if (!Array.isArray(streams)) return null;
-  const channels = streams.map(s => ({ mono: 1, stereo: 2, stereoLtRt: 2, stereoFrom51: 2, '5.1': 6 })[s?.layout] || 0);
+  const channels = streams.map(s => STREAM_OUTPUT_CHANNELS[s?.layout] || 0);
   const bytes = kbps => Math.round(kbps * 125 * duration);
   if (format === 'wav') {
-    const hasDownmix = Array.isArray(audioPlan?.streams) && audioPlan.streams.some(s => s?.layout === 'stereoFrom51');
-    const count = hasDownmix ? channels.reduce((sum, n) => sum + n, 0) : audioPlan?.buses?.length;
+    const hasDownmix = Array.isArray(audioPlan?.streams) && audioPlan.streams.some(s =>
+      ['stereoFrom21', 'stereoFrom51', 'stereoFrom71', 'surround51From71'].includes(s?.layout));
+    const streamChannelTotal = channels.reduce((sum, n) => sum + n, 0);
+    const hasStreamReuse = Array.isArray(audioPlan?.streams) && (() => {
+      const ids = audioPlan.streams.flatMap(s => Array.isArray(s?.busIds) ? s.busIds : []);
+      return ids.length > new Set(ids).size;
+    })();
+    const count = (hasDownmix || hasStreamReuse)
+      ? streamChannelTotal
+      : (audioPlan?.buses?.length ?? (Array.isArray(audioPlan?.streams) && audioPlan.streams.length > 0 ? streamChannelTotal : 0));
     return count > 0 ? bytes(48 * 24 * count) : null;
   }
   if (format === 'mp3') {
     try { return bytes(normalizeMp3Kbps(spec.mp3Kbps)); } catch { return null; }
+  }
+  if (preset?.kind === 'mxf') {
+    const totalAudioCh = channels.reduce((sum, n) => sum + n, 0) || 2;
+    // 50 Mbps MPEG-2 4:2:2 視訊 + 48 kHz 24-bit PCM 離散單聲道 + 約 1.5% MXF OP1a 封裝開銷。
+    return bytes((preset.videoKbps + 48 * 24 * totalAudioCh) * 1.015);
   }
   if (preset?.kind === 'disc') {
     const video = discVideoKbps(preset, duration, streams.length);
@@ -205,10 +289,11 @@ function deliverySizeLabel(spec) {
 
 module.exports = {
   estimateDeliveryBytes, deliverySizeLabel,
-  MOD_FHD, AIRLINE_EXW, AIRLINE_DMPES, AIRLINE_DMPES_4M, DVD_ISO, BD_ISO,
+  MOD_FHD, AIRLINE_EXW, AIRLINE_DMPES, AIRLINE_DMPES_4M, DVD_ISO, BD_ISO, XDCAM_HD50,
   MP3_BITRATES, normalizeMp3Kbps,
   discVideoKbps, aacKbps,
   BD_VIDEO_MODES, bdVideoMode, availableBdVideoModes,
+  XDCAM_VIDEO_MODES, xdcamVideoMode,
   DELIVERY_FORMAT_PRESETS, DELIVERY_FORMAT_OPTIONS, getDeliveryFormatPreset, getDeliveryFormatOption,
   isAudioDeliveryFormat, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem,
 };

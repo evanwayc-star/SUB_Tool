@@ -29,7 +29,7 @@
       </div>
       <div class="menubar-group" role="group" aria-label="影音與字幕檔案">
         <button class="icon" data-act="open-media" tabindex="-1" title="匯入影片或音訊檔"><span data-ui-icon="film" aria-hidden="true"></span> <span class="lbl">開啟影音</span></button>
-        <button class="icon" data-act="imp-auto" tabindex="-1" title="匯入字幕（自動辨識格式）"><span data-ui-icon="import" aria-hidden="true"></span> <span class="lbl">匯入字幕</span></button>
+        <button class="icon" data-act="imp-auto" tabindex="-1" title="匯入字幕（自動辨識 SRT / VTT / ASS / SSA / TXT）"><span data-ui-icon="import" aria-hidden="true"></span> <span class="lbl">匯入字幕</span></button>
         <div class="sep" aria-hidden="true"></div>
         <button class="icon" data-act="exp-dialog" tabindex="-1" title="匯出字幕"><span data-ui-icon="export" aria-hidden="true"></span> <span class="lbl">匯出字幕</span></button>
       </div>
@@ -102,8 +102,8 @@
             <h2>尚未載入影音</h2>
             <p class="no-video-hint">拖曳影片、音訊或 .subtool 專案檔到此處，或從下方開啟</p>
             <div class="no-video-actions">
-              <button type="button" class="primary" data-act="open-media">開啟影音</button>
-              <button type="button" data-act="open-project">開啟專案</button>
+              <button type="button" class="primary" data-act="open-project">開啟專案</button>
+              <button type="button" class="primary-blue" data-act="open-media">開啟影音</button>
             </div>
           </div>
           <div class="speed-osd" id="speedOsd"></div>
@@ -160,7 +160,7 @@
           <div class="rhead-context">
             <span class="title">字幕列表</span>
             <select id="listTrackSel" aria-label="字幕軌道" title="切換顯示的字幕軌道"></select>
-            <span class="count" id="subCount">0 句</span>
+            <span class="count" id="subCount">共 0 句</span>
             <select id="subStyleFilter" aria-label="篩選樣式" title="篩選樣式" style="display:none;"></select>
             <label class="rhead-jump" for="subJumpInput" title="輸入句號自動跳轉並選取該句字幕（Enter 結束輸入，支援滾輪微調）">
               <span>到</span>
@@ -181,7 +181,7 @@
             </div>
             <div class="rhead-action-group" role="group" aria-label="搜尋與檢查">
               <button class="icon" data-act="search-open" title="搜尋 / 取代 (Ctrl+F)" aria-controls="searchDialog" aria-expanded="false"><span data-ui-icon="search" aria-hidden="true"></span></button>
-              <button class="icon has-label" data-act="check-panel" id="checkPanelBtn" title="字幕檢查 (9)" aria-controls="checkPanel" aria-expanded="false"><span data-ui-icon="check" aria-hidden="true"></span> 檢查</button>
+              <button class="icon has-label" data-act="check-panel" id="checkPanelBtn" title="字幕檢查 (9)" aria-controls="checkPanel" aria-expanded="false"><span data-ui-icon="check" aria-hidden="true"></span> 檢查<span class="cp-btn-badge" id="checkPanelBadge" hidden></span></button>
             </div>
           </div>
         </div>
@@ -215,8 +215,8 @@
               <input type="number" id="tsSize" aria-label="字幕字級（px）" min="10" max="300" step="1"><span class="ts-unit">px</span>
             </div>
             <div class="ts-group">
-              <button class="ts-toggle" id="tsBold" title="粗體"><b>B</b></button>
-              <button class="ts-toggle" id="tsItalic" title="斜體"><i>I</i></button>
+              <button type="button" class="ts-toggle" id="tsBold" aria-label="粗體" aria-pressed="false" title="粗體"><b>B</b></button>
+              <button type="button" class="ts-toggle" id="tsItalic" aria-label="斜體" aria-pressed="false" title="斜體"><i>I</i></button>
             </div>
             <div class="ts-group">
               <span class="ts-label" title="多行／多句字幕彼此的對齊方式">對齊</span>
@@ -229,7 +229,7 @@
               </select>
             </div>
             <div class="ts-group">
-              <button class="ts-toggle" id="tsVertical" title="直書（逐字直排；多行＝多列，第一行在左）">直</button>
+              <button type="button" class="ts-toggle" id="tsVertical" aria-label="直書" aria-pressed="false" title="直書（逐字直排；多行＝多列，第一行在左）">直</button>
             </div>
             <div class="ts-group">
               <span class="ts-label">字色</span>
@@ -277,7 +277,7 @@
               <input type="number" id="tsShadow" aria-label="陰影大小（px）" min="0" max="10" step="0.5" title="陰影大小 px">
             </div>
             <div class="ts-group">
-              <button class="ts-toggle" id="tsBgBox" title="背景色塊">底</button>
+              <button type="button" class="ts-toggle" id="tsBgBox" aria-label="背景色塊" aria-pressed="false" title="背景色塊">底</button>
               <input type="color" id="tsBgColor" aria-label="背景色塊顏色" title="背景色">
               <input type="number" id="tsBgAlpha" aria-label="背景不透明度（百分比）" min="0" max="100" step="5" title="背景不透明度 %"><span class="ts-unit">%</span>
             </div>
@@ -311,7 +311,7 @@
           </div>
         </div>
         <div class="track-style-empty-bar" id="trackStyleEmptyBar">
-          <span class="ts-empty-hint">選取任一字幕即可編輯樣式</span>
+          <span class="ts-empty-hint">選取任一字幕即可編輯樣式（改完可按「全軌套用」套用至整軌）</span>
           <button type="button" class="ts-preset" id="tsPresetMgrQuick" title="管理常用樣式（改名／匯入匯出／刪除）"><span data-ui-icon="settings" aria-hidden="true"></span> 常用樣式庫</button>
         </div>
       </aside>
@@ -322,15 +322,15 @@
     <!-- ===== 時間軸 ===== -->
     <div class="timeline" id="timelinePanel">
       <div class="tl-toolbar">
-        <span class="tl-toolbar-title" style="font-weight:600">⏱ <span class="lbl">時間軸</span></span>
+        <span class="tl-toolbar-title" style="font-weight:600"><span data-ui-icon="clock" aria-hidden="true"></span> <span class="lbl">時間軸</span></span>
         <button type="button" class="icon tl-toolbar-toggle" id="tlToolbarToggle"
           aria-controls="tlToolbarOptions" aria-expanded="true" aria-label="收合時間軸工具"
           title="收合音軌數與時間軸工具"><span data-role="timeline-toolbar-icon" aria-hidden="true">«</span></button>
 
         <div class="tl-toolbar-options" id="tlToolbarOptions">
-          <div class="project-audio-count" title="主專案音軌數；可直接輸入 1–32 軌，每份輸出可另選音軌">
+          <div class="project-audio-count" title="主專案音軌數；可直接輸入 1–64 軌，每份輸出可另選音軌群組">
             <span class="project-audio-count-label">專案音軌數</span>
-            <input type="number" id="projectAudioTracksCount" min="1" max="32" value="2" aria-label="主專案音軌數">
+            <input type="number" id="projectAudioTracksCount" min="1" max="64" value="2" aria-label="主專案音軌數">
             <span class="project-audio-count-unit" aria-hidden="true">軌</span>
           </div>
           <button class="icon" data-act="audio-project-settings" title="設定主專案音軌數與預設輸出編組"><span data-ui-icon="settings" aria-hidden="true"></span> <span class="lbl">專案音軌</span></button>
@@ -412,7 +412,7 @@
             <div class="tl-inpoint" id="tlInpoint" style="display:none"></div>
             <div class="tl-playhead" id="tlPlayhead" style="left:0"></div>
             <div id="tlSnapGuide"
-              style="display:none;position:absolute;top:0;bottom:0;width:2px;background:#44ff44;box-shadow:0 0 6px #44ff44;z-index:999;pointer-events:none;">
+              style="display:none;position:absolute;top:0;bottom:0;width:2px;background:#4ade80;z-index:999;pointer-events:none;">
             </div>
           </div>
         </div>
@@ -458,7 +458,7 @@
   <input type="file" id="fileMedia" accept="video/*,audio/*,.mxf,.mov,.mp4,.mkv,.mp3,.wav,.m4a,.aac,.flac,.ogg" multiple
     style="display:none">
   <input type="file" id="fileProject" accept=".subtool,.json" style="display:none">
-  <input type="file" id="fileSub" accept=".srt,.ass,.ssa,.txt" style="display:none">
+  <input type="file" id="fileSub" accept=".srt,.vtt,.ass,.ssa,.txt" style="display:none">
 
   <div class="ctxmenu" id="ctxmenu"></div>
 
@@ -482,7 +482,8 @@
       <div class="cp-row cp-issue" id="cpNoTime"><span class="cp-label">[無時間碼]</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpNoTime" title="全選所有無時間碼字幕" disabled>全選</button><span class="cp-nums"></span>
       </div>
-      <div class="cp-row cp-issue" id="cpOverlap"><span class="cp-label">時間碼重疊</span><span class="cp-nums"></span>
+      <div class="cp-row cp-issue" id="cpOverlap"><span class="cp-label">時間碼重疊</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpOverlap" title="全選所有時間碼重疊字幕" disabled>全選</button><span class="cp-nums"></span>
       </div>
       <div class="cp-row cp-issue cp-shotchange-row" id="cpShotChange"><span class="cp-label">切鏡跨鏡</span><button
           class="mini cp-act" data-act="align-shot-changes"
@@ -495,20 +496,29 @@
           class="mini cp-act cp-select-all" data-select-check="cpMulti" title="全選所有 3 行以上字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpTrim"><span class="cp-label">頭尾為空白</span><button class="mini cp-act"
           data-act="trim-track" title="自動刪除該軌道所有頭尾空白">Trim</button><span class="cp-nums"></span></div>
+      <div class="cp-row cp-issue" id="cpDoubleSpace" title="檢查雙重空白符號：半形×2、全形×2、半形+全形、全形+半形"><span class="cp-label">雙重空白符號</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpDoubleSpace" title="全選所有雙重空白符號字幕" disabled>全選</button><span class="cp-nums"></span></div>
+      <div class="cp-row cp-issue" id="cpBracketSymbol" title="檢查括號符號：( ) （ ） &quot; ＂"><span class="cp-label">括號符號</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpBracketSymbol" title="全選所有括號符號字幕" disabled>全選</button><span class="cp-nums"></span></div>
+      <div class="cp-row cp-issue" id="cpBracketSpace" title="檢查括號+空白：半形／全形括號及雙引號前後相鄰空白"><span class="cp-label">括號+空白</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpBracketSpace" title="全選所有括號+空白字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpOverLen"><span class="cp-label">超過<input id="cpLenInput" type="number" min="1"
-            max="9999" placeholder="—" aria-label="每行字數上限" title="輸入字數上限，超過的部分會以紅色粗體顯示">字</span><span class="cp-nums"></span></div>
+            max="9999" placeholder="—" aria-label="每行字數上限" title="輸入字數上限，超過的部分會以紅色粗體顯示">字</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpOverLen" title="全選所有超過字數上限的字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue cp-contains-row" id="cpContains"><span class="cp-label">包含文字</span><input
-          id="cpContainsInput" type="text" value="  ||　　|| 　||　 ||(||（||( ||（　||)||）|| )||　）||&quot;||＂|| &quot;||　＂||&quot; ||＂　" aria-label="檢查包含的文字"
-          title="以 || 分隔多個關鍵字（OR 搜尋，不分大小寫，保留頭尾空白）&#10;預設：連續空白（半形／全形）、半形／全形括號與雙引號及相鄰空白"><button type="button"
+          id="cpContainsInput" type="text" value="" placeholder="以 || 分隔多個關鍵字" aria-label="檢查包含的文字"
+          title="以 || 分隔多個關鍵字（OR 搜尋，不分大小寫，保留頭尾空白）"><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpContains" title="全選所有包含指定文字的字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpDictionary"><span class="cp-label">含<button type="button" class="cp-edit-dictionary"
-          data-act="edit-subtitle-dictionary" aria-label="編輯字庫" aria-haspopup="dialog">字庫</button>文字</span><span class="cp-nums"></span></div>
+          data-act="edit-subtitle-dictionary" aria-label="編輯字庫" aria-haspopup="dialog">字庫</button>文字</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpDictionary" title="全選所有含字庫文字的字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-sep" role="separator"></div>
       <div class="cp-row" id="cpBlank"><span class="cp-label">　空白字幕</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpBlank" title="全選所有空白字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row" id="cpTwo"><span class="cp-label">　字幕 2 行</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpTwo" title="全選所有 2 行字幕" disabled>全選</button><span class="cp-nums"></span></div>
-      <div class="cp-row" id="cpConsecutiveIdentical"><span class="cp-label">　連續相同</span><span class="cp-nums"></span></div>
+      <div class="cp-row" id="cpConsecutiveIdentical"><span class="cp-label">　連續相同</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpConsecutiveIdentical" title="全選所有連續相同字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-sep" role="separator"></div>
       <details class="cp-srt-section" id="cpSrtSection">
         <summary class="cp-srt-summary">
@@ -548,10 +558,12 @@
 
   <!-- 混音器面板 -->
   <div class="float-panel mixer-panel" id="mixerPanel" role="region" aria-labelledby="mixerPanelTitle">
-    <div class="fp-head"><span id="mixerPanelTitle">音量表</span><span class="spacer"></span><button class="fp-close"
+    <div class="fp-head"><span id="mixerPanelTitle">音量表</span><span class="spacer"></span><button type="button" class="mini mx-head-btn" data-act="audio-project-settings" title="設定主專案音軌數與預設輸出編組"><span data-ui-icon="settings" aria-hidden="true"></span> 專案音軌…</button><button class="fp-close"
         data-act="close-mixer" aria-label="關閉音量表"><span data-ui-icon="close" aria-hidden="true"></span></button></div>
     <div class="fp-body">
-      <div class="mixer-toolbar">
+      <div class="mixer-monitor-bar" id="mixerMonitorBar" aria-label="監聽群組與混音檢視控制（僅預覽，不影響匯出）"></div>
+      <div class="mixer-toolbar" role="toolbar" aria-label="專案混音總線工具（套用至監聽與匯出）">
+        <span class="mx-bus-scope-tag" title="以下推子與靜音設定會同時套用至監聽與匯出交付">匯出混音</span>
         <div class="mx-tool-group">
           <button class="mini mx-tool-btn" data-act="mixer-zero-faders" title="所有推子回歸 0.0 dB (Unity)">0 dB 歸零</button>
           <button class="mini mx-tool-btn" data-act="mixer-step-down" title="全體音訊軌音量 −1 dB">−1 dB</button>
@@ -559,8 +571,8 @@
         </div>
         <div class="mx-tool-sep"></div>
         <div class="mx-tool-group">
-          <button class="mini mx-tool-btn" data-act="mixer-muteall" id="mixerMuteAllBtn" title="切換所有音訊軌靜音/取消靜音">🔇 全靜音</button>
-          <button class="mini mx-tool-btn" data-act="mixer-reset" title="完整重設所有軌道音量為 0 dB 並取消靜音">⟲ 重設</button>
+          <button type="button" class="mini mx-tool-btn" data-act="mixer-muteall" id="mixerMuteAllBtn" aria-pressed="false" title="切換所有音訊軌靜音／取消靜音（同時套用至匯出）">全靜音</button>
+          <button type="button" class="mini mx-tool-btn" data-act="mixer-reset" title="完整重設所有軌道音量為 0 dB 並取消靜音">重設</button>
         </div>
       </div>
       <div class="mixer-strips" id="mixerStrips"></div>

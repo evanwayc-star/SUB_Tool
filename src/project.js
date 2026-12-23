@@ -43,6 +43,7 @@ import { normalizeExternalAudioData, assetRange } from './external-audio.js';
 import { audioLimiterSnapshot, audioMotherPath } from '../shared/audio-loudness.cjs';
 import { validProjectCanvas } from './project-canvas.js';
 import { normalizeProjectSceneCuts } from './scene-cuts.js';
+import { subtitleTrackMetadataSnapshot } from './subtitle-groups.js';
 export const CURRENT_PROJECT_SCHEMA_VERSION = 3;
 const PROJECT_APP = 'SUB Tool';
 const projectHeader = { app: PROJECT_APP, version: CURRENT_PROJECT_SCHEMA_VERSION };
@@ -333,7 +334,7 @@ function _buildProjectData({snapshot=null,workspace=null}={}){
     // posPct 僅供舊版 SUB Tool 讀取；新版以同值的 posY 為準。
     tracks:committed.tracks.map(t=>{
       const st=trackStyleSnapshot(t);
-      return {name:t.name,visible:t.visible!==false,locked:!!t.locked,...trackHeight(t,20),...st,posPct:st.posY};
+      return {name:t.name,visible:t.visible!==false,locked:!!t.locked,...subtitleTrackMetadataSnapshot(t),...trackHeight(t,20),...st,posPct:st.posY};
     }),
     pxPerSec:State.pxPerSec,
     ...(committed.exportIn!=null?{exportIn:committed.exportIn}:{}),
@@ -542,6 +543,7 @@ function resetProject(){
   if(_autoSaveTimer){ clearInterval(_autoSaveTimer); _autoSaveTimer=null; }
   resetAudioProject();
   State.vtracksCollapsed=false;
+  State.subtitleGroupCollapsed={};
   State.projectCanvas=null;
   State.recognitionTerms=[];
   State.sceneCuts=[];
@@ -719,6 +721,7 @@ function _restoreSubtitleTrack(raw,index){
     name:saved.name||('軌道 '+(index+1)),
     visible:saved.visible!==false,
     locked:!!saved.locked,
+    ...subtitleTrackMetadataSnapshot(saved),
     ...trackHeight(saved,20)
   };
   // 只還原專案內實際存在的 canonical 欄位；缺值繼續交由 effStyle 的單一預設來源處理。
@@ -996,6 +999,7 @@ const Project = {
     ensureVideoTrackCount(data.videoTrackCount);
     // 視訊軌收合屬於專案工作區狀態；舊專案沒有此欄位時維持原本的展開預設。
     State.vtracksCollapsed=data.vtracksCollapsed===true;
+    State.subtitleGroupCollapsed={};
     const pendingClips = (Array.isArray(data.clips) && data.clips.length) ? data.clips.map(raw=>{
       const clip=(raw&&typeof raw==='object')?{...raw}:{};
       // audioSrc 是 v4.35 runtime 名稱；v3 專案檔改存 audioSourceId，讀舊資料時保留相同來源識別。

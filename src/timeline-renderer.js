@@ -30,6 +30,27 @@ import { fitScale } from './image-compositor-engine.js'; // 「符合視窗」�
 import { State, trackVisible, newTrack, syncTrackCount, isSel, isClipSel, cueSuffix, newVideoTrack, ensureVideoTrackCount, videoTrackVisible, resetVideoTracks, newId,
   setSelection, deselect, pruneSelection, focusTrackKind, clearSelection,
   WAVE_GAIN_PRESETS, normalizeWaveGain, saveConfig } from './state.js';
+import {
+  buildSubtitleGroups,
+  buildTimelineSubtitleLayout,
+  parseSubtitleTrackName,
+  resolveSubtitleTrackMeta,
+} from './subtitle-groups.js';
+import audioGroups from '../shared/audio-groups.cjs';
+
+const {
+  AUDIO_LANGUAGES,
+  audioLanguageInfo,
+  audioLanguageLabel,
+  normalizeAudioLanguage,
+  uiChannelLabels,
+  sourceChannelGroupLabel,
+  hasStructuredAudioGroups,
+  formatAudioGroupName,
+  normalizeMonitorState,
+  inferSourceGroupsFromMap,
+  isDownmixLayout,
+} = audioGroups;
 import { clamp, pad, escapeHTML, escapeHTMLWithSpaces } from './util.js';
 import { Media, Wave } from './media.js';
 import { selectCue, refreshSelectionUI, renderSubRow } from './subtitles.js';
@@ -84,14 +105,402 @@ _onEvent('timeline:waveGain', value => setWaveGain(value));
 import * as L from './timeline-interaction-engine.js';
 const { RULER_H, ROW_H } = L;
 const PROVISIONAL_WAVE_HEIGHT=48;
+const CHANNEL_SUBROW_HEIGHT=34;
+const _expandedAudioLanes=new Set();
+const _groupTrackHeights=new Map();
+let _subGroupSoloSnapshot=null;
+
+function primaryProjectAudioGroups(){
+  const streams=State.audioProject?.exportLayout?.streams;
+  if(!Array.isArray(streams)||!streams.length) return [];
+  const primaryBusKeys=new Set(
+    streams
+      .filter(s=>s && Array.isArray(s.busIds) && s.busIds.length>0 && !isDownmixLayout(s.layout))
+      .map(s=>s.busIds.map(String).join(','))
+  );
+  return streams.filter(stream=>{
+    if(!stream || !Array.isArray(stream.busIds) || !stream.busIds.length) return false;
+    if(isDownmixLayout(stream.layout)){
+      if(stream.derivedFrom) return false;
+      if(primaryBusKeys.has(stream.busIds.map(String).join(','))) return false;
+    }
+    return true;
+  });
+}
+
+function busIndexInProject(buses, busId){
+  const idx=buses.findIndex(b=>String(b?.id)===String(busId));
+  if(idx>=0) return idx;
+  const m=/^a(\d+)$/i.exec(String(busId||''));
+  return m ? Math.max(0, parseInt(m[1],10)-1) : -1;
+}
+
+function formatTrackRangeFromNumbers(prefix, nums){
+  if(!nums.length) return '';
+  const unique=[...new Set(nums)].sort((a,b)=>a-b);
+  if(unique.length===1) return `${prefix}${unique[0]}`;
+  let contiguous=true;
+  for(let i=1;i<unique.length;i++){
+    if(unique[i]!==unique[i-1]+1){ contiguous=false; break; }
+  }
+  if(contiguous) return `${prefix}${unique[0]}–${prefix}${unique.at(-1)}`;
+  if(unique.length<=3) return unique.map(n=>`${prefix}${n}`).join(',');
+  return `${prefix}${unique[0]},${prefix}${unique[1]}…(${unique.length})`;
+}
+
+function busRangeLabel(buses, busIds){
+  const nums=(Array.isArray(busIds)?busIds:[])
+    .map(id=>busIndexInProject(buses, id))
+    .filter(idx=>idx>=0)
+    .map(idx=>idx+1);
+  return formatTrackRangeFromNumbers('A', nums);
+}
+
+function sourceGroupRangeInfo(sg, sourceMap, buses){
+  const routes=Array.isArray(sourceMap?.channels)?sourceMap.channels:[];
+  const chNums=[];
+  const mappedBusIds=[];
+  const seenBus=new Set();
+  for(const ch of (sg.channels||[])){
+    const idx=routes.findIndex(r=>Number(r.sourceStream)===ch.sourceStream && Number(r.sourceChannel)===ch.sourceChannel);
+    if(idx>=0){
+      chNums.push(idx+1);
+      const r=routes[idx];
+      if(r.enabled!==false && Array.isArray(r.busIds)){
+        for(const bid of r.busIds){
+          const key=String(bid);
+          if(!seenBus.has(key)){ seenBus.add(key); mappedBusIds.push(key); }
+        }
+      }
+    }
+  }
+  const chRange=chNums.length
+    ? (chNums.length===1 ? `Ch ${chNums[0]}` : `Ch ${Math.min(...chNums)}–${Math.max(...chNums)}`)
+    : `${(sg.channels||[]).length}ch`;
+  const busRange=busRangeLabel(buses, mappedBusIds);
+  return { chRange, busRange, mappedBusIds };
+}
+
+function entryChannelsForBusSet(entry, busIdSet){
+  const sourceId=clipAudioSourceId(entry?.source);
+  if(!sourceId) return [];
+  const routes=State.audioProject?.sourceMaps?.[sourceId]?.channels;
+  if(!Array.isArray(routes)||!routes.length) return [];
+  const matched=[];
+  for(const route of routes){
+    if(route?.enabled===false || !Array.isArray(route?.busIds) || !route.busIds.length) continue;
+    const hitBusIds=route.busIds.map(String).filter(id=>busIdSet.has(id));
+    if(!hitBusIds.length) continue;
+    matched.push({
+      sourceStream:Math.max(0,Math.floor(Number(route.sourceStream)||0)),
+      sourceChannel:Math.max(0,Math.floor(Number(route.sourceChannel)||0)),
+      busIds:hitBusIds,
+      route,
+    });
+  }
+  return matched;
+}
+
+function groupLayoutShortTag(layout, count){
+  if(layout==='5.1'||layout==='stereoFrom51') return '5.1';
+  if(layout==='7.1'||layout==='stereoFrom71'||layout==='surround51From71') return '7.1';
+  if(layout==='2.1'||layout==='stereoFrom21') return '2.1';
+  if(layout==='stereo'||layout==='stereoLtRt') return '2.0';
+  if(layout==='mono') return '1.0';
+  return `${count}ch`;
+}
+
+function appendSourceLaneRows(rows, lane, startIndex, startY, { allowSourceGroupSplit=true }={}){
+  let y0=startY;
+  let nextIndex=startIndex;
+  const sourceMap=State.audioProject?.sourceMaps?.[lane.sourceId]||null;
+  const buses=Array.isArray(State.audioProject?.buses)?State.audioProject.buses:[];
+  const sourceGroups=allowSourceGroupSplit && sourceMap ? inferSourceGroupsFromMap(sourceMap) : [];
+
+  if(sourceGroups.length>=2){
+    const routes=Array.isArray(sourceMap?.channels)?sourceMap.channels:[];
+    for(const sg of sourceGroups){
+      const laneId=`${lane.laneId}:sg:${sg.id}`;
+      const sgChannels=(sg.channels||[]).map(ch=>({
+        sourceStream:Math.max(0,Math.floor(Number(ch.sourceStream)||0)),
+        sourceChannel:Math.max(0,Math.floor(Number(ch.sourceChannel)||0)),
+      }));
+      const expandable=sgChannels.length>1;
+      const expanded=expandable && _expandedAudioLanes.has(laneId);
+      const customH=_groupTrackHeights.get(laneId);
+      const h=L.sourceAudioRowH({height:customH ?? lane.source?.height});
+      const groupName=formatAudioGroupName(sg);
+      const langInfo=audioLanguageInfo(sg.language||'');
+      const { chRange, busRange, mappedBusIds }=sourceGroupRangeInfo(sg, sourceMap, buses);
+      const groupEntries=lane.entries.map(entry=>({...entry,groupChannels:sgChannels}));
+      const rowIndex=nextIndex++;
+      rows.push({
+        ...lane,
+        kind:'source-group',
+        laneId,
+        groupId:String(sg.id),
+        sourceGroup:sg,
+        groupName,
+        role:sg.role||'mono',
+        layout:sg.layout||'mono',
+        language:sg.language||'',
+        langColor:langInfo.color||'#38bdf8',
+        rangeText:busRange||chRange,
+        chRange,
+        busRange,
+        busIds:mappedBusIds,
+        groupChannels:sgChannels,
+        entries:groupEntries,
+        label:groupName,
+        index:rowIndex,
+        y0,
+        h,
+        channelCount:sgChannels.length,
+        expandable,
+        expanded,
+      });
+      y0+=h;
+      if(expanded){
+        const speakers=uiChannelLabels(sg.layout||'mono', sg.channelOrder, {short:true});
+        sgChannels.forEach((ch,chIdx)=>{
+          const route=routes.find(r=>Number(r.sourceStream)===ch.sourceStream && Number(r.sourceChannel)===ch.sourceChannel)||null;
+          const spk=speakers[chIdx]||`Ch ${chIdx+1}`;
+          rows.push({
+            ...lane,
+            kind:'channel',
+            parentKind:'source-group',
+            parentIndex:rowIndex,
+            sourceStream:ch.sourceStream,
+            sourceChannel:ch.sourceChannel,
+            channelKey:`${ch.sourceStream}:${ch.sourceChannel}`,
+            channelLabel:`Ch ${ch.sourceChannel+1} · ${spk}`,
+            route,
+            y0,
+            h:CHANNEL_SUBROW_HEIGHT,
+          });
+          y0+=CHANNEL_SUBROW_HEIGHT;
+        });
+      }
+    }
+    return { y0, nextIndex };
+  }
+
+  const channels=sourceChannelDescriptorsForLane(lane);
+  const expandable=channels.length>1;
+  const expanded=expandable && _expandedAudioLanes.has(lane.laneId);
+  const h=L.sourceAudioRowH(lane.source);
+  const rowIndex=nextIndex++;
+  rows.push({...lane,kind:'source',index:rowIndex,y0,h,channelCount:channels.length,expandable,expanded});
+  y0+=h;
+  if(expanded){
+    const multiStream=channels.some(ch=>ch.sourceStream!==0);
+    for(const ch of channels){
+      const grpInfo=sourceMap?sourceChannelGroupLabel(sourceMap,ch.sourceStream,ch.sourceChannel):null;
+      const chLabel=grpInfo
+        ? grpInfo.fullLabel
+        : (ch.label||(multiStream?`S${ch.sourceStream+1}·C${ch.sourceChannel+1}`:`Ch ${ch.sourceChannel+1}`));
+      rows.push({
+        ...lane,
+        kind:'channel',
+        parentKind:'source',
+        parentIndex:rowIndex,
+        sourceStream:ch.sourceStream,
+        sourceChannel:ch.sourceChannel,
+        channelKey:`${ch.sourceStream}:${ch.sourceChannel}`,
+        channelLabel:chLabel,
+        route:ch.route,
+        y0,
+        h:CHANNEL_SUBROW_HEIGHT,
+      });
+      y0+=CHANNEL_SUBROW_HEIGHT;
+    }
+  }
+  return { y0, nextIndex };
+}
+
+function sourceChannelDescriptorsForLane(lane){
+  const sourceId=lane.sourceId;
+  const routes=State.audioProject?.sourceMaps?.[sourceId]?.channels;
+  if(Array.isArray(routes)&&routes.length){
+    return routes.map((route,index)=>({
+      sourceStream:Number(route.sourceStream)||0,
+      sourceChannel:Number(route.sourceChannel)||0,
+      route,
+      index,
+    }));
+  }
+  const waveOpts=(Wave.getSourceWaveOptions?.(lane.source)||[]).filter(o=>o.kind==='channel');
+  if(waveOpts.length){
+    return waveOpts.map((opt,index)=>({
+      sourceStream:opt.sourceStream,
+      sourceChannel:opt.sourceChannel,
+      route:null,
+      index,
+      label:opt.sourceLabel||opt.label,
+    }));
+  }
+  return [];
+}
+
+function channelTargetSummary(route){
+  const busIds=Array.isArray(route?.busIds)?route.busIds:[];
+  if(!busIds.length || route?.enabled===false) return { text:'未配線', busIds:[] };
+  const buses=State.audioProject?.buses||[];
+  const streams=State.audioProject?.exportLayout?.streams||[];
+  const tags=busIds.map(bid=>{
+    const bIdx=buses.findIndex(b=>String(b.id)===String(bid));
+    const aLabel=bIdx>=0?`A${bIdx+1}`:String(bid);
+    const owner=streams.find(s=>Array.isArray(s.busIds)&&s.busIds.some(id=>String(id)===String(bid)));
+    if(!owner) return aLabel;
+    const chIdx=owner.busIds.findIndex(id=>String(id)===String(bid));
+    const spk=uiChannelLabels(owner.layout||'mono',owner.channelOrder,{short:true})[chIdx]||'';
+    return spk?`${aLabel} ${spk}`:aLabel;
+  });
+  return { text:tags.join('+'), busIds };
+}
+
+function openSubtitleTrackLanguagePicker(meta){
+  if(!meta) return;
+  const parsed=parseSubtitleTrackName(meta.name||'');
+  const curLang=normalizeAudioLanguage(meta.language||'');
+  const isPresetLang=AUDIO_LANGUAGES.some(l=>l.code===curLang);
+  const curAudioLang=normalizeAudioLanguage(meta.audioLanguage||'');
+  const isPresetAudioLang=AUDIO_LANGUAGES.some(l=>l.code===curAudioLang);
+  const { groups:existingGroups } = buildSubtitleGroups(State.tracks);
+  const existingNames=[...new Set(existingGroups.map(g=>g.name).filter(Boolean))];
+  const hasExplicitGroup=typeof meta.group==='string';
+  const curGroupVal=!hasExplicitGroup ? '__auto__'
+    : meta.group==='' ? '__none__'
+      : existingNames.includes(meta.group) ? `grp:${meta.group}` : '__custom__';
+  const mkLangOpts=(cur,isPreset,autoLabel)=>{
+    const head=`<option value=""${!cur?' selected':''}>${escapeHTML(autoLabel)}</option>`;
+    const rest=AUDIO_LANGUAGES.filter(l=>l.code).map(l=>
+      `<option value="${escapeHTML(l.code)}"${l.code===cur?' selected':''}>${escapeHTML(l.label)}${l.code!==l.label?` (${l.code})`:''}</option>`
+    ).join('');
+    return head+rest+`<option value="__custom__"${cur&&!isPreset?' selected':''}>自訂語言代碼／名稱…</option>`;
+  };
+  const autoSubHint=parsed.subtitleLanguage?`自動（依軌名：${audioLanguageLabel(parsed.subtitleLanguage)}）`:'自動／未指定';
+  const autoAudHint=parsed.audioLanguage?`自動（依軌名：${audioLanguageLabel(parsed.audioLanguage)}音）`:'自動（同字幕語言）';
+  const autoGrpHint=parsed.group?`自動依軌名歸組（${parsed.group}）`:'自動依軌名歸組（目前未歸組）';
+  const grpOpts=[
+    `<option value="__auto__"${curGroupVal==='__auto__'?' selected':''}>${escapeHTML(autoGrpHint)}</option>`,
+    ...existingNames.map(name=>`<option value="${escapeHTML('grp:'+name)}"${curGroupVal==='grp:'+name?' selected':''}>歸入分組：${escapeHTML(name)}</option>`),
+    `<option value="__custom__"${curGroupVal==='__custom__'?' selected':''}>新建／自訂分組名稱…</option>`,
+    `<option value="__none__"${curGroupVal==='__none__'?' selected':''}>獨立軌（不歸入任何分組）</option>`,
+  ].join('');
+  const session=openModal(`字幕軌分組與語言 — ${escapeHTML(meta.name)}`,
+    `<div class="dlg-stack">
+      <div class="dlg-field">
+        <label for="subTrackGrpSel">所屬字幕分組</label>
+        <select id="subTrackGrpSel">${grpOpts}</select>
+      </div>
+      <div class="dlg-field" id="subTrackGrpCustomWrap" style="${curGroupVal==='__custom__'?'':'display:none'}">
+        <label for="subTrackGrpCustom">自訂分組名稱</label>
+        <input id="subTrackGrpCustom" type="text" value="${escapeHTML(curGroupVal==='__custom__'?meta.group:'')}" placeholder="例：CH_國語、CH_英語、EN_英語">
+      </div>
+      <div class="dlg-field">
+        <label for="subTrackLangSel">字幕文字語言</label>
+        <select id="subTrackLangSel">${mkLangOpts(curLang,isPresetLang,autoSubHint)}</select>
+      </div>
+      <div class="dlg-field" id="subTrackLangCustomWrap" style="${curLang&&!isPresetLang?'':'display:none'}">
+        <label for="subTrackLangCustom">自訂字幕語言名稱或代碼</label>
+        <input id="subTrackLangCustom" type="text" value="${escapeHTML(curLang&&!isPresetLang?curLang:'')}" placeholder="例：法語、德語、印尼語">
+      </div>
+      <div class="dlg-field">
+        <label for="subTrackAudLangSel">對應發音語言（監聽跟隨／多語交付配對音軌用）</label>
+        <select id="subTrackAudLangSel">${mkLangOpts(curAudioLang,isPresetAudioLang,autoAudHint)}</select>
+      </div>
+      <div class="dlg-field" id="subTrackAudLangCustomWrap" style="${curAudioLang&&!isPresetAudioLang?'':'display:none'}">
+        <label for="subTrackAudLangCustom">自訂發音語言名稱或代碼</label>
+        <input id="subTrackAudLangCustom" type="text" value="${escapeHTML(curAudioLang&&!isPresetAudioLang?curAudioLang:'')}" placeholder="例：英語、粵語、日語">
+      </div>
+      <p class="dlg-hint">命名如 <code>CH_國語_對白01</code>、<code>CH_英語_字卡01</code>、<code>EN_英語_歌詞01</code> 會自動歸組並辨識發音語言；亦可於此手動指定。</p>
+    </div>`,
+    [
+      {label:'儲存',primary:true,enterDefault:true,act:()=>{
+        const grpSel=document.getElementById('subTrackGrpSel');
+        const grpCustom=document.getElementById('subTrackGrpCustom');
+        const sel=document.getElementById('subTrackLangSel');
+        const custom=document.getElementById('subTrackLangCustom');
+        const audSel=document.getElementById('subTrackAudLangSel');
+        const audCustom=document.getElementById('subTrackAudLangCustom');
+        const nextLang=sel?.value==='__custom__'
+          ? normalizeAudioLanguage(custom?.value||'')
+          : normalizeAudioLanguage(sel?.value||'');
+        const nextAudLang=audSel?.value==='__custom__'
+          ? normalizeAudioLanguage(audCustom?.value||'')
+          : normalizeAudioLanguage(audSel?.value||'');
+        if(nextLang) meta.language=nextLang; else delete meta.language;
+        if(nextAudLang) meta.audioLanguage=nextAudLang; else delete meta.audioLanguage;
+        const gv=grpSel?.value||'__auto__';
+        if(gv==='__auto__') delete meta.group;
+        else if(gv==='__none__') meta.group='';
+        else if(gv==='__custom__'){
+          const customName=(grpCustom?.value||'').trim().slice(0,64);
+          if(customName) meta.group=customName; else delete meta.group;
+        }else if(gv.startsWith('grp:')){
+          meta.group=gv.slice(4);
+        }
+        const resolved=resolveSubtitleTrackMeta(meta);
+        recordHistory(`設定字幕軌分組／語言：${meta.name} → ${resolved.groupName||'未分組'}`);
+        session.close({committed:true});
+        drawTimeline();
+        emit('render:listTrackSel');
+        emit('subtitle:trackChanged',{trackIndex:State.listTrack});
+      }},
+      {label:'取消',act:()=>session.close()},
+    ],{width:'460px'});
+  setTimeout(()=>{
+    const bindToggle=(selId,wrapId)=>{
+      const sel=document.getElementById(selId), wrap=document.getElementById(wrapId);
+      sel?.addEventListener('change',()=>{ if(wrap) wrap.style.display=sel.value==='__custom__'?'':'none'; });
+    };
+    bindToggle('subTrackGrpSel','subTrackGrpCustomWrap');
+    bindToggle('subTrackLangSel','subTrackLangCustomWrap');
+    bindToggle('subTrackAudLangSel','subTrackAudLangCustomWrap');
+  },0);
+}
 
 /* 影片序列：獨立視訊軌列容器（在專案音訊軌上方），與字幕軌列同一套「列＋列頭」機制。
    容器 pointer-events:none、片段本身 auto——空白處仍可拖曳捲動/框選。 */
 const tlVtracks = typeof document !== 'undefined' ? document.getElementById('tlVtracks') : null;
 const tlAtracks = typeof document !== 'undefined' ? document.getElementById('tlAtracks') : null;
 function trackH(tk){ return L.trackH(State.tracks, tk); }
-function _tracksHeight(){ return L.tracksHeight(State.tracks, State.trackCount); }
-function yToTrack(y){ return L.yToTrack(State.tracks, State.trackCount, y); }
+function subtitleTrackLayout(){
+  return buildTimelineSubtitleLayout(State.tracks.slice(0, State.trackCount), {
+    collapsed: State.subtitleGroupCollapsed || {},
+    trackHeight: tk => trackH(tk),
+  });
+}
+function _tracksHeight(){
+  return subtitleTrackLayout().reduce((sum, row) => sum + row.h, 0);
+}
+function yToTrack(y){
+  const rows = subtitleTrackLayout();
+  let acc = 0;
+  let lastTrack = 0;
+  for(const row of rows){
+    if(row.kind === 'track') lastTrack = row.trackIndex;
+    acc += row.h;
+    if(y < acc){
+      if(row.kind === 'track') return row.trackIndex;
+      if(row.kind === 'sub-group' && row.group?.trackIndices?.length) return row.group.trackIndices[0];
+    }
+  }
+  return rows.length ? lastTrack : Math.max(0, State.trackCount - 1);
+}
+function tracksInYRange(yMin, yMax){
+  const hits = new Set();
+  let top = 0;
+  for(const row of subtitleTrackLayout()){
+    const bottom = top + row.h;
+    if(row.kind === 'track' && bottom > yMin && top <= yMax){
+      hits.add(row.trackIndex);
+    }
+    top = bottom;
+  }
+  return hits;
+}
 /* 視訊軌：數量、每軌高度、總高（無影片序列時為 0＝不佔空間，維持純字幕版面）。
    顯示由上而下：disp0＝最高軌（vtrack 最大）；vtrackTop 回傳某軌在容器內的 y。 */
 function vtrackCount(){ return L.vtrackCount(State.videoTracks); }
@@ -100,17 +509,148 @@ function vtracksHeight(){ return L.vtracksHeight(State.videoTracks, Seq.active()
 function vtrackTop(v){ return L.vtrackTop(State.videoTracks, v); }
 /* 補足 videoTracks 以涵蓋現有片段的最高軌（只增不減；每次全繪前呼叫，確保軌列與片段一致） */
 function syncVideoTracks(){ let m=0; for(const c of State.clips) m=Math.max(m,(c.vtrack||0)+1); ensureVideoTrackCount(m); }
-/* 音訊時間軸：一個匯入素材＝一條可視音訊軌；專案 A bus 只留在 mixer／配線資料。
-   這樣 8 聲道素材不會在 A1～A8 複製出八張一樣的波形。右鍵可決定這條素材
-   顯示 MIX 或任一來源聲道；大量素材仍以獨立捲動區避免擠掉字幕。 */
+/* 音訊時間軸：
+   - 當專案已配置多個結構化音訊群組（例：5.1FM-國語 A1–A6 與 2.0FM-國語 A7–A8），
+     或素材本身已分組為多組（例：Ch 1–6 = 5.1FM-國語、Ch 7–8 = 2.0FM-國語）時，
+     時間軸依音訊群組各自顯示獨立音軌列，並可各自展開檢視該組的喇叭聲道波形與 M/S。
+   - 單一群組或未分組的單一素材維持一素材一列，保留既有工作流程與獨立捲動空間。 */
 function audioRowsHeight(){ return L.audioRowsHeight(audioRowLayout()); }
-/* 每列為一個實際匯入的影音／音檔 source；同一檔切成多段仍共用同一列。 */
 function audioRowLayout(){
   let y0=0;
-  const rows=audioSourceLanes().map((lane,index)=>{
-    const h=L.sourceAudioRowH(lane.source);
-    const row={...lane,kind:'source',index,y0,h}; y0+=h; return row;
-  });
+  const rows=[];
+  const entries=audioTimelineEntries();
+  const lanes=audioSourceLanes(entries);
+  const project=State.audioProject;
+  const buses=Array.isArray(project?.buses)?project.buses:[];
+  const primaryGroups=primaryProjectAudioGroups();
+  const useProjectGroupTracks=
+    entries.length>0 &&
+    primaryGroups.length>=2 &&
+    hasStructuredAudioGroups(primaryGroups);
+
+  if(useProjectGroupTracks){
+    const matchedEntrySet=new Set();
+    const monitor=normalizeMonitorState(project?.monitor, primaryGroups);
+    const monGroupSet=new Set(monitor.mode==='group'?monitor.groupIds:[]);
+
+    primaryGroups.forEach((group,gIdx)=>{
+      const groupBusIds=(Array.isArray(group.busIds)?group.busIds:[]).map(String);
+      const busIdSet=new Set(groupBusIds);
+      const groupEntries=[];
+      for(const entry of entries){
+        const matched=entryChannelsForBusSet(entry, busIdSet);
+        if(!matched.length) continue;
+        matchedEntrySet.add(entry);
+        groupEntries.push({
+          ...entry,
+          groupChannels:matched,
+        });
+      }
+      const laneId=`group:${group.id}`;
+      const speakers=uiChannelLabels(group.layout||'mono', group.channelOrder, {short:true});
+      const expandable=groupBusIds.length>1;
+      const expanded=expandable && _expandedAudioLanes.has(laneId);
+      const primarySource=groupEntries[0]?.source||null;
+      const primarySourceId=primarySource?clipAudioSourceId(primarySource):'';
+      const customH=_groupTrackHeights.get(laneId);
+      const h=L.sourceAudioRowH({height:customH ?? group.height});
+      const rangeText=busRangeLabel(buses, groupBusIds);
+      const groupName=formatAudioGroupName(group);
+      const langInfo=audioLanguageInfo(group.language||'');
+      const isMonitored=monitor.mode==='all' || monGroupSet.has(String(group.id));
+      const monitoredGroupCount=monitor.mode==='all' ? primaryGroups.length : monGroupSet.size;
+
+      rows.push({
+        kind:'group',
+        laneId,
+        groupId:String(group.id),
+        group,
+        groupIndex:gIdx,
+        groupName,
+        role:group.role||'mono',
+        layout:group.layout||'mono',
+        language:group.language||'',
+        langColor:langInfo.color||'#38bdf8',
+        rangeText,
+        busIds:groupBusIds,
+        isMonitored,
+        monitorMode:monitor.mode,
+        monitoredGroupCount,
+        sourceId:primarySourceId,
+        source:primarySource,
+        external:!!groupEntries[0]?.external,
+        label:groupName,
+        entries:groupEntries,
+        channelCount:groupBusIds.length,
+        expandable,
+        expanded,
+        index:gIdx,
+        y0,
+        h,
+      });
+      y0+=h;
+
+      if(expanded){
+        groupBusIds.forEach((bid,chIdx)=>{
+          const bIdx=busIndexInProject(buses, bid);
+          const bus=bIdx>=0?buses[bIdx]:null;
+          const aLabel=bIdx>=0?`A${bIdx+1}`:bid;
+          const spk=speakers[chIdx]||`Ch${chIdx+1}`;
+          const subEntries=groupEntries.map(ge=>{
+            const chMatches=ge.groupChannels.filter(ch=>ch.busIds.includes(bid));
+            return chMatches.length?{...ge,channelMatches:chMatches}:null;
+          }).filter(Boolean);
+          const firstMatch=subEntries[0]?.channelMatches?.[0]||null;
+          const firstSource=subEntries[0]?.source||primarySource;
+          const firstSourceId=firstSource?clipAudioSourceId(firstSource):primarySourceId;
+          const srcSummary=subEntries.length
+            ? (firstMatch
+              ? (subEntries[0].channelMatches.length>1
+                ? `${subEntries[0].channelMatches.length} 聲道`
+                : `Ch ${firstMatch.sourceChannel+1}`)
+              : '已接線')
+            : '未接來源';
+          rows.push({
+            kind:'channel',
+            parentKind:'group',
+            parentGroupId:String(group.id),
+            parentIndex:gIdx,
+            parentMonitored:isMonitored,
+            busId:bid,
+            bus,
+            sourceId:firstSourceId,
+            source:firstSource,
+            sourceStream:firstMatch?.sourceStream ?? 0,
+            sourceChannel:firstMatch?.sourceChannel ?? chIdx,
+            channelKey:`bus:${bid}`,
+            channelLabel:`${aLabel} · ${spk}`,
+            sourceSummary:srcSummary,
+            entries:subEntries,
+            y0,
+            h:CHANNEL_SUBROW_HEIGHT,
+          });
+          y0+=CHANNEL_SUBROW_HEIGHT;
+        });
+      }
+    });
+
+    const unmappedLanes=lanes
+      .map(lane=>({...lane,entries:lane.entries.filter(e=>!matchedEntrySet.has(e))}))
+      .filter(lane=>lane.entries.length>0);
+    let nextIdx=primaryGroups.length;
+    for(const lane of unmappedLanes){
+      const res=appendSourceLaneRows(rows, lane, nextIdx, y0, { allowSourceGroupSplit:true });
+      y0=res.y0;
+      nextIdx=res.nextIndex;
+    }
+  }else{
+    let nextIdx=0;
+    for(const lane of lanes){
+      const res=appendSourceLaneRows(rows, lane, nextIdx, y0, { allowSourceGroupSplit:true });
+      y0=res.y0;
+      nextIdx=res.nextIndex;
+    }
+  }
   const preview=getProvisionalSourceWaveform();
   if(preview) rows.push({provisional:true,preview,y0,h:PROVISIONAL_WAVE_HEIGHT,index:rows.length});
   return rows;
@@ -381,37 +921,171 @@ function renderTrackRows(){
     activeEditRow=[...gut.children].find(el=>el._trackMeta && el.querySelector('.gname')?.contentEditable==='true')||null;
     for(const ch of [...gut.children]){ if(ch!==activeEditRow) ch.remove(); }
   }
-  for(let tk=0;tk<State.trackCount;tk++){
+  const appendGutterNode=node=>{
+    if(!gut) return;
+    if(activeEditRow && !keptActiveEdit && activeEditRow.parentNode===gut) gut.insertBefore(node,activeEditRow);
+    else gut.appendChild(node);
+  };
+  const eyeOffSvg='<svg viewBox="0 0 640 512" width="13" height="13" fill="currentColor" style="vertical-align:-2px"><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c8.4-19.3 10.6-41.4 4.8-63.3c-11.1-41.5-47.8-69.4-88.6-71.1c-5.8-.2-9.2 6.1-7.4 11.7c2.1 6.4 3.3 13.2 3.3 20.3c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zM373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5L373 389.9z"/></svg>';
+
+  const layoutRows=subtitleTrackLayout();
+  for(const item of layoutRows){
+    if(item.kind==='sub-group'){
+      const grp=item.group;
+      const memberIndices=grp.trackIndices;
+      const allVis=memberIndices.every(i=>trackVisible(i));
+      const anyVis=memberIndices.some(i=>trackVisible(i));
+      const allLocked=memberIndices.every(i=>!!State.tracks[i]?.locked);
+      const isSoloVisible=allVis && State.tracks.every((t,i)=>memberIndices.includes(i) ? t.visible!==false : t.visible===false);
+
+      const lane=document.createElement('div');
+      lane.className='tl-subgrp-lane'+(item.collapsed?' is-collapsed':'')+(anyVis?'':' is-hidden');
+      lane.style.height=item.h+'px';
+      lane.style.setProperty('--subgrp-color',grp.color||'#60a5fa');
+      lane.dataset.subGroupId=grp.id;
+      if(item.collapsed){
+        const cueCount=State.cues.filter(c=>memberIndices.includes(c.track||0)).length;
+        lane.innerHTML=`<span class="tl-subgrp-lane-summary">${escapeHTML(grp.name)} · ${memberIndices.length} 軌已摺疊（${cueCount} 句）</span>`;
+      }
+      tlTracks.appendChild(lane);
+
+      if(gut){
+        const head=document.createElement('div');
+        head.className='tl-subgrp-head'+(item.collapsed?' is-collapsed':'')+(anyVis?'':' is-hidden')+(isSoloVisible?' is-solo':'');
+        head.style.height=item.h+'px';
+        head.style.setProperty('--subgrp-color',grp.color||'#60a5fa');
+        head.dataset.subGroupId=grp.id;
+        head.innerHTML=
+          `<button type="button" class="tl-subgrp-toggle" title="${item.collapsed?'展開':'摺疊'}分組「${escapeHTML(grp.name)}」" aria-expanded="${!item.collapsed}">${item.collapsed?'▸':'▾'}</button>`+
+          `<button type="button" class="tl-subgrp-eye" title="${anyVis?'隱藏整組':'顯示整組'}「${escapeHTML(grp.name)}」">${anyVis?'👁':eyeOffSvg}</button>`+
+          `<span class="tl-subgrp-name" title="${escapeHTML(grp.name)}（共 ${memberIndices.length} 軌${grp.metaLabel?` · ${escapeHTML(grp.metaLabel)}`:''}；點擊切換至本組首軌）">${escapeHTML(grp.name)}</span>`+
+          `<span class="tl-subgrp-meta">${memberIndices.length}軌${grp.metaLabel?`·${escapeHTML(grp.metaLabel)}`:''}</span>`+
+          `<button type="button" class="tl-subgrp-solo${isSoloVisible?' on':''}" title="${isSoloVisible?'恢復顯示全部字幕軌':`只看「${escapeHTML(grp.name)}」整組字幕（隱藏其他分組）`}">只看</button>`+
+          `<button type="button" class="tl-subgrp-lock${allLocked?' locked':''}" title="${allLocked?'解鎖整組':'鎖定整組'}「${escapeHTML(grp.name)}」">${allLocked?'🔒':'🔓'}</button>`;
+
+        head.querySelector('.tl-subgrp-toggle').onclick=e=>{
+          e.stopPropagation();
+          if(!State.subtitleGroupCollapsed || typeof State.subtitleGroupCollapsed!=='object') State.subtitleGroupCollapsed={};
+          if(State.subtitleGroupCollapsed[grp.id]) delete State.subtitleGroupCollapsed[grp.id];
+          else State.subtitleGroupCollapsed[grp.id]=true;
+          drawTimeline();
+        };
+        head.querySelector('.tl-subgrp-eye').onclick=e=>{
+          e.stopPropagation();
+          const nextVis=!anyVis;
+          for(const idx of memberIndices) if(State.tracks[idx]) State.tracks[idx].visible=nextVis;
+          recordHistory(`${nextVis?'顯示':'隱藏'}字幕分組：${grp.name}`);
+          emit('render:videoSub'); refreshMpvSubs(); drawTimeline();
+        };
+        head.querySelector('.tl-subgrp-solo').onclick=e=>{
+          e.stopPropagation();
+          if(isSoloVisible){
+            const snap=_subGroupSoloSnapshot;
+            _subGroupSoloSnapshot=null;
+            for(const t of State.tracks){
+              t.visible = snap && snap.has(t) ? snap.get(t) : true;
+            }
+            recordHistory('恢復字幕軌顯示狀態');
+            showToast('已恢復先前字幕軌顯示狀態');
+          }else{
+            const alreadySoloed=State.tracks.some(t=>t.visible===false) && _subGroupSoloSnapshot;
+            if(!alreadySoloed){
+              _subGroupSoloSnapshot=new WeakMap();
+              for(const t of State.tracks) if(t) _subGroupSoloSnapshot.set(t, t.visible!==false);
+            }
+            const set=new Set(memberIndices);
+            State.tracks.forEach((t,i)=>{ t.visible=set.has(i); });
+            if(State.subtitleGroupCollapsed?.[grp.id]) delete State.subtitleGroupCollapsed[grp.id];
+            const firstTk=memberIndices[0];
+            if(firstTk!=null){
+              setSelection({ kind:'sub', ids:[] });
+              focusTrackKind('sub', firstTk);
+              const sel=$('listTrackSel'); if(sel) sel.value=String(firstTk);
+              emit('subtitle:trackChanged', { trackIndex: firstTk });
+            }
+            recordHistory(`只顯示字幕分組：${grp.name}`);
+            showToast(`只顯示分組「${grp.name}」（${memberIndices.length} 軌）`);
+          }
+          emit('render:videoSub'); refreshMpvSubs(); emit('render:all'); drawTimeline();
+        };
+        head.querySelector('.tl-subgrp-lock').onclick=e=>{
+          e.stopPropagation();
+          const nextLocked=!allLocked;
+          for(const idx of memberIndices) if(State.tracks[idx]) State.tracks[idx].locked=nextLocked;
+          recordHistory(`${nextLocked?'鎖定':'解鎖'}字幕分組：${grp.name}`);
+          emit('render:all'); drawTimeline();
+        };
+        head.addEventListener('click',e=>{
+          if(e.target.closest('button')) return;
+          const firstTk=memberIndices[0];
+          if(firstTk==null) return;
+          setSelection({ kind:'sub', ids:[] });
+          focusTrackKind('sub', firstTk);
+          const sel=$('listTrackSel'); if(sel) sel.value=String(firstTk);
+          refreshTrackGutterActive();
+          refreshSelectionUI();
+          renderClipBlocks();
+          emit('render:trackStyle');
+          emit('render:all');
+          emit('subtitle:trackChanged', { trackIndex: firstTk });
+        });
+        appendGutterNode(head);
+      }
+      continue;
+    }
+
+    const tk=item.trackIndex;
     const meta=State.tracks[tk];
+    if(!meta) continue;
     const update=(field,value)=>updateTimelineTrack({kind:'subtitle',index:State.tracks.indexOf(meta),expectedTarget:meta,field,value});
     const vis=trackVisible(tk);
+    const inSubGrp=!!item.groupId;
     const row=document.createElement('div');
-    row.className='tl-track'+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':''); row.style.height=trackH(tk)+'px'; row.dataset.track=tk;
+    row.className='tl-track'+(inSubGrp?' in-subgrp':'')+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':''); row.style.height=trackH(tk)+'px'; row.dataset.track=tk;
     tlTracks.appendChild(row);
     if(gut){
       if(activeEditRow && activeEditRow._trackMeta===meta){
         keptActiveEdit=true;
-        activeEditRow.className='tl-gtrack'+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':'');
+        activeEditRow.className='tl-gtrack'+(inSubGrp?' in-subgrp':'')+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':'');
         activeEditRow.style.height=trackH(tk)+'px';
         activeEditRow.dataset.track=tk;
         continue;
       }
       const g=document.createElement('div');
       g._trackMeta=meta;
-      g.className='tl-gtrack'+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':''); g.style.height=trackH(tk)+'px'; g.dataset.track=tk;
+      g.className='tl-gtrack'+(inSubGrp?' in-subgrp':'')+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':''); g.style.height=trackH(tk)+'px'; g.dataset.track=tk;
       const isLocked=!!State.tracks[tk].locked;
+      const resolvedMeta=resolveSubtitleTrackMeta(meta);
+      const badgeLangCode=resolvedMeta.audioLanguage || resolvedMeta.subtitleLanguage || '';
+      const langInfo=badgeLangCode?audioLanguageInfo(badgeLangCode):null;
+      const subLabel=resolvedMeta.subtitleLanguage?audioLanguageLabel(resolvedMeta.subtitleLanguage):'';
+      const audLabel=resolvedMeta.audioLanguage?audioLanguageLabel(resolvedMeta.audioLanguage):'';
+      const badgeText=audLabel && subLabel && audLabel!==subLabel
+        ? `${subLabel.slice(0,1)}/${audLabel.slice(0,1)}音`
+        : (audLabel || subLabel);
+      const langTitle=badgeText
+        ? `分組：${resolvedMeta.groupName||'未分組'}｜字幕：${subLabel||'未指定'}｜發音：${audLabel||subLabel||'未指定'}（點擊變更）`
+        : '設定字幕軌分組與語言標註（多語言交付／監聽跟隨用）';
+      const langBadge=badgeText && langInfo
+        ? `<button type="button" class="glang has-lang" style="--lang-color:${langInfo.color}" title="${escapeHTML(langTitle)}">${escapeHTML(badgeText)}</button>`
+        : `<button type="button" class="glang" title="${escapeHTML(langTitle)}">語</button>`;
       g.innerHTML=`<span class="drag-handle" title="拖曳重排">⠿</span>`+
-        `<button class="eye" title="顯示/隱藏此軌">${vis?'👁':'<svg viewBox="0 0 640 512" width="13" height="13" fill="currentColor" style="vertical-align:-2px"><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c8.4-19.3 10.6-41.4 4.8-63.3c-11.1-41.5-47.8-69.4-88.6-71.1c-5.8-.2-9.2 6.1-7.4 11.7c2.1 6.4 3.3 13.2 3.3 20.3c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zM373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5L373 389.9z"/></svg>'}</button>`+
+        `<button class="eye" title="顯示/隱藏此軌">${vis?'👁':eyeOffSvg}</button>`+
         `<span class="gname" contenteditable="false" spellcheck="false" title="${escapeHTML(meta.name)}">${escapeHTML(meta.name)}</span>`+
+        langBadge+
         `<button class="gdel" title="刪除此軌">✕</button>`+
         `<button class="glock${isLocked?' locked':''}" title="${isLocked?'解鎖':'鎖定'}此軌">${isLocked?'🔒':'🔓'}</button>`;
       g.querySelector('.eye').onclick=(e)=>{
         e.stopPropagation();
         update('visible',meta.visible===false);
       };
+      g.querySelector('.glang')?.addEventListener('click',e=>{
+        e.stopPropagation();
+        openSubtitleTrackLanguagePicker(meta);
+      });
       const nm = g.querySelector('.gname');
       g.addEventListener('click', e => {
-        if (e.target.closest('.eye,.glock,.gdel,.drag-handle') || nm.contentEditable === 'true') return;
+        if (e.target.closest('.eye,.glock,.gdel,.glang,.drag-handle') || nm.contentEditable === 'true') return;
         e.stopPropagation();
         const curTk = State.tracks.indexOf(meta);
         if (curTk < 0) return;
@@ -427,6 +1101,7 @@ function renderTrackRows(){
           emit('render:trackStyle');
           emit('render:all');
         }
+        emit('subtitle:trackChanged', { trackIndex: curTk });
         const stSel = $('stSel'); if (stSel) stSel.textContent = '已切換至字幕軌：' + (State.tracks[curTk]?.name || ('軌道 ' + (curTk + 1)));
       });
       nm.addEventListener('mousedown',e=>{
@@ -474,8 +1149,7 @@ function renderTrackRows(){
         document.addEventListener('mousemove',_onTrackDragMove);
         document.addEventListener('mouseup',_onTrackDragUp,{once:true});
       });
-      if(activeEditRow && !keptActiveEdit && activeEditRow.parentNode===gut) gut.insertBefore(g,activeEditRow);
-      else gut.appendChild(g);
+      appendGutterNode(g);
     }
   }
   if(activeEditRow && !keptActiveEdit) activeEditRow.remove();
@@ -500,7 +1174,8 @@ function refreshTrackGutterActive(){
   const agut=$('tlGutterAtracks');
   if(agut) {
     agut.querySelectorAll('.agtrack').forEach(g=>{
-      g.classList.toggle('tl-active', State.activeTrackKind === 'audio' && g.dataset.audioSourceId===String(State.activeAudioTrackId));
+      const key=g.dataset.audioLaneId || g.dataset.audioSourceId;
+      g.classList.toggle('tl-active', State.activeTrackKind === 'audio' && key===String(State.activeAudioTrackId));
     });
   }
   
@@ -530,8 +1205,9 @@ function _onTrackDragMove(e){
   const relY=e.clientY-gutRect.top+gut.scrollTop;
   let targetTk=clamp(yToTrack(relY),0,State.trackCount-1);
   const fromTk=State.tracks.indexOf(_trackDrag.track);
-  gut.querySelectorAll('.tl-gtrack').forEach((g,i)=>{
-      g.classList.toggle('tl-drag-target',i===targetTk&&i!==fromTk);
+  gut.querySelectorAll('.tl-gtrack').forEach(g=>{
+      const tk=Number(g.dataset.track);
+      g.classList.toggle('tl-drag-target',tk===targetTk&&tk!==fromTk);
   });
   _trackDrag.toTrack=State.tracks[targetTk];
 }
@@ -571,8 +1247,8 @@ function _doResize(type,tk){
     drawTimeline();
   }else{
     const h=trackH(tk);
-    const rows=tlTracks.querySelectorAll('.tl-track'); if(rows[tk])rows[tk].style.height=h+'px';
-    const gRows=$('tlGutterTracks')?.querySelectorAll('.tl-gtrack'); if(gRows&&gRows[tk])gRows[tk].style.height=h+'px';
+    const row=tlTracks.querySelector(`.tl-track[data-track="${tk}"]`); if(row)row.style.height=h+'px';
+    const gRow=$('tlGutterTracks')?.querySelector(`.tl-gtrack[data-track="${tk}"]`); if(gRow)gRow.style.height=h+'px';
   }
 }
 function _onRowResizeMove(e){
@@ -830,10 +1506,10 @@ function audioTimelineEntries(){
     ...externalAudioTimelineEntries()
   ];
 }
-function audioSourceLanes(){
+function audioSourceLanes(entries=audioTimelineEntries()){
   const lanes=new Map();
   let orderCounter=0;
-  for(const entry of audioTimelineEntries()){
+  for(const entry of entries){
     const source=entry.source;
     const sourceId=clipAudioSourceId(source);
     if(!sourceId) continue;
@@ -933,10 +1609,13 @@ function beginExternalAudioDrag(ev,asset,entry,block){
   const mode=ev.target.classList.contains('edge')
     ? (ev.target.classList.contains('l')?'audio-l':'audio-r') : 'audio-move';
   selectExternalAudioClip(assetId,{redraw:false});
-  block.classList.add('selected');
+  const escapedId=typeof CSS!=='undefined'&&CSS.escape?CSS.escape(String(assetId)):String(assetId).replace(/"/g,'\\"');
+  const audioEls=tlAtracks?[...tlAtracks.querySelectorAll(`.external-audio-block[data-audio-asset-id="${escapedId}"]`)]:[];
+  if(!audioEls.includes(block)) audioEls.push(block);
+  for(const el of audioEls) el.classList.add('selected');
   const range=assetRange(asset);
   drag={
-    mode, audioAssetId:assetId, audioEl:block,
+    mode, audioAssetId:assetId, audioEl:block, audioEls,
     pointerId:block._audioPointerId,
     startX:ev.clientX,startY:ev.clientY,startScroll:tlScroll.scrollLeft,
     os:entry.start,oin:range.in,oout:range.out,duration:range.duration,speed:range.speed,reverse:range.reverse,
@@ -1046,10 +1725,84 @@ function renderAudioTrackRows(){
     if(row.provisional){
       content.appendChild(makeProvisionalRow(row.preview));continue;
     }
+    if(row.kind==='channel'){
+      const chRow=document.createElement('div');
+      chRow.className='audio-project-row audio-channel-row '+(row.parentKind==='group'?'is-project-channel':'is-source-channel');
+      chRow.style.height=row.h+'px';
+      if(row.sourceId) chRow.dataset.audioSourceId=row.sourceId;
+      if(row.busId) chRow.dataset.audioBusId=row.busId;
+      chRow.dataset.channelKey=row.channelKey;
+      content.appendChild(chRow);
+      for(const entry of row.entries){
+        const c=entry.source, s=entry.start, e=entry.end;
+        if(e<t0||s>t1) continue;
+        const x1=timeToX(s), x2=timeToX(e);
+        const block=document.createElement('div');
+        block.className='audio-channel-block';
+        block.style.left=x1+'px'; block.style.width=Math.max(6,x2-x1)+'px';
+        const vx0=Math.max(0,x1), cvw=Math.round(Math.min(vw,x2)-vx0), Hpx=Math.max(8,row.h-4);
+        let prevPeaks=null, prevGainKey=null, cv=null, statusEl=null;
+        const paintChWave=()=>{
+          let info={peaks:null};
+          if(row.parentKind==='group' && Array.isArray(entry.channelMatches) && entry.channelMatches.length){
+            info=entry.channelMatches.length===1
+              ? (Wave.getSourceChannelWaveform?.(c,entry.channelMatches[0].sourceStream,entry.channelMatches[0].sourceChannel,{load:true})||{peaks:null})
+              : (Wave.getSourceGroupWaveform?.(c,entry.channelMatches,{load:true})||{peaks:null});
+          }else{
+            info=Wave.getSourceChannelWaveform?.(c,row.sourceStream,row.sourceChannel,{load:true})||{peaks:null};
+          }
+          const peak=info.peaks;
+          const gainKey=String(normalizeWaveGain(State.waveGain));
+          if(peak===prevPeaks&&gainKey===prevGainKey) return;
+          prevPeaks=peak; prevGainKey=gainKey;
+          if(!peak?.length||cvw<1){
+            cv?.remove(); cv=null;
+            if(info.loading&&!statusEl){
+              statusEl=document.createElement('span');
+              statusEl.className='audio-channel-loading';
+              statusEl.textContent=Number.isFinite(info.progress)?`載入波形 ${info.progress}%`:'載入聲道波形…';
+              block.appendChild(statusEl);
+            }else if(!info.loading&&statusEl){ statusEl.remove(); statusEl=null; }
+            return;
+          }
+          if(statusEl){ statusEl.remove(); statusEl=null; }
+          if(!cv){
+            cv=document.createElement('canvas'); cv.className='audio-clip-wave';
+            cv.style.left=(vx0-x1)+'px'; cv.style.width=cvw+'px';
+            cv.height=Math.max(1,Math.round(Hpx*devicePixelRatio));
+            block.prepend(cv);
+          }
+          cv.width=Math.max(1,Math.round(cvw*devicePixelRatio));
+          _drawClipWave(cv,c,peak,cvw,Hpx,vx0,entry.external);
+        };
+        clipWavePainters.push(paintChWave); paintChWave();
+        chRow.appendChild(block);
+      }
+      continue;
+    }
+    const isGroupRow=row.kind==='group' || row.kind==='source-group';
     const {sourceId,h}=row;
     const rowEl=document.createElement('div');
-    rowEl.className='audio-project-row'+(row.source?.locked?' locked':'');
-    rowEl.style.height=h+'px'; rowEl.dataset.audioSourceId=sourceId;
+    const rowBuses=isGroupRow ? (row.busIds||[]).map(id=>(State.audioProject?.buses||[]).find(b=>String(b.id)===String(id))).filter(Boolean) : [];
+    const groupRowMuted=isGroupRow && (!!row.group?.muted || (rowBuses.length>0 && rowBuses.every(b=>!!b.muted)));
+    const groupDimmed=row.kind==='group' && !row.isMonitored && !row.group?.solo;
+    const isProjectGroupRow=row.kind==='group';
+    const rowToneClass=isProjectGroupRow?' is-project-group':(isGroupRow?' is-source-group':' is-source-audio');
+    rowEl.className='audio-project-row'
+      +(isGroupRow?' audio-group-row':'')
+      +rowToneClass
+      +(row.source?.locked?' locked':'')
+      +(groupRowMuted?' group-muted':'')
+      +(groupDimmed?' monitor-dimmed':'');
+    rowEl.style.height=h+'px';
+    if(isGroupRow){
+      rowEl.style.setProperty('--grp-color', row.langColor||'#38bdf8');
+      rowEl.dataset.audioTrackKind=row.kind;
+      rowEl.dataset.audioGroupId=row.groupId||'';
+      rowEl.dataset.audioGroupName=row.groupName||'';
+      rowEl.dataset.audioLaneId=row.laneId;
+    }
+    if(sourceId) rowEl.dataset.audioSourceId=sourceId;
     rowEl.dataset.audioWaveSourceIds=JSON.stringify([...new Set(row.entries.map(entry=>clipAudioSourceId(entry.source)).filter(Boolean))]);
     rowEl.dataset.audioKind=row.external?'external':'clip';
     rowEl.dataset.audioAssetId=row.external?(row.source?.id||row.source?.audioSourceId||row.source?.audioSrc||''):'';
@@ -1057,38 +1810,63 @@ function renderAudioTrackRows(){
     rowEl.dataset.audioSrc=row.source?.audioSrc||'';
     rowEl.dataset.audioSourceName=row.label||row.source?.name||'';
     content.appendChild(rowEl);
+    if(isGroupRow && !row.entries.length){
+      const emptyHint=document.createElement('span');
+      emptyHint.className='audio-group-empty-hint';
+      emptyHint.textContent=`${row.groupName}${row.rangeText?` (${row.rangeText})`:''} · 尚無對應素材（點左側「配置」或素材「配置」將聲道接入）`;
+      rowEl.appendChild(emptyHint);
+      continue;
+    }
     for(const entry of row.entries){
       const c=entry.source;
       const {external}=entry;
+      const entrySourceId=clipAudioSourceId(c)||sourceId;
       const s=entry.start, e=entry.end;
       if(e<t0||s>t1) continue;
       const x1=timeToX(s), x2=timeToX(e);
-      const muted=timelineSourceMuted(c,external,sourceId);
+      const muted=groupRowMuted || timelineSourceMuted(c,external,entrySourceId);
       const externalSelected=external&&State.selectedAudioClipId===c.id;
       const block=document.createElement('div');
       const isLocked=!!c.locked;
-      block.className='audio-clip-block'+(external?' external-audio-block':'')+(!external&&isClipSel(c.id)?' selected':'')+(external&&(externalSelected||Media.activeSource===c.audioSrc)?' selected':'')+(muted?' muted':'')+(isLocked?' locked':'');
+      block.className='audio-clip-block'+(isGroupRow?' audio-group-clip-block':'')+(external?' external-audio-block':'')+(!external&&isClipSel(c.id)?' selected':'')+(external&&(externalSelected||Media.activeSource===c.audioSrc)?' selected':'')+(muted?' muted':'')+(isLocked?' locked':'');
       block.style.left=x1+'px'; block.style.width=Math.max(6,x2-x1)+'px';
       block.dataset.clipId=c.id||'';
       block.dataset.audioAssetId=external?(c.id||c.audioSourceId||c.audioSrc||''):'';
-      block.dataset.audioSourceId=clipAudioSourceId(c)||'';
+      block.dataset.audioSourceId=entrySourceId||'';
       block.dataset.audioSrc=c.audioSrc||'';
       block.dataset.audioKind=external?'external':'clip';
       block.dataset.audioStart=String(s);
       block.dataset.audioEnd=String(e);
       block.dataset.audioEnabled=String(!muted);
       block.dataset.audioSourceName=c.name||row.label||'';
-      block.innerHTML=`${external?'<div class="edge l" title="修剪音訊開頭"></div>':''}<span class="audio-clip-label">${escapeHTML(c.name||'')}</span>${external?'<div class="edge r" title="修剪音訊結尾"></div>':''}`;
+      if(isGroupRow){
+        block.dataset.audioGroupId=row.groupId||'';
+        block.dataset.audioGroupName=row.groupName||'';
+      }
+      const clipLabelText=isGroupRow
+        ? `${c.name||''}${c.name&&row.groupName?' · ':''}${row.groupName||''}`
+        : (c.name||'');
+      block.innerHTML=`${external?'<div class="edge l" title="修剪音訊開頭"></div>':''}<span class="audio-clip-label">${escapeHTML(clipLabelText)}</span>${external?'<div class="edge r" title="修剪音訊結尾"></div>':''}`;
       const effectSource=external?Media.externalAudio?.find?.(c.id)||c:c;
       const paintEffect=()=>paintClipEffect(block,effectSource);
       clipEffectPainters.push(paintEffect);paintEffect();
       const vx0=Math.max(0,x1),cvw=Math.round(Math.min(vw,x2)-vx0),Hpx=Math.max(10,h-6);
       let previousPeaks=null,previousGainKey=null,cv=null;
       const paintWave=()=>{
-        const wave=sourceWaveDetail(c,external);
-        const selection=wave.selection||'mix';
+        let peak=null, selection='mix';
+        if(isGroupRow && Array.isArray(entry.groupChannels) && entry.groupChannels.length){
+          const grpWave=Wave.getSourceGroupWaveform?.(c, entry.groupChannels, { load:false });
+          if(grpWave?.peaks?.length){
+            peak=grpWave.peaks;
+            selection=`group:${row.groupId||''}`;
+          }
+        }
+        if(!peak?.length){
+          const wave=sourceWaveDetail(c,external);
+          selection=wave.selection||'mix';
+          peak=wave.peaks;
+        }
         if(block.dataset.waveSelection!==selection)block.dataset.waveSelection=selection;
-        const peak=wave.peaks;
         const gainKey=String(normalizeWaveGain(State.waveGain));
         if(peak===previousPeaks && gainKey===previousGainKey && !(Wave.live&&peak===Wave.peaks))return;
         previousPeaks=peak;
@@ -1306,6 +2084,342 @@ function renderAtrackGutter(){
     if(row.provisional){
       gut.appendChild(makeProvisionalRow(row.preview,true));continue;
     }
+    if(row.kind==='channel'){
+      const chG=document.createElement('div');
+      const buses=State.audioProject?.buses||[];
+      if(row.parentKind==='group'){
+        const bus=row.bus || buses.find(b=>String(b.id)===String(row.busId)) || null;
+        const isMuted=!!bus?.muted;
+        const isSolo=!!bus?.solo;
+        const allowSolo=row.parentMonitored!==false;
+        const routeTone=row.source?'is-source':'is-project';
+        chG.className=`agtrack agtrack-channel is-project-channel${isMuted?' muted':''}${isSolo?' is-solo':''}`;
+        chG.style.height=row.h+'px';
+        if(row.sourceId) chG.dataset.audioSourceId=row.sourceId;
+        if(row.busId) chG.dataset.audioBusId=row.busId;
+        chG.dataset.channelKey=row.channelKey;
+        chG.innerHTML=
+          `<span class="agch-label" title="專案音軌 ${escapeHTML(row.channelLabel)}">${escapeHTML(row.channelLabel)}</span>`+
+          `<button type="button" class="agch-route ${routeTone}" title="${row.source?'來源聲道（點擊開啟素材配線）':'點擊開啟主專案音軌設定'}">${escapeHTML(row.sourceSummary||'未接來源')}</button>`+
+          `<button type="button" class="agch-btn agch-mute${isMuted?' on':''}" title="${isMuted?'取消靜音':'靜音'} ${escapeHTML(row.channelLabel)}">M</button>`+
+          (allowSolo ? `<button type="button" class="agch-btn agch-solo${isSolo?' on':''}" title="${isSolo?'取消獨奏':'獨奏'} ${escapeHTML(row.channelLabel)}">S</button>` : '');
+        chG.querySelector('.agch-route').onclick=ev=>{
+          ev.stopPropagation();
+          if(row.source) openAudioRoutingForSource(row.source);
+          else window.AudioRouting?.openOutputSettings?.();
+        };
+        chG.querySelector('.agch-mute').onclick=ev=>{
+          ev.stopPropagation();
+          if(!bus) return;
+          const next=!bus.muted;
+          bus.muted=next;
+          emit('audio:busChanged',{busId:bus.id,field:'muted',value:next});
+          recordHistory(`${next?'靜音':'取消靜音'}音訊軌：${row.channelLabel}`);
+          drawTimeline();
+        };
+        const chSoloBtn=chG.querySelector('.agch-solo');
+        if(chSoloBtn){
+          chSoloBtn.onclick=ev=>{
+            ev.stopPropagation();
+            if(!bus) return;
+            const next=!bus.solo;
+            bus.solo=next;
+            emit('audio:busChanged',{busId:bus.id,field:'solo',value:next});
+            recordHistory(`${next?'獨奏':'取消獨奏'}音訊軌：${row.channelLabel}`);
+            drawTimeline();
+          };
+        }
+        gut.appendChild(chG);
+        continue;
+      }
+      const target=channelTargetSummary(row.route);
+      const mappedBuses=target.busIds.map(id=>buses.find(b=>String(b.id)===String(id))).filter(Boolean);
+      const runtimeTrack=Media.tracks.find(t=>t.audioSourceId===row.sourceId&&t.sourceStream===row.sourceStream&&t.sourceChannel===row.sourceChannel)||null;
+      const isMuted=mappedBuses.length?mappedBuses.every(b=>!!b.muted):!!runtimeTrack?.muted;
+      const isSolo=mappedBuses.length?mappedBuses.some(b=>!!b.solo):!!runtimeTrack?.solo;
+      chG.className=`agtrack agtrack-channel is-source-channel${isMuted?' muted':''}${isSolo?' is-solo':''}`;
+      chG.style.height=row.h+'px';
+      chG.dataset.audioSourceId=row.sourceId;
+      chG.dataset.channelKey=row.channelKey;
+      chG.innerHTML=
+        `<span class="agch-label" title="來源聲道 ${escapeHTML(row.channelLabel)}">${escapeHTML(row.channelLabel)}</span>`+
+        `<button type="button" class="agch-route is-source" title="對應專案音軌（點擊開啟素材配線）">${escapeHTML(target.text)}</button>`+
+        `<button type="button" class="agch-btn agch-mute${isMuted?' on':''}" title="${isMuted?'取消靜音':'靜音'} ${escapeHTML(row.channelLabel)}">M</button>`+
+        `<button type="button" class="agch-btn agch-solo${isSolo?' on':''}" title="${isSolo?'取消獨奏':'獨奏'} ${escapeHTML(row.channelLabel)}">S</button>`;
+      chG.querySelector('.agch-route').onclick=ev=>{
+        ev.stopPropagation();
+        openAudioRoutingForSource(row.source);
+      };
+      chG.querySelector('.agch-mute').onclick=ev=>{
+        ev.stopPropagation();
+        if(mappedBuses.length){
+          const next=!isMuted;
+          for(const b of mappedBuses) b.muted=next;
+          emit('audio:busChanged',{busId:mappedBuses[0].id,field:'muted',value:next});
+          recordHistory(`${next?'靜音':'取消靜音'}音訊軌：${target.text}`);
+        }else if(runtimeTrack){
+          runtimeTrack.muted=!runtimeTrack.muted;
+          Media.applyGains();
+        }
+        drawTimeline();
+      };
+      chG.querySelector('.agch-solo').onclick=ev=>{
+        ev.stopPropagation();
+        if(mappedBuses.length){
+          const next=!isSolo;
+          for(const b of mappedBuses) b.solo=next;
+          emit('audio:busChanged',{busId:mappedBuses[0].id,field:'solo',value:next});
+          recordHistory(`${next?'獨奏':'取消獨奏'}音訊軌：${target.text}`);
+        }else if(runtimeTrack){
+          runtimeTrack.solo=!runtimeTrack.solo;
+          Media.applyGains();
+        }
+        drawTimeline();
+      };
+      gut.appendChild(chG);
+      continue;
+    }
+    if(row.kind==='group' || row.kind==='source-group'){
+      const g=document.createElement('div');
+      const buses=State.audioProject?.buses||[];
+      const mappedBuses=(row.busIds||[]).map(id=>buses.find(b=>String(b.id)===String(id))).filter(Boolean);
+      const isProjectGroup=row.kind==='group';
+      const matchingRuntimeTracks=!isProjectGroup && !mappedBuses.length
+        ? (row.groupChannels||[]).map(ch=>Media.tracks.find(t=>t.audioSourceId===row.sourceId&&t.sourceStream===ch.sourceStream&&t.sourceChannel===ch.sourceChannel)).filter(Boolean)
+        : [];
+      const isMuted=isProjectGroup
+        ? (!!row.group?.muted || (mappedBuses.length>0 && mappedBuses.every(b=>!!b.muted)))
+        : (mappedBuses.length ? mappedBuses.every(b=>!!b.muted) : (matchingRuntimeTracks.length>0 && matchingRuntimeTracks.every(t=>!!t.muted)));
+      const isSolo=isProjectGroup
+        ? (!!row.group?.solo || mappedBuses.some(b=>!!b.solo))
+        : (mappedBuses.length ? mappedBuses.some(b=>!!b.solo) : matchingRuntimeTracks.some(t=>!!t.solo));
+      const isActiveTrack=State.activeTrackKind==='audio' && String(State.activeAudioTrackId)===row.laneId;
+      const isMonitored=isProjectGroup ? row.isMonitored : true;
+
+      g.className=`agtrack agtrack-group ${isProjectGroup?'is-project-group':'is-source-group'}${isMuted?' muted':''}${isSolo?' is-solo':''}${isActiveTrack?' tl-active':''}${isProjectGroup&&!isMonitored&&!isSolo?' monitor-dimmed':''}`;
+      g.style.height=row.h+'px';
+      g.style.setProperty('--grp-color', row.langColor||'#38bdf8');
+      g.dataset.audioTrackKind=row.kind;
+      g.dataset.audioGroupId=row.groupId||'';
+      g.dataset.audioGroupName=row.groupName||'';
+      g.dataset.audioLaneId=row.laneId;
+      if(row.sourceId) g.dataset.audioSourceId=row.sourceId;
+      g.dataset.audioWaveSourceIds=JSON.stringify([...new Set(row.entries.map(entry=>clipAudioSourceId(entry.source)).filter(Boolean))]);
+      g.dataset.audioKind=row.external?'external':'clip';
+      g.dataset.audioAssetId=row.external?(row.source?.id||row.source?.audioSourceId||row.source?.audioSrc||''):'';
+      g.dataset.clipId=row.external?'':(row.source?.id||'');
+      g.dataset.audioSrc=row.source?.audioSrc||'';
+      g.dataset.audioSourceName=row.groupName||row.source?.name||'';
+
+      const expandBtn=row.expandable
+        ? `<button type="button" class="audio-expand-btn${row.expanded?' on':''}" aria-expanded="${!!row.expanded}" title="${row.expanded?'收合':'展開'} ${row.channelCount} 個聲道波形與獨立 M/S">${row.expanded?'▾':'▸'}</button>`
+        : '<span class="audio-expand-spacer" aria-hidden="true"></span>';
+      const monBtn=isProjectGroup
+        ? `<button type="button" class="aggrp-mon-dot${isMonitored?' on':''}" aria-pressed="${!!isMonitored}" title="${isMonitored?'監聽中':'點擊切換監聽'}「${escapeHTML(row.groupName)}」（Ctrl+點擊可多群組疊聽）"></button>`
+        : `<span class="aggrp-src-dot" aria-hidden="true"></span>`;
+      const layoutTag=groupLayoutShortTag(row.layout, row.channelCount);
+      const subMeta=isProjectGroup
+        ? (row.entries.length ? layoutTag : '未配素材')
+        : (row.busRange ? `${row.chRange}→${row.busRange}` : layoutTag);
+      const rangeBadge=isProjectGroup ? (row.rangeText || layoutTag) : (row.chRange || row.rangeText || layoutTag);
+
+      const showGroupSolo = !isProjectGroup || (isMonitored && (row.monitorMode==='all' || row.monitoredGroupCount>1));
+      const groupSources=[...new Set(row.entries.map(entry=>entry?.source).filter(Boolean))];
+      const hasGroupVocal=groupSources.length>0;
+      const isSourceLocked=!isProjectGroup && !!row.source?.locked;
+
+      g.innerHTML=
+        `<div class="aggrp-top">`+
+          expandBtn+
+          monBtn+
+          `<span class="aggrp-name" title="${escapeHTML(row.groupName)}${row.rangeText?` (${escapeHTML(row.rangeText)})`:''}">${escapeHTML(row.groupName)}</span>`+
+          `<button type="button" class="aggrp-btn aggrp-mute${isMuted?' on':''}" aria-pressed="${!!isMuted}" title="${isMuted?'取消靜音':'靜音'} ${escapeHTML(row.groupName)}">M</button>`+
+          (showGroupSolo ? `<button type="button" class="aggrp-btn aggrp-solo${isSolo?' on':''}" aria-pressed="${!!isSolo}" title="${isSolo?'取消獨奏':'獨奏'} ${escapeHTML(row.groupName)}">S</button>` : '')+
+          (!isProjectGroup && row.source ? `<button type="button" class="alock aggrp-lock${isSourceLocked?' locked':''}" aria-pressed="${isSourceLocked}" title="${isSourceLocked?'解鎖此素材軌':'鎖定此素材軌'}">${isSourceLocked?'🔒':'🔓'}</button>` : '')+
+        `</div>`+
+        `<div class="aggrp-sub">`+
+          `<span class="aggrp-range" title="對應音軌範圍">${escapeHTML(rangeBadge)}</span>`+
+          `<span class="aggrp-meta">${escapeHTML(subMeta)}</span>`+
+          (hasGroupVocal ? `<button type="button" class="audio-vocal-toggle aggrp-vocal-btn"></button>` : '')+
+          `<button type="button" class="audio-config-btn ${row.source?'is-source':'is-project'}" title="${row.source?'編輯素材音訊編組與配線':'開啟專案音訊與多語輸出設定'}">配置</button>`+
+        `</div>`;
+
+      g.querySelector('.audio-expand-btn')?.addEventListener('click',ev=>{
+        ev.preventDefault(); ev.stopPropagation();
+        if(_expandedAudioLanes.has(row.laneId)) _expandedAudioLanes.delete(row.laneId);
+        else _expandedAudioLanes.add(row.laneId);
+        drawTimeline();
+      });
+
+      g.querySelector('.aggrp-mon-dot')?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
+      g.querySelector('.aggrp-mon-dot')?.addEventListener('click',ev=>{
+        ev.preventDefault(); ev.stopPropagation();
+        const groups=State.audioProject?.exportLayout?.streams||[];
+        const cur=normalizeMonitorState(State.audioProject?.monitor, groups);
+        if(ev.ctrlKey||ev.metaKey){
+          const next=new Set(cur.mode==='group'?cur.groupIds:groups.map(item=>String(item.id)));
+          if(next.has(row.groupId)){
+            if(next.size>1) next.delete(row.groupId);
+          }else{
+            next.add(row.groupId);
+          }
+          State.audioProject.monitor=normalizeMonitorState({...cur,mode:'group',groupIds:[...next]}, groups);
+          showToast(`疊聽群組：${[...next].map(gid=>formatAudioGroupName(groups.find(item=>String(item.id)===gid))).join(' + ')}`);
+        }else{
+          State.audioProject.monitor=normalizeMonitorState({...cur,mode:'group',groupIds:[row.groupId]}, groups);
+          const keepBuses=new Set((row.busIds||[]).map(String));
+          for(const item of groups) if(item.solo) item.solo=false;
+          for(const b of buses) if(b.solo && !keepBuses.has(String(b.id))) b.solo=false;
+          showToast(`監聽群組：${row.groupName}`);
+        }
+        emit('audio:busChanged',{busId:row.busIds?.[0]||null,field:'monitor',value:State.audioProject.monitor});
+      });
+
+      g.querySelector('.aggrp-mute')?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
+      g.querySelector('.aggrp-mute')?.addEventListener('click',ev=>{
+        ev.preventDefault(); ev.stopPropagation();
+        const next=!isMuted;
+        if(isProjectGroup && row.group){
+          row.group.muted=next;
+          emit('audio:busChanged',{busId:row.busIds?.[0]||null,field:'muted',value:next});
+          recordHistory(`${next?'靜音':'取消靜音'}音訊群組：${row.groupName}`);
+        }else if(mappedBuses.length){
+          for(const b of mappedBuses) b.muted=next;
+          emit('audio:busChanged',{busId:mappedBuses[0].id,field:'muted',value:next});
+          recordHistory(`${next?'靜音':'取消靜音'}音訊群組：${row.groupName}`);
+        }else if(matchingRuntimeTracks.length){
+          for(const t of matchingRuntimeTracks) t.muted=next;
+          Media.applyGains();
+          drawTimeline();
+        }
+      });
+
+      g.querySelector('.aggrp-solo')?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
+      g.querySelector('.aggrp-solo')?.addEventListener('click',ev=>{
+        ev.preventDefault(); ev.stopPropagation();
+        const next=!isSolo;
+        if(isProjectGroup && row.group){
+          row.group.solo=next;
+          emit('audio:busChanged',{busId:row.busIds?.[0]||null,field:'solo',value:next});
+          recordHistory(`${next?'獨奏':'取消獨奏'}音訊群組：${row.groupName}`);
+        }else if(mappedBuses.length){
+          for(const b of mappedBuses) b.solo=next;
+          emit('audio:busChanged',{busId:mappedBuses[0].id,field:'solo',value:next});
+          recordHistory(`${next?'獨奏':'取消獨奏'}音訊群組：${row.groupName}`);
+        }else if(matchingRuntimeTracks.length){
+          for(const t of matchingRuntimeTracks) t.solo=next;
+          Media.applyGains();
+          drawTimeline();
+        }
+      });
+
+      g.querySelector('.audio-config-btn')?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
+      g.querySelector('.audio-config-btn')?.addEventListener('click',ev=>{
+        ev.preventDefault(); ev.stopPropagation();
+        if(row.source) openAudioRoutingForSource(row.source);
+        else window.AudioRouting?.openOutputSettings?.();
+      });
+
+      const grpVocalBtn=g.querySelector('.aggrp-vocal-btn');
+      if(grpVocalBtn && hasGroupVocal){
+        const primarySrc=row.source||groupSources[0];
+        const paintGroupVocal=()=>{
+          const laneWave=Wave.getSourceWaveLaneState?.(groupSources);
+          const waveSelection=laneWave?.selection||(Wave.getSourceWaveSelection?.(primarySrc)||'mix');
+          const waveOptions=laneWave?.options||Wave.getSourceWaveOptions?.(primarySrc)||[];
+          const vocalOption=waveOptions.find(item=>item.id==='vocals');
+          const pending=laneWave?.pending??!!vocalOption?.preparing;
+          const selectedVocal=laneWave?.vocalsSelected??waveSelection==='vocals';
+          const lbl=pending?`取消 ${laneWave?.progress??vocalOption.progress}%`:selectedVocal?'原音':'人聲';
+          const ttl=pending
+            ? `${laneWave?.detail||vocalOption?.detail||'分離人聲'}；點擊取消分析`
+            : selectedVocal?'切換回原音波形':'分離配樂並顯示人聲波形';
+          grpVocalBtn.classList.toggle('on',selectedVocal);
+          grpVocalBtn.setAttribute('aria-pressed',laneWave?.mixed?'mixed':String(selectedVocal));
+          if(grpVocalBtn.title!==ttl) grpVocalBtn.title=ttl;
+          if(grpVocalBtn.textContent!==lbl) grpVocalBtn.textContent=lbl;
+        };
+        waveGutterPainters.push(paintGroupVocal);
+        paintGroupVocal();
+        grpVocalBtn.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
+        grpVocalBtn.addEventListener('click',ev=>{
+          ev.preventDefault(); ev.stopPropagation();
+          const liveLane=Wave.getSourceWaveLaneState?.(groupSources);
+          const liveOptions=liveLane?.options||Wave.getSourceWaveOptions?.(primarySrc)||[];
+          const liveVocal=liveOptions.find(item=>item.id==='vocals');
+          const livePending=liveLane?.pending??!!liveVocal?.preparing;
+          const liveSelected=liveLane?.vocalsSelected??((Wave.getSourceWaveSelection?.(primarySrc)||'mix')==='vocals');
+          const next=livePending?'cancel-vocals':liveSelected?'mix':'vocals';
+          const changed=Wave.setSourceWaveLaneSelection
+            ? Wave.setSourceWaveLaneSelection(groupSources,next)
+            : Wave.setSourceWaveSelection?.(primarySrc,next);
+          paintGroupVocal();
+          Promise.resolve(changed).catch(error=>{
+            showToast(`人聲分離未完成：${error?.message||'請重試'}`);
+          }).finally(()=>paintGroupVocal());
+        });
+      }
+
+      const grpLockBtn=g.querySelector('.aggrp-lock');
+      if(grpLockBtn && row.source){
+        grpLockBtn.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
+        grpLockBtn.addEventListener('click',ev=>{
+          ev.preventDefault(); ev.stopPropagation();
+          const newState=!row.source.locked;
+          if(row.external){
+            Media.setExternalAudioLocked(row.sourceId, newState);
+          }else{
+            for(const c of State.clips){
+              if(clipAudioSourceId(c)===row.sourceId) c.locked=newState;
+            }
+            row.source.locked=newState;
+          }
+          recordHistory((newState?'鎖定':'解鎖')+'音訊軌：'+(row.source.name||row.groupName));
+          drawTimeline();
+        });
+      }
+
+      g.addEventListener('click', ev => {
+        if (ev.target.closest('.aggrp-mon-dot,.aggrp-btn,.audio-config-btn,.audio-expand-btn,.aggrp-vocal-btn,.aggrp-lock')) return;
+        setSelection({ kind: 'audio', ids: [] });
+        focusTrackKind('audio', row.laneId);
+        refreshSelectionUI();
+        renderClipBlocks();
+        renderAudioTrackRows();
+        refreshTrackGutterActive();
+        const stSel = $('stSel'); if (stSel) stSel.textContent = '已切換至音訊軌：' + row.groupName;
+      });
+
+      const resH=document.createElement('div');
+      resH.className='tl-resize-handle';
+      resH.addEventListener('mousedown',e=>{
+        if(e.button!==0)return;
+        e.preventDefault(); e.stopPropagation();
+        const now=performance.now();
+        if(_lastHandleClick.tk===row.laneId && now-_lastHandleClick.t<400){
+          _lastHandleClick={tk:-1,t:0};
+          _groupTrackHeights.delete(row.laneId);
+          drawTimeline(); return;
+        }
+        _lastHandleClick={tk:row.laneId,t:now};
+        _rowResize={
+          type:'atrack',
+          tk:row.laneId,
+          startY:e.clientY,
+          startH:row.h,
+          edit:{
+            preview(val){ _groupTrackHeights.set(row.laneId, clamp(val, 36, 160)); },
+            commit(){ drawTimeline(); },
+            cancel(){ _groupTrackHeights.set(row.laneId, row.h); },
+          },
+        };
+        document.addEventListener('mousemove',_onRowResizeMove);
+        document.addEventListener('mouseup',_onRowResizeUp,{once:true});
+      });
+      g.appendChild(resH);
+      gut.appendChild(g);
+      continue;
+    }
     const g=document.createElement('div');
     const source=row.source;
     const laneSources=row.entries.map(entry=>entry.source);
@@ -1313,7 +2427,7 @@ function renderAtrackGutter(){
     const muted=timelineSourceMuted(source,row.external,row.sourceId);
     const selected=row.external&&State.selectedAudioClipId===source.id;
     const isLocked=!!source.locked;
-    g.className='agtrack has-vocal-control'+(row.external?' external-audio-gutter':'')+(muted?' muted':'')+(selected?' selected':'')+(isLocked?' locked':'');
+    g.className='agtrack has-vocal-control is-source-audio'+(row.external?' external-audio-gutter':'')+(muted?' muted':'')+(selected?' selected':'')+(isLocked?' locked':'');
     g.style.height=row.h+'px';
     g.dataset.audioSourceId=row.sourceId;
     g.dataset.audioWaveSourceIds=JSON.stringify([...new Set(laneSources.map(item=>clipAudioSourceId(item)).filter(Boolean))]);
@@ -1322,13 +2436,27 @@ function renderAtrackGutter(){
     g.dataset.clipId=row.external?'':(source.id||'');
     g.dataset.audioSrc=source.audioSrc||'';
     g.dataset.audioSourceName=row.label||source.name||'';
-    g.innerHTML=`<span class="alabel">S${row.index+1}</span>`+
+    const expandBtn=row.expandable
+      ? `<button type="button" class="audio-expand-btn${row.expanded?' on':''}" aria-expanded="${!!row.expanded}" title="${row.expanded?'收合':'展開'} ${row.channelCount} 個聲道波形與獨立 M/S">${row.expanded?'▾':'▸'}</button>`
+      : '';
+    g.innerHTML=`<span class="alabel">${expandBtn}S${row.index+1}</span>`+
       muteButtonMarkup(muted,row.external?'音檔':'影音素材')+
       `<span class="aname" title="${escapeHTML(row.label)}">${escapeHTML(row.label)}</span>`+
-      '<span class="audio-wave-controls"><span class="audio-clip-route"></span><button type="button" class="audio-vocal-toggle"></button></span>'+
+      '<span class="audio-wave-controls"><span class="audio-clip-route"></span><button type="button" class="audio-config-btn is-source" title="編輯素材音訊編組與配線（例：1–6 為 5.1FM-國語、7–8 為 2.0FM-國語）">配置</button><button type="button" class="audio-vocal-toggle"></button></span>'+
       `<button class="alock${isLocked?' locked':''}" title="${isLocked?'解鎖此軌':'鎖定此軌'}">${isLocked?'🔒':'🔓'}</button>`;
+    g.querySelector('.audio-expand-btn')?.addEventListener('click',ev=>{
+      ev.preventDefault(); ev.stopPropagation();
+      if(_expandedAudioLanes.has(row.laneId)) _expandedAudioLanes.delete(row.laneId);
+      else _expandedAudioLanes.add(row.laneId);
+      drawTimeline();
+    });
+    g.querySelector('.audio-config-btn')?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
+    g.querySelector('.audio-config-btn')?.addEventListener('click',ev=>{
+      ev.preventDefault(); ev.stopPropagation();
+      openAudioRoutingForSource(source);
+    });
     g.addEventListener('click', ev => {
-      if (ev.target.closest('.audio-clip-mute,.audio-vocal-toggle,.alock')) return;
+      if (ev.target.closest('.audio-clip-mute,.audio-vocal-toggle,.audio-config-btn,.alock,.audio-expand-btn')) return;
       setSelection({ kind: 'audio', ids: [] });
       focusTrackKind('audio', row.sourceId);
       refreshSelectionUI();
@@ -2094,9 +3222,13 @@ const _handleDragUpdate = (e) => {
     drag.preview={offset:plan.offset,in:plan.in,out:plan.out};
     updateSnapGuide(plan.snapTarget);
     const x1=timeToX(plan.offset), x2=timeToX(plan.offset+Math.max(0,plan.out-plan.in)/drag.speed);
-    drag.audioEl.style.left=x1+'px';
-    drag.audioEl.style.width=Math.max(6,x2-x1)+'px';
-    drag.audioEl.classList.add('dragging');
+    const widthPx=Math.max(6,x2-x1)+'px';
+    const els=drag.audioEls?.length?drag.audioEls:[drag.audioEl];
+    for(const el of els){
+      el.style.left=x1+'px';
+      el.style.width=widthPx;
+      el.classList.add('dragging');
+    }
     return;
   }
   const cuePlan=planCueGesturePreview({
@@ -2138,7 +3270,8 @@ const _handleDragUpdate = (e) => {
   subtitlePreviewIndex.invalidate();
   
   // P3：拖曳期間只更新樣式，用 mousedown 快取的 element 參照（免每 frame 字串選擇器、免全掃 overlap）
-  const rows = tlTracks.querySelectorAll('.tl-track');
+  const rows = [...tlTracks.querySelectorAll('.tl-track')];
+  const rowsByTrack = new Map(rows.map((r, i) => [r.dataset.track != null ? Number(r.dataset.track) : i, r]));
   for (const it of drag.grp) {
     const el = it.el;
     if (el) {
@@ -2146,7 +3279,7 @@ const _handleDragUpdate = (e) => {
       const x2 = timeToX(it.c.end);
       el.style.left = x1 + 'px';
       el.style.width = Math.max(2, x2 - x1) + 'px';
-      const targetRow = rows[Math.min(it.c.track || 0, rows.length - 1)];
+      const targetRow = rowsByTrack.get(it.c.track || 0) || rows[Math.min(it.c.track || 0, rows.length - 1)];
       if (targetRow && el.parentElement !== targetRow) {
         targetRow.appendChild(el);
       }
@@ -2328,9 +3461,8 @@ window.addEventListener('mouseup',e=>{
         else if(!drag.additive) clearClipSelection();
       }else{
         const sc=tracksScrollTop();
-        const rowA=yToTrack(Math.max(0,yMin-tracksTop()+sc));
-        const rowB=yToTrack(Math.max(0,yMax-tracksTop()+sc));
-        const hit=State.cues.filter(c=>!State.tracks[c.track||0]?.locked&&c.timed!==false&&(c.track||0)>=rowA&&(c.track||0)<=rowB&&c.end>=ta&&c.start<=tb).map(c=>c.id);
+        const hitTracks=tracksInYRange(Math.max(0,yMin-tracksTop()+sc),Math.max(0,yMax-tracksTop()+sc));
+        const hit=State.cues.filter(c=>!State.tracks[c.track||0]?.locked&&c.timed!==false&&hitTracks.has(c.track||0)&&c.end>=ta&&c.start<=tb).map(c=>c.id);
         const picked = drag.additive
           ? [...State.selectedIds, ...hit.filter(id=>!State.selectedIds.includes(id))]
           : hit;
@@ -2685,12 +3817,24 @@ export function paintClipBlocks(container, displayList) {
 }
 
 export function paintSubtitleBlocks(trackRows, displayList) {
-  for (const row of trackRows) {
+  const rowsByTrack = new Map();
+  let hasTrackAttr = false;
+  for (let idx = 0; idx < trackRows.length; idx++) {
+    const row = trackRows[idx];
     row.querySelectorAll('.cue-block, .cue-overlap').forEach(e => e.remove());
+    if (row?.dataset?.track != null) {
+      hasTrackAttr = true;
+      rowsByTrack.set(Number(row.dataset.track), row);
+    } else {
+      rowsByTrack.set(idx, row);
+    }
   }
+  const resolveRow = tk => rowsByTrack.has(tk)
+    ? rowsByTrack.get(tk)
+    : (hasTrackAttr ? null : trackRows[Math.min(tk, trackRows.length - 1)]);
 
   for (const c of (displayList.cues || [])) {
-    const row = trackRows[Math.min(c.track, trackRows.length - 1)];
+    const row = resolveRow(c.track);
     if (!row) continue;
     const el = document.createElement('div');
     let cls = 'cue-block';
@@ -2709,7 +3853,7 @@ export function paintSubtitleBlocks(trackRows, displayList) {
   }
 
   for (const ov of (displayList.overlaps || [])) {
-    const row = trackRows[Math.min(ov.track, trackRows.length - 1)];
+    const row = resolveRow(ov.track);
     if (!row) continue;
     const el = document.createElement('div');
     el.className = 'cue-overlap';

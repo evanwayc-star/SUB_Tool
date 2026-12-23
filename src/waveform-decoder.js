@@ -344,6 +344,90 @@ export const Wave = {
   getSourceWaveSelection(source){
     return this._ensureSourceWaveforms(source)?.selection||'mix';
   },
+  getSourceChannelWaveform(source, sourceStream, sourceChannel, { load = false } = {}){
+    const state = this._ensureSourceWaveforms(source);
+    if (!state) return { peaks: null, loading: false, progress: null, error: null };
+    const key = this._channelKey(
+      Math.max(0, Math.floor(Number(sourceStream) || 0)),
+      Math.max(0, Math.floor(Number(sourceChannel) || 0))
+    );
+    const entry = state.channels.get(key);
+    if (!entry) return { peaks: null, loading: false, progress: null, error: null };
+    if (!entry.peaks && !entry.loading && load) {
+      Promise.resolve(this.loadSourceWaveform(source, key)).catch(() => {});
+    }
+    return {
+      peaks: entry.peaks || null,
+      loading: !!entry.loading,
+      progress: entry.progress ?? null,
+      error: entry.error || null,
+    };
+  },
+  getSourceGroupWaveform(source, channels, { load = false } = {}){
+    const state = this._ensureSourceWaveforms(source);
+    if (!state || !Array.isArray(channels) || !channels.length) {
+      return { peaks: null, partial: false, ready: false, loading: false };
+    }
+    const seen = new Set();
+    const keys = [];
+    for (const ch of channels) {
+      const key = this._channelKey(
+        Math.max(0, Math.floor(Number(ch?.sourceStream) || 0)),
+        Math.max(0, Math.floor(Number(ch?.sourceChannel) || 0))
+      );
+      if (!seen.has(key)) { seen.add(key); keys.push(key); }
+    }
+    if (!keys.length) return { peaks: null, partial: false, ready: false, loading: false };
+    const readyPeaks = [];
+    let loading = false;
+    for (const key of keys) {
+      const entry = state.channels.get(key);
+      if (!entry) continue;
+      if (entry.peaks?.length) {
+        readyPeaks.push(entry.peaks);
+      } else {
+        if (!entry.loading && load) {
+          Promise.resolve(this.loadSourceWaveform(source, key)).catch(() => {});
+        }
+        if (entry.loading) loading = true;
+      }
+    }
+    if (!readyPeaks.length) {
+      return { peaks: null, partial: false, ready: false, loading };
+    }
+    const ready = readyPeaks.length === keys.length;
+    if (readyPeaks.length === 1) {
+      return { peaks: readyPeaks[0], partial: !ready, ready, loading };
+    }
+    if (!state.groupPeaks) state.groupPeaks = new Map();
+    const cacheKey = keys.join('|');
+    const cached = state.groupPeaks.get(cacheKey);
+    if (
+      cached &&
+      cached.sources.length === readyPeaks.length &&
+      cached.sources.every((arr, idx) => arr === readyPeaks[idx])
+    ) {
+      return { peaks: cached.peaks, partial: !ready, ready, loading };
+    }
+    let len = 0;
+    for (const arr of readyPeaks) if (arr.length > len) len = arr.length;
+    len -= len % 2;
+    const merged = new Float32Array(len);
+    for (let i = 0; i < len; i += 2) {
+      let mn = 0;
+      let mx = 0;
+      for (let k = 0; k < readyPeaks.length; k++) {
+        const arr = readyPeaks[k];
+        if (i + 1 >= arr.length) continue;
+        if (arr[i] < mn) mn = arr[i];
+        if (arr[i + 1] > mx) mx = arr[i + 1];
+      }
+      merged[i] = mn;
+      merged[i + 1] = mx;
+    }
+    state.groupPeaks.set(cacheKey, { sources: readyPeaks.slice(), peaks: merged });
+    return { peaks: merged, partial: !ready, ready, loading };
+  },
   getSourceWaveOptions(source){
     const state=this._ensureSourceWaveforms(source);
     const selected=state?.selection||'mix';

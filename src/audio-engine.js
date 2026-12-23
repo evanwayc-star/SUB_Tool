@@ -46,6 +46,8 @@ class AudioEngineCore {
     this._env = UNBOUND;
     this.ctx = null;
     this.master = null;
+    this._limiter = null;
+    this._stereoMerger = null;
     this.analyser = null;
     this._anBuf = null;
     this._bufferClock = null;
@@ -89,7 +91,26 @@ class AudioEngineCore {
     if (!this.ctx) {
       this.ctx = this._createContext();
       this.master = this.ctx.createGain();
-      this.master.connect(this.ctx.destination);
+      if (typeof this.ctx.createDynamicsCompressor === 'function') {
+        const limiter = this.ctx.createDynamicsCompressor();
+        if (limiter.threshold) limiter.threshold.value = -1.0;
+        if (limiter.knee) limiter.knee.value = 0;
+        if (limiter.ratio) limiter.ratio.value = 20;
+        if (limiter.attack) limiter.attack.value = 0.002;
+        if (limiter.release) limiter.release.value = 0.08;
+        this._limiter = limiter;
+        this.master.connect(limiter);
+        limiter.connect(this.ctx.destination);
+      } else {
+        this._limiter = null;
+        this.master.connect(this.ctx.destination);
+      }
+      if (typeof this.ctx.createChannelMerger === 'function') {
+        this._stereoMerger = this.ctx.createChannelMerger(2);
+        this._stereoMerger.connect(this.master);
+      } else {
+        this._stereoMerger = null;
+      }
       this.analyser = this.ctx.createAnalyser();
       this.analyser.fftSize = 2048;
       this.master.connect(this.analyser);
@@ -255,6 +276,48 @@ class AudioEngineCore {
     this.ensureCtx();
     try { node.connect(this.master); } catch (e) {}
     return node;
+  }
+
+  /* 建立單聲道軌的立體聲監聽輸出（input gain -> 左右 pan gain -> stereoMerger -> master -> limiter）。
+     測試環境若未提供 createChannelMerger，則自動退回單一 gain 接 master。 */
+  createTrackMonitorOutput() {
+    this.ensureCtx();
+    const gain = this.ctx.createGain();
+    if (this._stereoMerger) {
+      const gainL = this.ctx.createGain();
+      const gainR = this.ctx.createGain();
+      gain.connect(gainL);
+      gain.connect(gainR);
+      gainL.connect(this._stereoMerger, 0, 0);
+      gainR.connect(this._stereoMerger, 0, 1);
+      const origDisconnect = typeof gain.disconnect === 'function' ? gain.disconnect.bind(gain) : null;
+      if (origDisconnect) {
+        gain.disconnect = (...args) => {
+          try { gainL.disconnect(); } catch (_) {}
+          try { gainR.disconnect(); } catch (_) {}
+          return origDisconnect(...args);
+        };
+      }
+      return { gain, gainL, gainR };
+    }
+    this.connectToMaster(gain);
+    return { gain, gainL: null, gainR: null };
+  }
+
+  applyTrackMonitorGains(track, state) {
+    if (!track) return;
+    const audible = !!state?.audible;
+    const rawGain = audible ? Math.max(0, Number(state?.gain) || 0) : 0;
+    const rawL = audible ? Math.max(0, Number(state?.gainL ?? rawGain) || 0) : 0;
+    const rawR = audible ? Math.max(0, Number(state?.gainR ?? rawGain) || 0) : 0;
+    if (track.gainL?.gain && track.gainR?.gain) {
+      const base = rawGain > 0 ? rawGain : Math.max(rawL, rawR);
+      if (track.gain?.gain) track.gain.gain.value = audible ? base : 0;
+      track.gainL.gain.value = audible && base > 0 ? rawL / base : 0;
+      track.gainR.gain.value = audible && base > 0 ? rawR / base : 0;
+    } else if (track.gain?.gain) {
+      track.gain.gain.value = audible ? rawGain : 0;
+    }
   }
 
   /* 音訊圖建好了沒。取代散在各處的 `if(!AudioEngine.context) return`——
@@ -699,7 +762,7 @@ class AudioEngineCore {
        這一行以前寫 `tracks.some(x => x.solo)`——沒有排除 _srcHidden，
        與同一個函式下方第二處判斷【不一致】。規則現在只有 project-audio.js 一份。 */
     const interpretation=env.interpretation()||createProjectAudioInterpretation({mediaTracks:tracks});
-    const stateFor=track=>interpretation.trackState(track);
+    const stateFor=track=>interpretation.monitorTrackState ? interpretation.monitorTrackState(track) : interpretation.trackState(track);
     if (this.ctx) {
       if (this.ctx.state === 'suspended') {
         try { this.ctx.resume(); } catch (e) {}
@@ -709,10 +772,11 @@ class AudioEngineCore {
         if (tr.kind === 'buffer' && tr.buffer) {
           if(tr._scrubNode){try{tr._scrubNode.stop();tr._scrubNode.disconnect();}catch(_){}tr._scrubNode=null;}
           for(const playback of this._playbacks(tr,t)){
-          const audible = stateFor(tr).audible;
+          const state = stateFor(tr);
+          const audible = state.audible;
           const offset = timeFor(tr,playback);
           if (audible && offset != null) {
-            if(tr.gain?.gain) tr.gain.gain.value=stateFor(tr).gain;
+            this.applyTrackMonitorGains(tr, state);
             try {
               const src = this.ctx.createBufferSource();
               src.buffer = reversedFor(tr,playback)?.buffer || tr.buffer;
@@ -747,7 +811,7 @@ class AudioEngineCore {
         if (audible) {
           const off = timeFor(tr,playback);
           if (off != null) {
-            if(tr.gain?.gain) tr.gain.gain.value=state.gain;
+            this.applyTrackMonitorGains(tr, state);
             const siblings=tracks.filter(other=>other.kind==='element'&&other.el===tr.el);
             const group=groups.get(element)||{off,routes:[],channels:reversed ? reversed.channel + 1 : Math.max(1,siblings.length),
               rate:playback?.rate || env.playbackRateFor(tr.source || 'video',t) || playbackRate || 1};

@@ -490,6 +490,92 @@ export function bindOverlayResize(panel, { minWidth = 340, minHeight = 200, stor
   }
 }
 
+export function createViewportLayoutSync({
+  videoWrap = null,
+  timelineScroll = null,
+  onVideoResize = () => {},
+  onTimelineResize = () => {},
+  onWindowResize = () => {},
+  windowTarget = typeof window !== 'undefined' ? window : null,
+  ResizeObserverCtor = typeof ResizeObserver === 'function' ? ResizeObserver : null,
+  requestFrame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (cb => setTimeout(cb, 0)),
+  cancelFrame = typeof cancelAnimationFrame === 'function' ? cancelAnimationFrame : clearTimeout,
+  settleMs = 80,
+} = {}) {
+  let rafId = null;
+  let settleTimer = null;
+  let needVideo = false;
+  let needTimeline = false;
+
+  const flush = ({ video = false, timeline = false } = {}) => {
+    if (rafId !== null) {
+      cancelFrame(rafId);
+      rafId = null;
+    }
+    const runTimeline = timeline || needTimeline;
+    const runVideo = video || needVideo;
+    needTimeline = false;
+    needVideo = false;
+    if (runTimeline) onTimelineResize();
+    if (runVideo) onVideoResize();
+  };
+
+  const schedule = ({ video = false, timeline = false } = {}) => {
+    if (video) needVideo = true;
+    if (timeline) needTimeline = true;
+    if (rafId !== null) return;
+    rafId = requestFrame(() => {
+      rafId = null;
+      const runTimeline = needTimeline;
+      const runVideo = needVideo;
+      needTimeline = false;
+      needVideo = false;
+      if (runTimeline) onTimelineResize();
+      if (runVideo) onVideoResize();
+    });
+  };
+
+  const observeSize = (el, onChange) => {
+    if (!el || !ResizeObserverCtor) return null;
+    let lastW = Math.round(el.clientWidth || 0);
+    let lastH = Math.round(el.clientHeight || 0);
+    const observer = new ResizeObserverCtor(entries => {
+      const entry = entries[entries.length - 1];
+      const w = Math.round(entry?.contentRect?.width ?? el.clientWidth ?? 0);
+      const h = Math.round(entry?.contentRect?.height ?? el.clientHeight ?? 0);
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      onChange();
+    });
+    observer.observe(el);
+    return observer;
+  };
+
+  const observers = [
+    observeSize(videoWrap, () => schedule({ video: true })),
+    observeSize(timelineScroll, () => schedule({ timeline: true })),
+  ].filter(Boolean);
+
+  const handleWindowResize = () => {
+    onWindowResize();
+    schedule({ video: true, timeline: true });
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => flush({ video: true, timeline: true }), settleMs);
+  };
+  windowTarget?.addEventListener?.('resize', handleWindowResize);
+
+  const dispose = () => {
+    if (rafId !== null) { cancelFrame(rafId); rafId = null; }
+    clearTimeout(settleTimer);
+    settleTimer = null;
+    windowTarget?.removeEventListener?.('resize', handleWindowResize);
+    observers.forEach(obs => obs.disconnect());
+  };
+
+  return { schedule, flush, dispose };
+}
+
 function moveModalInViewport(modal, left, top) {
   const rect = modal.getBoundingClientRect();
   if (!rect.width || !rect.height) return;

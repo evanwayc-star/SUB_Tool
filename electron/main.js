@@ -70,7 +70,7 @@ const { createSceneCutRuntime, validateSceneCutRequest } = require('./scene-cut-
    時間碼起點仍使用送出時凍結的值，不從目前專案狀態重算。 */
 const { deriveDeliverySpec, deliveryEstimateDimensions } = require('../shared/delivery-resolution.cjs');
 const { exactDeliveryFrameRate } = require('../shared/delivery-frame-rate.cjs');
-const { deliverySizeLabel, MP3_BITRATES, normalizeMp3Kbps, DELIVERY_FORMAT_PRESETS, getDeliveryFormatPreset, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem, bdVideoMode } = require('../shared/delivery-formats.cjs');
+const { deliverySizeLabel, MP3_BITRATES, normalizeMp3Kbps, DELIVERY_FORMAT_PRESETS, getDeliveryFormatPreset, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem, bdVideoMode, xdcamVideoMode } = require('../shared/delivery-formats.cjs');
 const {
   buildIngestArgs,
   createFFmpegExecution,
@@ -215,6 +215,8 @@ function createWindow() {
   const reapplyMpv = () => { mpvHost.reapplyBounds(); };
   win.on('move', reapplyMpv);
   win.on('resize', reapplyMpv);
+  win.on('maximize', reapplyMpv);
+  win.on('unmaximize', reapplyMpv);
   win.on('restore', () => { mpvHost.showForParentRestore(); });
   win.on('close', (e) => {
     if (!_allowMainWindowClose && !_isAppQuitting && !win.webContents.isDestroyed()) {
@@ -934,7 +936,15 @@ ipcMain.handle('dialog:saveProject', async (e, { name, b64 }) => {
 ipcMain.handle('dialog:importSub', async (e, kind) => {
   if (typeof _nativeFileDialogBusy !== 'undefined' && _nativeFileDialogBusy) return null;
   if (typeof _nativeFileDialogBusy !== 'undefined') _nativeFileDialogBusy = true;
-  const filt = { srt: ['srt'], ass: ['ass', 'ssa'], encore: ['txt'], txt: ['txt'] }[kind] || ['*'];
+  const filt = {
+    any: ['srt', 'vtt', 'ass', 'ssa', 'txt'],
+    srt: ['srt'],
+    vtt: ['vtt'],
+    ass: ['ass', 'ssa'],
+    encore: ['txt'],
+    txt: ['txt'],
+  }[kind] || ['*'];
+  const filterLabel = kind === 'any' ? '字幕檔 (SRT / VTT / ASS / SSA / TXT)' : String(kind || 'SUB').toUpperCase();
   const owner = (typeof BrowserWindow !== 'undefined' && e?.sender && BrowserWindow.fromWebContents(e.sender))
     || (typeof mainWin !== 'undefined' && mainWin && (typeof mainWin.isDestroyed !== 'function' || !mainWin.isDestroyed()) ? mainWin : null);
   let r;
@@ -945,7 +955,7 @@ ipcMain.handle('dialog:importSub', async (e, kind) => {
     const opts = {
       title: '匯入字幕', properties: ['openFile'],
       ...(defaultPath ? { defaultPath } : {}),
-      filters: [{ name: kind.toUpperCase(), extensions: filt }, { name: '全部', extensions: ['*'] }]
+      filters: [{ name: filterLabel, extensions: filt }, { name: '全部', extensions: ['*'] }]
     };
     r = await (typeof showIsolatedOpenDialog === 'function'
       ? showIsolatedOpenDialog(owner, opts)
@@ -957,7 +967,7 @@ ipcMain.handle('dialog:importSub', async (e, kind) => {
   if (!r || r.canceled) return null;
   if (typeof rememberDir === 'function') rememberDir('sub', r.filePaths[0]);
   const buf = fs.readFileSync(r.filePaths[0]);
-  return { path: r.filePaths[0], b64: buf.toString('base64') };
+  return { path: r.filePaths[0], name: path.basename(r.filePaths[0]), b64: buf.toString('base64') };
 });
 ipcMain.handle('dialog:exportSub', async (e, { name, b64, ext }) => {
   if (typeof _nativeFileDialogBusy !== 'undefined' && _nativeFileDialogBusy) return null;
@@ -1656,6 +1666,7 @@ function prepareQueueDeliveryUpdate(job, patch) {
     targetW: patch?.targetW ?? (patch?.targetH == null ? p.targetW : undefined),
     targetH: patch?.targetH ?? p.targetH ?? 0,
     fps: p.fps, projectFps: p.projectFps, bdMode: format === 'bd-iso' ? bdVideoMode(p.fps) : null,
+    xdcamMode: format === 'xdcam-hd50' ? xdcamVideoMode(p.fps, p.scan) : null,
     videoKbps: p.videoKbps, previousWidth: p.width, previousHeight: p.height,
     resetVideoBitrate: p.format !== format && !!getDeliveryFormatPreset(p.format),
     kbpsOverride: patch?.kbps, burnTimecode: wantsTc,
@@ -1676,6 +1687,7 @@ function prepareQueueDeliveryUpdate(job, patch) {
      失敗時 job 必須維持原狀，不可以留下改到一半的狀態。 */
   const nextPayload = { ...p, format, outPath: newPath, ...spec, audioPlan, canvasW, canvasH };
   if (spec.targetW == null) delete nextPayload.targetW;
+  if (spec.scan == null) delete nextPayload.scan;
   if (format === 'mp3') {
     delete nextPayload.chapters;
     nextPayload.mp3Kbps = normalizeMp3Kbps(patch?.mp3Kbps ?? p.mp3Kbps);
@@ -1739,7 +1751,7 @@ ipcMain.handle('ffmpeg:exportVideo', async (e, payload) => {
   let admittedOutput;
   if (!outPath) {
     const names = { wav: 'WAV 多聲道 PCM', mp3: 'MP3 音訊', prores: 'ProRes 422 HQ (MOV)', h264: 'MP4 (H.264)' };
-    const name = preset ? `${preset.label} (${preset.kind === 'disc' ? 'ISO' : 'MPEG-TS'})` : names[format];
+    const name = preset ? `${preset.label} (${preset.kind === 'mxf' ? 'MXF OP1a' : preset.kind === 'disc' ? 'ISO' : 'MPEG-TS'})` : names[format];
     const bareName = (defaultName || 'sequence') + '.' + ext;
     const defaultPath = typeof resolveSaveDefaultPath === 'function'
       ? await resolveSaveDefaultPath('export', bareName, { fallbackKinds: ['project', 'media'] })

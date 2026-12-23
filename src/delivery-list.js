@@ -27,7 +27,7 @@
      一份。MOD-FHD 的固定規格則由 shared/delivery-formats.cjs 提供。
 ============================================================================== */
 import { normalizeDeliveryFrameRate } from '../shared/delivery-frame-rate.cjs';
-import { normalizeMp3Kbps, getDeliveryFormatPreset, getDeliveryFormatOption, isAudioDeliveryFormat, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem, bdVideoMode, availableBdVideoModes } from '../shared/delivery-formats.cjs';
+import { normalizeMp3Kbps, getDeliveryFormatPreset, getDeliveryFormatOption, isAudioDeliveryFormat, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem, bdVideoMode, availableBdVideoModes, XDCAM_VIDEO_MODES, xdcamVideoMode } from '../shared/delivery-formats.cjs';
 import { deliveryResolution, suggestKbps, deriveDeliverySpec, normalizeTargetHeight, validCustomDeliverySize } from '../shared/delivery-resolution.cjs';
 import { supportsDeliveryChapters } from '../shared/delivery-chapters.cjs';
 
@@ -67,24 +67,48 @@ function audioTagFrom(audioPlan) {
   const parts = streams.map(g => {
     let raw = '';
     if (g.name && g.name.trim()) raw = g.name.trim();
-    else if (g.layout === 'stereo' || g.layout === 'stereoLtRt' || g.layout === 'stereoFrom51') raw = '20FM';
-    else if (g.layout === '5.1') raw = '51FM';
+    else if (g.layout === 'stereo' || g.layout === 'stereoLtRt' || g.layout === 'stereoFrom51' || g.layout === 'stereoFrom71' || g.layout === 'stereoFrom21') raw = '20FM';
+    else if (g.layout === '2.1') raw = '21FM';
+    else if (g.layout === '5.1' || g.layout === 'surround51From71') raw = '51FM';
+    else if (g.layout === '7.1') raw = '71FM';
     else if (g.layout === 'mono') raw = '10FM';
     else raw = String(g.layout || '20') + 'FM';
-    return raw.replace(/[.\-\s]/g, '');
+    return raw.replace(/[.\-\s<>:"/\\|?*]/g, '');
   });
   return '_' + parts.join('+');
 }
 
+/** 將單一群組名稱清理為合法檔名尾碼（WAV 依群組拆檔用）。 */
+export function wavGroupFileName(baseName, stream, index = 0) {
+  const raw = String(baseName || '').trim();
+  if (!raw) return '';
+  const tagSource = (stream?.name && stream.name.trim()) || stream?.role || stream?.layout || `G${index + 1}`;
+  const cleanTag = String(tagSource).replace(/[.\-\s<>:"/\\|?*]/g, '') || `G${index + 1}`;
+  const dot = raw.lastIndexOf('.');
+  if (dot > 0) return `${raw.slice(0, dot)}_${cleanTag}${raw.slice(dot)}`;
+  return `${raw}_${cleanTag}`;
+}
+
+function wavPerGroupStreams(row) {
+  if (row?.format !== 'wav' || row?.audioPlan?.wavPackagingMode !== 'perGroup') return null;
+  const streams = Array.isArray(row?.audioPlan?.streams) ? row.audioPlan.streams : [];
+  return streams.length > 1 ? streams : null;
+}
+
 /** 一列交付的預設檔名。純函式：同樣的輸入永遠得到同樣的名字。 */
-export function defaultDeliveryName({ projectTag, fps, format, targetW, targetH, audioPlan, burnTimecode }) {
+export function defaultDeliveryName({ projectTag, fps, scan, format, targetW, targetH, audioPlan, burnTimecode }) {
   const ext = extensionFor(format);
   const preset = getDeliveryFormatPreset(format);
   const audioOnly = isAudioDeliveryFormat(format);
   const tcTag = burnTimecode && !audioOnly ? '_TC' : '';
   if (preset) {
-    const mode = format === 'bd-iso' ? bdVideoMode(fps) || preset : preset;
-    return `ST_${projectTag}_${preset.fileLabel || preset.label}_${mode.height}${mode.scan === 'interlaced' ? 'i' : 'p'}_${mode.fps}fps${tcTag}${ext}`;
+    const mode = format === 'bd-iso'
+      ? bdVideoMode(fps) || preset
+      : format === 'xdcam-hd50'
+        ? xdcamVideoMode(fps, scan) || preset
+        : preset;
+    const audioTag = format === 'xdcam-hd50' ? audioTagFrom(audioPlan) : '';
+    return `ST_${projectTag}_${preset.fileLabel || preset.label}_${mode.height}${mode.scan === 'interlaced' ? 'i' : 'p'}_${mode.fps}fps${audioTag}${tcTag}${ext}`;
   }
   let tag = '';
   if (!audioOnly && targetH > 0) tag = targetW > 0 ? `_${targetW}x${targetH}` : `_${targetH}p`;
@@ -135,13 +159,17 @@ function newRow({ audioOnly, defaultAudioLayout, canvasW, canvasH, outDir = '' }
 function applyFormatPreset(row, projectFps) {
   const preset = getDeliveryFormatPreset(row.format);
   if (preset) delete row.targetW;
+  if (row.format !== 'xdcam-hd50') delete row.targetScan;
   if (preset) {
     const mode = row.format === 'bd-iso'
       ? availableBdVideoModes(projectFps).find(item => item.fps === row.targetFps) || availableBdVideoModes(projectFps)[0]
-      : preset;
+      : row.format === 'xdcam-hd50'
+        ? xdcamVideoMode(row.targetFps, row.targetScan) || XDCAM_VIDEO_MODES[0]
+        : preset;
     if (!mode) throw new Error('專案 FPS 超出 BD-ISO 支援的影格率');
     row.targetH = mode.height;
     row.targetFps = mode.fps;
+    if (row.format === 'xdcam-hd50') row.targetScan = mode.scan;
     row.kbps = preset.videoKbps;
     row.audioPlan = normalizeDeliveryPresetAudio(row.format, row.audioPlan);
   } else if (row.targetW == null) row.targetH = normalizeTargetHeight(row.targetH);
@@ -186,7 +214,7 @@ export function createDeliveryList({
     : [newRow({ audioOnly, defaultAudioLayout, canvasW, canvasH })];
 
   const nameFor = r => defaultDeliveryName({
-    projectTag, fps: isAudioDeliveryFormat(r.format) ? fps : normalizeDeliveryFrameRate(r.targetFps, fps || 25), format: r.format, targetW: r.targetW, targetH: r.targetH, audioPlan: r.audioPlan, burnTimecode: r.burnTimecode
+    projectTag, fps: isAudioDeliveryFormat(r.format) ? fps : normalizeDeliveryFrameRate(r.targetFps, fps || 25), scan: r.targetScan, format: r.format, targetW: r.targetW, targetH: r.targetH, audioPlan: r.audioPlan, burnTimecode: r.burnTimecode
   });
 
   /* 使用者沒有自己改過名字的列，要跟著格式／解析度／編組變動重新產生。
@@ -243,12 +271,43 @@ export function createDeliveryList({
 
     removeAt(i) { if (at(i)) rows.splice(i, 1); },
 
+    duplicateAt(i) {
+      const src = at(i);
+      if (!src) return null;
+      const copy = copyRow(src);
+      if (copy.nameModified && copy.customName) {
+        const ext = extensionFor(copy.format);
+        const base = copy.customName.toLowerCase().endsWith(ext)
+          ? copy.customName.slice(0, -ext.length)
+          : copy.customName;
+        copy.customName = `${base}_copy${ext}`;
+      } else {
+        copy.nameModified = false;
+        refreshName(copy);
+      }
+      rows.splice(i + 1, 0, copy);
+      return copyRow(copy);
+    },
+
+    applyOutDirToAll(dir) {
+      const clean = dir || '';
+      rows.forEach(row => {
+        if (row.outDir !== clean) {
+          row.outDir = clean;
+          rowRevisions.set(row, (rowRevisions.get(row) || 0) + 1);
+        }
+      });
+    },
+
     setFormat(i, format) {
       const r = at(i); if (!r) return;
       if (format === 'bd-iso' && !availableBdVideoModes(fps).length)
         throw new Error('專案 FPS 超出 BD-ISO 支援的影格率');
       const leavingPreset = r.format !== format && !!getDeliveryFormatPreset(r.format);
-      if (r.format !== format && format === 'bd-iso') r.targetFps = 0;
+      if (r.format !== format && (format === 'bd-iso' || format === 'xdcam-hd50')) {
+        r.targetFps = 0;
+        delete r.targetScan;
+      }
       r.format = format;
       applyFormatPreset(r, fps);
       // A fixed format's bitrate is not an editable H.264 preference. Drop it
@@ -266,7 +325,11 @@ export function createDeliveryList({
     setTargetHeight(i, h) {
       const r = at(i); if (!r) return;
       delete r.targetW;
-      r.targetH = (r.format === 'bd-iso' ? bdVideoMode(r.targetFps)?.height : getDeliveryFormatPreset(r.format)?.height) || normalizeTargetHeight(h);
+      r.targetH = (r.format === 'bd-iso'
+        ? bdVideoMode(r.targetFps)?.height
+        : r.format === 'xdcam-hd50'
+          ? xdcamVideoMode(r.targetFps, r.targetScan)?.height
+          : getDeliveryFormatPreset(r.format)?.height) || normalizeTargetHeight(h);
       if (r.format === 'h264') {
         r.kbps = suggestKbps(deliveryResolution({ canvasW, canvasH, targetH: r.targetH, isWav: false }));
       }
@@ -291,6 +354,12 @@ export function createDeliveryList({
         const mode = bdVideoMode(value);
         if (!mode || !availableBdVideoModes(fps).includes(mode)) throw new Error('BD 輸出 FPS 不支援或低於專案 FPS');
         r.targetFps = mode.fps;
+        r.targetH = mode.height;
+      } else if (r.format === 'xdcam-hd50') {
+        const mode = xdcamVideoMode(value);
+        if (!mode) throw new Error('XDCAM HD 50 NTSC 不支援此影格率或掃描模式');
+        r.targetFps = mode.fps;
+        r.targetScan = mode.scan;
         r.targetH = mode.height;
       } else r.targetFps = getDeliveryFormatPreset(r.format)?.fps || normalizeDeliveryFrameRate(value, 0);
       refreshName(r);
@@ -330,6 +399,15 @@ export function createDeliveryList({
     setChapterOptions(i, options) {
       const r = at(i); if (!r) return;
       if (typeof options?.chapterNotes === 'boolean') r.chapterNotes = options.chapterNotes;
+    },
+    setSubtitleSelection(i, selection) {
+      const r = at(i); if (!r) return;
+      if (selection === 'none') r.subtitleSelection = 'none';
+      else if (Array.isArray(selection)) {
+        r.subtitleSelection = [...new Set(selection.map(Number).filter(n => Number.isInteger(n) && n >= 0))].sort((a, b) => a - b);
+      } else {
+        delete r.subtitleSelection;
+      }
     },
     setOutDir(i, dir) { const r = at(i); if (r) r.outDir = dir || ''; },
 
@@ -394,17 +472,27 @@ export function createDeliveryList({
       return out;
     },
 
-    /** 每一列的成品輸出路徑（供 I/O 層檢查覆寫；分段模式會展開全部實際檔名）。 */
+    /** 每一列的成品輸出路徑（供 I/O 層檢查覆寫；分段模式與 WAV 依群組拆檔會展開全部實際檔名）。 */
     outPaths() {
+      const expandRow = (r, rowIndex, baseName, extra = {}) => {
+        const splitStreams = wavPerGroupStreams(r);
+        if (!splitStreams) {
+          return [{ dir: r.outDir, name: baseName, path: joinPath(r.outDir, baseName), ...extra }];
+        }
+        return splitStreams.map((stream, groupIndex) => {
+          const name = baseName ? wavGroupFileName(baseName, stream, groupIndex) : '';
+          return { dir: r.outDir, name, path: joinPath(r.outDir, name), rowIndex, groupIndex, ...extra };
+        });
+      };
       if (currentSplitMode === 'full') {
-        return rows.map(r => ({ dir: r.outDir, name: r.customName, path: joinPath(r.outDir, r.customName) }));
+        return rows.flatMap((r, rowIndex) => expandRow(r, rowIndex, r.customName));
       }
       const out = [];
       for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
         const r = rows[rowIndex];
         for (let segIdx = 0; segIdx < currentSegmentCount; segIdx++) {
           const name = r.customName ? formatSplitDeliveryName(r.customName, segIdx + 1, currentSegmentCount) : '';
-          out.push({ dir: r.outDir, name, path: joinPath(r.outDir, name), rowIndex, segmentIndex: segIdx });
+          out.push(...expandRow(r, rowIndex, name, { rowIndex, segmentIndex: segIdx }));
         }
       }
       return out;
@@ -412,66 +500,100 @@ export function createDeliveryList({
 
     /**
      * 把清單轉成要交給主程序的匯出工作陣列。
-     *
-     * 這裡是「交付規格 → 匯出工作」的唯一轉換點：解析度、時間碼浮水印、
-     * 輸出路徑都在這裡決定，呼叫端只負責把 snapshot 與 assText 遞進來。
      */
-    toJobs({ clips, videoTracks, duration, assText, subtitleTracks, timelineStartTimecode, timecodeForFps, composeAudioPlan, compiledAudioPlan, chaptersForRow, outputNameForRow }) {
-      return rows.map((r, rowIndex) => {
+    toJobs({ clips, videoTracks, duration, assText, subtitleTracks, subtitlesForRow, timelineStartTimecode, timecodeForFps, composeAudioPlan, compiledAudioPlan, chaptersForRow, outputNameForRow }) {
+      return rows.flatMap((r, rowIndex) => {
         if (invalidCustomSize(r)) throw new Error(customSizeError);
         const audioDelivery = isAudioDeliveryFormat(r.format);
         const preset = getDeliveryFormatPreset(r.format);
         // FPS-SYNC：固定格式以規格的 FPS 換算 TC，專案時間軸的秒數不變。
-        const outputFps = (preset && r.format !== 'bd-iso' ? preset.fps : null)
+        const outputFps = (preset && r.format !== 'bd-iso' && r.format !== 'xdcam-hd50' ? preset.fps : null)
           || normalizeDeliveryFrameRate(audioDelivery ? fps : r.targetFps, normalizeDeliveryFrameRate(fps));
         const startTimecode = timecodeForFps ? timecodeForFps(outputFps) : timelineStartTimecode;
         const spec = deriveDeliverySpec({
           format: r.format, preset, canvasW, canvasH, targetW: audioDelivery ? undefined : r.targetW, targetH: audioDelivery ? 0 : r.targetH, projectFps: fps,
           bdMode: r.format === 'bd-iso' ? bdVideoMode(outputFps) : null,
+          xdcamMode: r.format === 'xdcam-hd50' ? xdcamVideoMode(outputFps, r.targetScan) : null,
           fps: outputFps, videoKbps: r.kbps,
           burnTimecode: r.burnTimecode, timecodeStart: startTimecode,
         });
-        const audioPlan = normalizeDeliveryPresetAudio(r.format,
+        const fullAudioPlan = normalizeDeliveryPresetAudio(r.format,
           composeAudioPlan ? composeAudioPlan(compiledAudioPlan, r) : compiledAudioPlan);
-        const audioProblem = deliveryPresetAudioProblem(r.format, audioPlan);
+        const audioProblem = deliveryPresetAudioProblem(r.format, fullAudioPlan);
         if (audioProblem) throw new Error(audioProblem);
         const finalName = typeof outputNameForRow === 'function' ? outputNameForRow(r, rowIndex) : r.customName;
-        return {
+        const rowSubtitles = typeof subtitlesForRow === 'function' ? subtitlesForRow(r, spec.fps) : null;
+        const jobSubtitleTracks = Array.isArray(rowSubtitles?.subtitleTracks)
+          ? rowSubtitles.subtitleTracks.slice()
+          : (Array.isArray(subtitleTracks) ? subtitleTracks.slice() : []);
+        const jobAssText = rowSubtitles ? rowSubtitles.assText : assText;
+
+        const splitStreams = wavPerGroupStreams(r);
+        if (splitStreams && fullAudioPlan) {
+          const busesById = new Map((fullAudioPlan.buses || []).map(b => [String(b.id), b]));
+          return splitStreams.map((stream, groupIndex) => {
+            const seen = new Set();
+            const groupBuses = (stream.busIds || [])
+              .map(id => String(id))
+              .filter(id => id && busesById.has(id) && !seen.has(id) && (seen.add(id), true))
+              .map(id => structuredClone(busesById.get(id)));
+            const groupPlan = {
+              ...structuredClone(fullAudioPlan),
+              buses: groupBuses,
+              streams: [structuredClone(stream)],
+              wavPackagingMode: 'single',
+            };
+            const groupName = wavGroupFileName(finalName, stream, groupIndex);
+            return {
+              clips, videoTracks,
+              width: spec.width, height: spec.height,
+              canvasW, canvasH, targetH: spec.targetH,
+              subtitleTracks: [],
+              fps: spec.fps,
+              assText: null,
+              format: r.format,
+              duration,
+              videoKbps: spec.videoKbps,
+              audioPlan: groupPlan,
+              timecodeWatermark: null,
+              chapters: [],
+              timelineStartTimecode: startTimecode,
+              defaultName: groupName,
+              outPath: joinPath(r.outDir, groupName),
+              _deliveryRowIndex: rowIndex,
+            };
+          });
+        }
+
+        return [{
           clips, videoTracks,
           width: spec.width, height: spec.height,
-          /* 匯出佇列監控要能改已入列工作的解析度，那需要【專案畫布】的比例——
-             width/height 是【已經算好的交付解析度】，不是畫布。反覆換解析度時
-             用交付尺寸回推會累積捨入誤差（寬度取偶數），所以把畫布原值帶著走。
-             targetH 則是為了讓下拉能顯示目前選的是哪一項（0＝來源解析度）。 */
           canvasW, canvasH, targetH: spec.targetH,
           ...(spec.targetW ? { targetW: spec.targetW } : {}),
-          /* 會被燒進這份交付的字幕軌名稱。與 ASS 產生端同一條篩選規則
-             （formats.js 依 tracks[tk].visible === false 排除），所以顯示不會說謊。 */
-          subtitleTracks: Array.isArray(subtitleTracks) ? subtitleTracks.slice() : [],
+          subtitleTracks: jobSubtitleTracks,
           fps: spec.fps,
           ...(r.format === 'bd-iso' ? { projectFps: normalizeDeliveryFrameRate(fps) } : {}),
-          assText,
+          ...(r.format === 'xdcam-hd50' ? { scan: spec.scan } : {}),
+          assText: jobAssText,
+          ...(rowSubtitles?.assTiming ? { assTiming: rowSubtitles.assTiming } : {}),
           format: r.format,
           duration,
           videoKbps: spec.videoKbps,
           ...(r.format === 'mp3' ? { mp3Kbps: normalizeMp3Kbps(r.mp3Kbps) } : {}),
-          audioPlan,
+          audioPlan: fullAudioPlan,
           timecodeWatermark: spec.timecodeWatermark,
           chapters: supportsDeliveryChapters(r.format) && chaptersForRow ? chaptersForRow(r) : [],
-          /* 即使這一列沒有勾燒入 TC 也要存起來：匯出佇列監控可以事後把 TC 打開，
-             那時必須用【送出當下的時間軸起點】重建 watermark。少了它就只能猜
-             00:00:00:00——設過 In 點的專案會燒出錯的時間碼，而且畫面一切正常。 */
           timelineStartTimecode: startTimecode,
           defaultName: finalName,
           outPath: joinPath(r.outDir, finalName),
-        };
+        }];
       });
     },
   };
 
   // A later edit owns a new draft even when its fields subsequently return to
   // the captured values. No-op blur/change events do not revoke ownership.
-  for (const method of ['setFormat', 'setTargetHeight', 'setCustomResolution', 'setTargetFps', 'setKbps', 'setMp3Kbps', 'setBurnTimecode', 'setChapterOptions', 'setOutDir', 'setName']) {
+  for (const method of ['setFormat', 'setTargetHeight', 'setCustomResolution', 'setTargetFps', 'setKbps', 'setMp3Kbps', 'setBurnTimecode', 'setChapterOptions', 'setSubtitleSelection', 'setOutDir', 'setName']) {
     const mutate = api[method];
     api[method] = (index, ...args) => {
       const row = at(index), before = row ? JSON.stringify(row) : null;

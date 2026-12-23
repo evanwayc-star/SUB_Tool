@@ -21,7 +21,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { createExportAdmission } = require(path.join(ROOT, 'electron/export-queue.js'));
 const { expectedExportExtension } = require(path.join(ROOT, 'electron/ipc-guards.js'));
 
-const EXT = { h264: 'mp4', prores: 'mov', wav: 'wav', mp3: 'mp3', 'mod-fhd': 'ts', 'airline-exw': 'mpg', 'airline-dmpes': 'mpg' };
+const EXT = { h264: 'mp4', prores: 'mov', wav: 'wav', mp3: 'mp3', 'xdcam-hd50': 'mxf', 'mod-fhd': 'ts', 'airline-exw': 'mpg', 'airline-dmpes': 'mpg' };
 
 /* 預設全部放行，測哪一條就只關哪一條——才不會因為別的規則先擋下來而假綠。 */
 function make(overrides = {}) {
@@ -52,6 +52,7 @@ describe('輸出副檔名必須與 format 一致', () => {
     ['prores', 'D:/out/a.mov'],
     ['wav', 'D:/out/a.wav'],
     ['mp3', 'D:/out/a.mp3'],
+    ['xdcam-hd50', 'D:/out/a.mxf'],
     ['mod-fhd', 'D:/out/a.ts'],
     ['airline-exw', 'D:/out/a.mpg'],
     ['airline-dmpes', 'D:/out/a.mpg'],
@@ -73,9 +74,11 @@ describe('輸出副檔名必須與 format 一致', () => {
     expect(make().assertOutputFormat(job({ payload: { format: 'h264', outPath: 'D:/out/A.MP4' } }))).toBe('mp4');
   });
 
-  it('MOD-FHD 只放行 TS 容器，未知格式仍拒絕', () => {
+  it('MOD-FHD 只放行 TS 容器，XDCAM 只放行 MXF 容器，未知格式仍拒絕', () => {
     expect(() => make().assertOutputFormat(job({ payload: { format: 'mod-fhd', outPath: 'D:/out/a.mp4' } })))
       .toThrow(/必須使用 \.ts/);
+    expect(() => make().assertOutputFormat(job({ payload: { format: 'xdcam-hd50', outPath: 'D:/out/a.mov' } })))
+      .toThrow(/必須使用 \.mxf/);
     expect(() => make().assertOutputFormat(job({ payload: { format: 'unknown' } })))
       .toThrow(expect.objectContaining({ code: 'INVALID_EXPORT_FORMAT' }));
   });

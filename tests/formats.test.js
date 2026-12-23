@@ -183,7 +183,10 @@ Dialogue: 0,0:00:07.00,0:00:08.00,Imported,,0,0,0,,{\\t(0,100,\\fs100)}不套動
     expect(background).not.toContain('\\3c');
     expect(background).not.toContain('\\bord6');
     expect(foreground).toContain('\\bord6');
-    expect(foreground).toContain('\\3c&H00FF00FF&');
+    expect(foreground).toContain('\\3c&HFF00FF&');
+    expect(foreground).toContain('\\q2');
+    expect(background.startsWith('Dialogue: 200,')).toBe(true);
+    expect(foreground.startsWith('Dialogue: 201,')).toBe(true);
   });
 
   it('SUB Tool metadata 無損保留軌道與逐句樣式，以及 29.97 fps 的原始影格', () => {
@@ -226,6 +229,8 @@ Dialogue: 0,0:00:07.00,0:00:08.00,Imported,,0,0,0,,{\\t(0,100,\\fs100)}不套動
     expect(ass.indexOf('ScriptType: v4.00+')).toBeLessThan(ass.indexOf('; SUBTOOL-META:'));
     expect(ass.indexOf('PlayResX: 1920')).toBeLessThan(ass.indexOf('; SUBTOOL-META:'));
     expect(ass.indexOf('ScaledBorderAndShadow: yes')).toBeLessThan(ass.indexOf('; SUBTOOL-META:'));
+    expect(ass.indexOf('YCbCr Matrix: None')).toBeGreaterThan(0);
+    expect(ass.indexOf('YCbCr Matrix: None')).toBeLessThan(ass.indexOf('; SUBTOOL-META:'));
     expect(ass).toContain(',-1,-1,0,0,100.0,100.0,');
     expect(ass).not.toMatch(/\}\{/);
     expect(ass).toContain('Dialogue:');
@@ -355,5 +360,60 @@ describe('legacy line-break compatibility', () => {
   it('subio 不可在格式解析後再做第二次裸雙斜線轉換', () => {
     const source = readFileSync(new URL('../src/subio.js', import.meta.url), 'utf8');
     expect(source).not.toContain('convertLineBreaks');
+  });
+});
+
+describe('WebVTT parseVTT', () => {
+  it('解析 WEBVTT 檔頭（含 BOM 與 X-TIMESTAMP-MAP）、NOTE／STYLE／REGION 區塊、短／長時碼、任意 cue ID 與 cue settings', () => {
+    const vtt = `\uFEFFWEBVTT - 多語字幕測試
+Kind: captions
+Language: zh-TW
+X-TIMESTAMP-MAP=LOCAL:00:00:00.000,MPEGTS:900000
+
+STYLE
+::cue {
+  color: yellow;
+}
+
+REGION
+id:top
+
+NOTE 這是一段註解，即便包含 00:00:01.000 --> 00:00:02.000 也不應被當成字幕
+
+intro-cue
+00:01.250 --> 00:03.500 align:center line:85%
+<v 主持人>歡迎收看 <c.highlight>SUB Tool</c></v>
+第二行 &amp; 符號 &lt;測試&gt;&nbsp;完成
+
+cue-2
+01:02:03.040 --> 01:02:05.500 vertical:rl
+<b><i>直書重點<01:02:04.000>字卡</i></b>
+`;
+    const parsed = SubFormats.parseVTT(vtt);
+    expect(parsed).toHaveLength(2);
+    expect(parsed.issues).toEqual([]);
+    expect(parsed[0].start).toBeCloseTo(1.25, 3);
+    expect(parsed[0].end).toBeCloseTo(3.5, 3);
+    expect(parsed[0].text).toBe('歡迎收看 SUB Tool\n第二行 & 符號 <測試> 完成');
+    expect(parsed[1].start).toBeCloseTo(3723.04, 3);
+    expect(parsed[1].end).toBeCloseTo(3725.5, 3);
+    expect(parsed[1].text).toBe('直書重點字卡');
+    expect(parsed[1].style).toEqual({ vertical: true, bold: true, italic: true });
+  });
+
+  it('異常時碼或缺少時碼的 VTT 區塊保留原文為未定時字幕並回報問題行', () => {
+    const vtt = `WEBVTT
+
+00:05.000 --> 00:02.000
+結束早於開始
+
+沒有時間碼的段落
+第二行原文
+`;
+    const parsed = SubFormats.parseVTT(vtt);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({ timed: false, text: '結束早於開始' });
+    expect(parsed[1]).toMatchObject({ timed: false, text: '沒有時間碼的段落\n第二行原文' });
+    expect(parsed.issues.map(i => i.code)).toEqual(['invalid-range', 'missing-timecode']);
   });
 });

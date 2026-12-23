@@ -90,6 +90,30 @@ describe('Mac 工具列 responsive 版面', () => {
     expect(standaloneDeclarations('.ow-keep-btn.inactive-mode')).toContain('background:rgba(150,150,150,.08)');
     expect(standaloneDeclarations('.pointer-seek-btn')).toContain('background:rgba(59,130,246,.08)');
     expect(standaloneDeclarations('.pointer-seek-btn.pause')).toContain('background:rgba(245,158,11,.08)');
+    expect(standaloneDeclarations('.ow-toggle-btn.on')).not.toContain('border');
+    for (const source of [app, subtitleModel]) {
+      expect(source).toContain("btn.classList.toggle('on', State.overwriteMode)");
+      expect(source).not.toContain("btn.classList.toggle('primary', State.overwriteMode)");
+    }
+  });
+
+  it('空畫面按鈕左為黃色開啟專案、右為藍色開啟影音，且字幕列表標題列預設維持單行', () => {
+    expect(html).toMatch(
+      /<div class="no-video-actions">\s*<button[^>]*class="primary"[^>]*data-act="open-project">開啟專案<\/button>\s*<button[^>]*class="primary-blue"[^>]*data-act="open-media">開啟影音<\/button>\s*<\/div>/
+    );
+    expect(html).toMatch(/id="fileSub"[^>]*accept="[^"]*\.vtt[^"]*"/);
+    expect(declarations('.no-video-actions button.primary')).toContain('background:var(--accent)');
+    expect(declarations('.no-video-actions button.primary-blue')).toContain('background:#2563eb');
+    expect(declarations('.right .rhead')).toContain('flex-wrap:nowrap');
+    expect(declarations('.rhead-actions')).toContain('flex-wrap:nowrap');
+  });
+
+  it('專案音軌配線採用柔和黃色背景、素材音訊配線採用柔和藍色背景區隔', () => {
+    expect(declarations('.modal-bg .modal:has(.audio-output-dialog.is-project)')).toContain('background:#2e281b');
+    expect(declarations('.modal-bg .modal:has(.audio-route-dialog)')).toContain('background:#1a263a');
+    expect(declarations('.agtrack-group.is-project-group')).toContain('background:#332b19');
+    expect(declarations('.audio-config-btn.is-project')).toContain('background:#b47b08');
+    expect(declarations('.audio-config-btn,.audio-config-btn.is-source')).toContain('background:#2563eb');
   });
 
   it('時間軸標題後保留收合把手，收合／展開控制項等高且預覽與底部狀態列固定單行防抖動', () => {

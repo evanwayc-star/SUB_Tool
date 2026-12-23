@@ -3,26 +3,52 @@
    ==============================================================================
    【維護鐵律】本檔案已納入全專案終極防禦網。
    所有修改必須遵循專案的單向資料流與職責分離原則，嚴禁在此實作越權的 DOM 操作。
-   專業級 DAW 調音台通道條 (Channel Strip)，支援單聲道 bus 電平表、Peak Hold、
-   Clipping 削波指示與推子 dB 刻度（聲道由使用者配置指定，無額外聲像回中）。
+   專業級 DAW 調音台通道條 (Channel Strip)，支援 64 軌群組分區摺疊、廣播級監聽群組切換
+   （單選／Ctrl 疊聽／LFE 開關／Mono Check／跟隨字幕語言）、單聲道 bus 電平表、
+   Peak Hold、Clipping 削波指示與推子 dB 刻度。
 ============================================================================== */
-/* SUB Tool — 專案音訊軌混音器（A1…An bus；來源聲道只在配線中處理） */
+/* SUB Tool — 專案音訊軌混音器（A1…A64 bus ＋ 群組分區與監聽控制） */
 import { $ } from './dom.js';
 import { escapeHTML } from './util.js';
 import { State } from './state.js';
 import { Media } from './media.js';
-import { emit } from './events.js';
+import { emit, on } from './events.js';
 import { showToast, promptModal } from './ui.js';
 import { History } from './history.js';
 import { Project } from './project.js';
 import { beginTimelineTrackEdit } from './timeline-edit-transaction.js';
+import { resolveSubtitleTrackMeta } from './subtitle-groups.js';
+import audioGroups from '../shared/audio-groups.cjs';
+
+const {
+  audioLanguageInfo,
+  computeProjectMonitorMap,
+  formatAudioGroupName,
+  normalizeMonitorState,
+  uiChannelLabels,
+  normalizeAudioLanguage,
+} = audioGroups;
 
 function projectBuses(){
   return Array.isArray(State.audioProject?.buses) ? State.audioProject.buses : [];
 }
+function projectGroups(){
+  return Array.isArray(State.audioProject?.exportLayout?.streams) ? State.audioProject.exportLayout.streams : [];
+}
+function currentMonitor(){
+  return normalizeMonitorState(State.audioProject?.monitor, projectGroups());
+}
+function ensureProjectMonitor(){
+  if(!State.audioProject || typeof State.audioProject !== 'object') return normalizeMonitorState(null, []);
+  const groups = projectGroups();
+  const normalized = normalizeMonitorState(State.audioProject.monitor, groups);
+  State.audioProject.monitor = normalized;
+  return normalized;
+}
 function busLabel(bus,index){ return `A${index+1}`; }
 function busName(bus,index){ return bus?.name||busLabel(bus,index); }
 function busVolume(bus){ return Math.max(0,Math.min(4.0,Number(bus?.volume==null?1:bus.volume)||0)); }
+function groupVolume(group){ return Math.max(0,Math.min(4.0,Number(group?.volume==null?1:group.volume)||0)); }
 const MAX_FADER_DB = 20 * Math.log10(4);
 function volumeFromDb(db){
   // Preserve small, nonzero gains so 0.5 dB wheel steps remain reversible near
@@ -59,10 +85,18 @@ function levelToDbText(level) {
   return db.toFixed(1);
 }
 
+/* 混音器檢視模式：是否僅顯示目前監聽群組（64 軌專案極為實用） */
+let _filterOnlyMonitored = false;
+
 /* bus 提交後通知下游；音量預覽由 track edit 的 onApply 只套增益。
    事件的訂閱端與來由見 docs/技術架構說明.md §5 的事件表。 */
 function notifyBusChange(bus,field,value){
   emit('audio:busChanged',{busId:bus?.id,bus,field,value});
+}
+function notifyMonitorChange(){
+  Media.applyGains();
+  refreshBusViews();
+  emit('timeline:invalidate');
 }
 function recordBusHistory(action,bus,index){ emit('history:record',`${action}：${busLabel(bus,index)}`); }
 function refreshBusViews(){
@@ -121,7 +155,9 @@ function bindVolumeRange(input,bus,index,display){
   input.addEventListener('blur',()=>{if(edit){edit.cancel();edit=null;display();}});
   input.addEventListener('keydown',event=>{
     if(event.key!=='Escape') return;
-    event.preventDefault();edit?.cancel();edit=null;display();
+    event.preventDefault();
+    event.stopPropagation();
+    edit?.cancel();edit=null;display();
   });
 }
 
@@ -160,7 +196,11 @@ function bindBusRow(row,bus,index){
 }
 
 function renderAudioTracks(){
-  const list=$('atList'); if(!list)return;
+  const list=$('atList');
+  if(!list){
+    if($('mixerPanel')?.classList.contains('show')) renderMixer();
+    return;
+  }
   cancelVolumeEdits(list);
   list.innerHTML='';
   const buses=projectBuses();
@@ -190,18 +230,20 @@ function renderAudioTracks(){
     return;
   }
   if(hint && !panelVisible) hint.textContent=`${buses.length} 條專案音訊軌`;
-  buses.forEach((bus,index)=>{
-    const label=busLabel(bus,index), name=busName(bus,index), volume=busVolume(bus)*100;
-    const row=document.createElement('div'); row.className='atrack project-bus';
-    row.dataset.busId=String(bus.id||'');
-    row.innerHTML=
-      `<span class="nm" title="${escapeHTML(name)}"><b>${label}</b>${name!==label?` · ${escapeHTML(name)}`:''}</span>`+
-      `<button class="mini mute ${bus.muted?'on':''}" title="${bus.muted?'取消靜音':'靜音'} ${label}">M</button>`+
-      `<button class="mini solo ${bus.solo?'on':''}" title="${bus.solo?'取消獨奏':'獨奏'} ${label}">S</button>`+
-      `<input type="range" min="0" max="400" step="any" value="${volume}" title="音量 ${volume}% (${volumeToDbText(busVolume(bus))}，雙擊輸入 dB)">`;
-    bindBusRow(row,bus,index);
-    list.appendChild(row);
-  });
+  if(!list.hidden){
+    buses.forEach((bus,index)=>{
+      const label=busLabel(bus,index), name=busName(bus,index), volume=busVolume(bus)*100;
+      const row=document.createElement('div'); row.className='atrack project-bus';
+      row.dataset.busId=String(bus.id||'');
+      row.innerHTML=
+        `<span class="nm" title="${escapeHTML(name)}"><b>${label}</b>${name!==label?` · ${escapeHTML(name)}`:''}</span>`+
+        `<button class="mini mute ${bus.muted?'on':''}" title="${bus.muted?'取消靜音':'靜音'} ${label}">M</button>`+
+        `<button class="mini solo ${bus.solo?'on':''}" title="${bus.solo?'取消獨奏':'獨奏'} ${label}">S</button>`+
+        `<input type="range" min="0" max="400" step="any" value="${volume}" title="音量 ${volume}% (${volumeToDbText(busVolume(bus))}，雙擊輸入 dB)">`;
+      bindBusRow(row,bus,index);
+      list.appendChild(row);
+    });
+  }
   renderAudioSources();
   if($('mixerPanel')?.classList.contains('show')) renderMixer();
 }
@@ -213,7 +255,7 @@ function renderAudioSources(){
   if(mixerSelect){
     mixerSelect.innerHTML='<option value="">專案輸出音訊軌</option>';
     mixerSelect.disabled=true;
-    mixerSelect.title='混音器控制的是專案輸出音訊軌（A1…An）';
+    mixerSelect.title='混音器控制的是專案輸出音訊軌（A1…A64）';
   }
   const waveSelect=$('waveGlobalSrcSel');
   if(!waveSelect)return;
@@ -229,11 +271,452 @@ function renderAudioSources(){
   waveSelect.disabled=false;
 }
 
-/* ===== 專業混音器：每條 strip 對應一條 project bus ===== */
+function pruneSoloForMonitor(monitor, groups, buses){
+  const activeGroupIds = monitor.mode === 'group' ? new Set(monitor.groupIds.map(String)) : null;
+  const singleGroup = monitor.mode === 'group' && monitor.groupIds.length <= 1;
+  const activeBusIds = new Set();
+  for(const group of groups){
+    const gid = String(group?.id || '');
+    const inMonitor = !activeGroupIds || activeGroupIds.has(gid);
+    if(singleGroup || !inMonitor){
+      if(group.solo) group.solo = false;
+    }
+    if(inMonitor){
+      for(const bid of group.busIds || []) activeBusIds.add(String(bid));
+    }
+  }
+  if(activeGroupIds){
+    for(const bus of buses){
+      if(bus.solo && !activeBusIds.has(String(bus.id))) bus.solo = false;
+    }
+  }
+}
+
+function selectMonitorGroup(groupId, { toggleLayer = false } = {}){
+  const groups = projectGroups();
+  const buses = projectBuses();
+  const cur = ensureProjectMonitor();
+  const id = String(groupId || '');
+  const target = groups.find(g => String(g.id) === id);
+  if(!target) return;
+  const name = formatAudioGroupName(target);
+  if(toggleLayer){
+    const next = new Set(cur.mode === 'group' ? cur.groupIds : groups.map(g => String(g.id)));
+    if(next.has(id)){
+      if(next.size > 1) next.delete(id);
+    }else{
+      next.add(id);
+    }
+    State.audioProject.monitor = normalizeMonitorState({ ...cur, mode: 'group', groupIds: [...next] }, groups);
+    pruneSoloForMonitor(State.audioProject.monitor, groups, buses);
+    showToast(`疊聽群組：${[...next].map(gid => formatAudioGroupName(groups.find(g => String(g.id) === gid))).join(' + ')}`);
+  }else{
+    State.audioProject.monitor = normalizeMonitorState({ ...cur, mode: 'group', groupIds: [id] }, groups);
+    pruneSoloForMonitor(State.audioProject.monitor, groups, buses);
+    showToast(`監聽群組：${name}`);
+  }
+  notifyMonitorChange('group', State.audioProject.monitor);
+}
+
+/* ===== 監聽群組控制器（廣播級單選／Ctrl 疊聽／LFE／Mono Check／跟隨字幕語言） ===== */
+function renderMonitorBar(){
+  const bar = $('mixerMonitorBar');
+  if(!bar) return;
+  const buses = projectBuses();
+  const groups = projectGroups();
+  if(!buses.length){
+    bar.innerHTML = '';
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  const monitor = currentMonitor();
+  const anyBusSolo = buses.some(bus => !!bus.solo);
+  const anyGroupSolo = !anyBusSolo && groups.some(group => !!group.solo);
+  const selectedIds = new Set(monitor.mode === 'group' ? monitor.groupIds : []);
+
+  bar.innerHTML = '';
+
+  // 1. 群組切換列
+  const pillsWrap = document.createElement('div');
+  pillsWrap.className = 'mx-mon-groups';
+
+  const label = document.createElement('span');
+  label.className = 'mx-mon-label';
+  label.textContent = '監聽（僅預覽）';
+  label.title = '切換預覽耳機／喇叭監聽的音軌群組，不影響匯出交付；按住 Ctrl 點選可多組疊聽';
+  pillsWrap.appendChild(label);
+
+  if(groups.length){
+    for(const group of groups){
+      const id = String(group.id || '');
+      const name = formatAudioGroupName(group);
+      const isSelected = monitor.mode === 'all' || selectedIds.has(id);
+      const langInfo = group.language ? audioLanguageInfo(group.language) : null;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `mini mx-mon-pill${monitor.mode === 'group' && selectedIds.has(id) ? ' active' : ''}${monitor.mode === 'all' ? ' is-all' : ''}${group.muted ? ' is-muted' : ''}`;
+      btn.dataset.monitorGroupId = id;
+      btn.setAttribute('aria-pressed', String(isSelected));
+      btn.title = `${name}（點選切換監聽；Ctrl+點選可多組疊聽如 ME + VI-N）`;
+      const dotColor = langInfo?.color || '#f59e0b';
+      btn.innerHTML = `<span class="mx-mon-dot" style="background:${dotColor}" aria-hidden="true"></span><span>${escapeHTML(name)}</span>`;
+      btn.onclick = (e) => {
+        selectMonitorGroup(id, { toggleLayer: !!(e.ctrlKey || e.metaKey) });
+      };
+      pillsWrap.appendChild(btn);
+    }
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = `mini mx-mon-pill mx-mon-all${monitor.mode === 'all' ? ' active' : ''}`;
+    allBtn.dataset.monitorMode = 'all';
+    allBtn.setAttribute('aria-pressed', String(monitor.mode === 'all'));
+    allBtn.textContent = '全部';
+    allBtn.title = '同時監聽全部未靜音音軌群組';
+    allBtn.onclick = () => {
+      const cur = ensureProjectMonitor();
+      State.audioProject.monitor = normalizeMonitorState({ ...cur, mode: 'all' }, groups);
+      showToast('監聽模式：全部音軌群組');
+      notifyMonitorChange('mode', 'all');
+    };
+    pillsWrap.appendChild(allBtn);
+  }else{
+    const hint = document.createElement('span');
+    hint.className = 'mx-mon-hint';
+    hint.textContent = '全軌監聽（尚未設定音軌群組）';
+    pillsWrap.appendChild(hint);
+  }
+
+  if(groups.length > 1){
+    const subHint = document.createElement('span');
+    subHint.className = 'mx-mon-subhint';
+    subHint.textContent = 'Ctrl+點選疊聽';
+    pillsWrap.appendChild(subHint);
+  }
+
+  if(anyBusSolo || anyGroupSolo){
+    const badge = document.createElement('span');
+    badge.className = 'mx-mon-solo-badge';
+    badge.textContent = anyBusSolo ? '單軌獨奏中' : '群組獨奏中';
+    badge.title = '獨奏優先於監聽群組切換；保留該軌原聲像位置';
+    pillsWrap.appendChild(badge);
+  }
+  bar.appendChild(pillsWrap);
+
+  // 2. 廣播監聽輔助開關列
+  const utilWrap = document.createElement('div');
+  utilWrap.className = 'mx-mon-utils';
+
+  const mkUtil = (text, title, active, cls, onClick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `mini mx-mon-util ${cls}${active ? ' on' : ''}`;
+    b.setAttribute('aria-pressed', String(!!active));
+    b.textContent = text;
+    b.title = title;
+    b.onclick = onClick;
+    return b;
+  };
+
+  utilWrap.appendChild(mkUtil(
+    'Mono',
+    'Mono Check：將監聽左右聲道折疊為單聲道，檢查人聲／環繞相位抵銷（不影響輸出交付）',
+    monitor.monoCheck,
+    'mx-mon-mono',
+    () => {
+      const cur = ensureProjectMonitor();
+      cur.monoCheck = !cur.monoCheck;
+      showToast(cur.monoCheck ? '已開啟 Mono Check（單聲道相位檢查）' : '已恢復立體聲監聽');
+      notifyMonitorChange('monoCheck', cur.monoCheck);
+    }
+  ));
+
+  if(groups.length > 1){
+    utilWrap.appendChild(mkUtil(
+      '跟隨字幕語言',
+      '切換字幕軌時，若該字幕軌標註了語言，自動切換監聽同語言主音訊群組',
+      monitor.followSubtitleLanguage,
+      'mx-mon-follow',
+      () => {
+        const cur = ensureProjectMonitor();
+        cur.followSubtitleLanguage = !cur.followSubtitleLanguage;
+        showToast(cur.followSubtitleLanguage ? '監聽將跟隨字幕軌語言自動切換' : '已關閉監聽跟隨字幕語言');
+        if(cur.followSubtitleLanguage) syncMonitorToSubtitleTrack({ silent: true });
+        notifyMonitorChange('followSubtitleLanguage', cur.followSubtitleLanguage);
+      }
+    ));
+
+    utilWrap.appendChild(mkUtil(
+      _filterOnlyMonitored ? '僅監聽群組' : '顯示全部軌',
+      '在混音器內切換僅顯示目前監聽的群組，或顯示全部專案音軌（多軌專案適用）',
+      _filterOnlyMonitored,
+      'mx-mon-filter',
+      () => {
+        _filterOnlyMonitored = !_filterOnlyMonitored;
+        renderMixer();
+      }
+    ));
+
+    const allCollapsed = groups.every(g => !!g.collapsed);
+    utilWrap.appendChild(mkUtil(
+      allCollapsed ? '展開全部' : '摺疊全部',
+      allCollapsed ? '展開所有音軌群組的逐軌推子' : '摺疊所有音軌群組為單列摘要',
+      allCollapsed,
+      'mx-mon-collapse-all',
+      () => {
+        const next = !groups.every(g => !!g.collapsed);
+        for (const g of groups) g.collapsed = next;
+        renderMixer();
+      }
+    ));
+  }
+
+  bar.appendChild(utilWrap);
+}
+
+/* 依目前字幕軌的「對應發音語言」（優先明確設定或軌名解析，如 CH_英語 → 英語，其次字幕語言），
+   自動將監聽群組切換至同語言主音訊群組（優先 FM 主聲道） */
+function syncMonitorToSubtitleTrack({ silent = false } = {}){
+  const monitor = currentMonitor();
+  if(!monitor.followSubtitleLanguage) return false;
+  const track = State.tracks?.[State.listTrack];
+  const meta = resolveSubtitleTrackMeta(track);
+  const lang = normalizeAudioLanguage(meta.effectiveAudioLanguage || '');
+  if(!lang) return false;
+  const groups = projectGroups();
+  if(!groups.length) return false;
+  const matches = groups.filter(g => normalizeAudioLanguage(g.language || '') === lang);
+  if(!matches.length) return false;
+  // 優先非 ME 的主音軌群組（例如 5.1FM / 2.0FM / 7.1FM）
+  const preferred = matches.find(g => !String(g.role || '').endsWith('ME') && g.role !== 'HI' && g.role !== 'VI-N') || matches[0];
+  const nextId = String(preferred.id || '');
+  if(!nextId) return false;
+  if(monitor.mode === 'group' && monitor.groupIds.length === 1 && monitor.groupIds[0] === nextId) return false;
+  State.audioProject.monitor = normalizeMonitorState({ ...monitor, mode: 'group', groupIds: [nextId] }, groups);
+  Media.applyGains();
+  if(!silent) showToast(`已跟隨字幕切換監聽：${formatAudioGroupName(preferred)}`);
+  if($('mixerPanel')?.classList.contains('show')) renderMixer();
+  return true;
+}
+on('subtitle:trackChanged', () => syncMonitorToSubtitleTrack());
+
+function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored = true, allowSolo = true } = {}){
+  const label=busLabel(bus,index), name=busName(bus,index);
+  const volume=busVolume(bus)*100;
+  const faderDb=volumeToDbText(busVolume(bus));
+
+  const strip=document.createElement('div');
+  strip.className=`mx-strip project-bus${bus.muted?' is-muted':''}${monitored?'':' is-unmonitored'}`;
+  strip.dataset.busId=String(bus.id||'');
+
+  const isDefaultName = name === label || name === `音訊軌 ${index + 1}`;
+  strip.innerHTML=
+    `<div class="mx-strip-head">`+
+      `<span class="mx-bus-label">${label}</span>`+
+      (channelTag ? `<span class="mx-ch-tag" title="群組聲道位置">${escapeHTML(channelTag)}</span>` : '')+
+      `<span class="mx-bus-name${isDefaultName ? ' is-default-name' : ''}" title="${escapeHTML(name)}">${escapeHTML(name!==label?name:'')}</span>`+
+    `</div>`+
+    `<div class="mx-btns-row">`+
+      `<button type="button" class="mx-btn mx-mute ${bus.muted?'on':''}" aria-pressed="${!!bus.muted}" title="${bus.muted?'取消靜音':'靜音'} ${label}（同時套用至匯出）">M</button>`+
+      (allowSolo ? `<button type="button" class="mx-btn mx-solo ${bus.solo?'on':''}" aria-pressed="${!!bus.solo}" title="${bus.solo?'取消獨奏':'獨奏'} ${label}">S</button>` : '')+
+    `</div>`+
+    `<div class="mx-meter-fader-area">`+
+      `<div class="mx-fader-column">`+
+        `<div class="mx-scale mx-fader-scale" style="position:relative">`+
+          `<span>+12</span><span class="unity" style="position:absolute;top:75%;right:0;transform:translateY(-50%)">0</span><span>-∞</span>`+
+        `</div>`+
+        `<div class="mx-fader-track">`+
+          `<div class="mx-fader-slot"></div>`+
+          `<div class="mx-unity-mark" style="top:calc(75% - 2px)" title="0 dB 基準線"></div>`+
+          `<input class="mx-fader" type="range" min="0" max="400" step="any" value="${volume}" aria-label="${label} 音量推子" aria-valuetext="${faderDb}" title="音量 ${volume}% (${faderDb}，雙擊設為 0 dB)">`+
+        `</div>`+
+      `</div>`+
+      `<div class="mx-meter-column">`+
+        `<button type="button" class="mx-clip-indicators" aria-label="重設 ${label} 削波超載指示" title="削波超載指示（點擊重設）">`+
+          `<span class="mx-clip-led" aria-hidden="true"></span>`+
+        `</button>`+
+        `<div class="mx-dual-meter mx-single-meter">`+
+          `<div class="mx-channel-meter">`+
+            `<div class="mx-bar-bg"></div>`+
+            `<div class="mx-mask"></div>`+
+            `<div class="mx-peak"></div>`+
+          `</div>`+
+        `</div>`+
+        `<div class="mx-scale mx-meter-scale">`+
+          METER_TICKS_DB.map(db=>`<span${db===0?' class="unity"':''} style="top:${100-meterHeight(db)}%">${db}</span>`).join('')+
+        `</div>`+
+      `</div>`+
+    `</div>`+
+    `<div class="mx-readout-box mx-readout-row">`+
+      `<div class="mx-meter-val" title="即時動態峰值電平">-∞</div>`+
+      `<button type="button" class="mx-fader-val" aria-label="${label} 目標分貝 ${faderDb}" title="點擊輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2；滾輪微調，雙擊回 0 dB">${faderDb}</button>`+
+    `</div>`;
+
+  // 1. 綁定推子
+  const fader=strip.querySelector('.mx-fader');
+  const faderValEl=strip.querySelector('.mx-fader-val');
+  const owns=captureBusOwnership(bus,strip);
+  bindVolumeRange(fader,bus,index,()=>{
+    const v = busVolume(bus);
+    fader.value=String(v*100);
+    const dbText = volumeToDbText(v);
+    fader.title = `音量 ${fader.value}% (${dbText}，雙擊設為 0 dB)`;
+    fader.setAttribute('aria-valuetext', dbText);
+    if (faderValEl) {
+      faderValEl.textContent = dbText;
+      faderValEl.setAttribute('aria-label', `${label} 目標分貝 ${dbText}`);
+    }
+  });
+  fader.addEventListener('dblclick',()=>{
+    if(!owns()) return;
+    const edit=beginBusVolumeEdit(bus,index,fader,'重設音訊軌音量為 0 dB');
+    if(edit?.commit(1)){showToast(`${label} 音量已歸零 (0.0 dB)`);refreshBusViews();}
+  });
+
+  if (faderValEl) {
+    faderValEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (!owns() || faderValEl.querySelector('input')) return;
+      const curVol = busVolume(bus);
+      const curDb = curVol <= 0 ? -60 : +(20 * Math.log10(curVol)).toFixed(1);
+
+      const inlineInput = document.createElement('input');
+      inlineInput.type = 'text';
+      inlineInput.className = 'mx-fader-inline-input';
+      inlineInput.value = curVol > 0 ? (curDb > 0 ? `+${curDb}` : `${curDb}`) : '-inf';
+      const initialValue=inlineInput.value;
+      inlineInput.title = '輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2';
+
+      faderValEl.textContent = '';
+      faderValEl.appendChild(inlineInput);
+      const edit=beginBusVolumeEdit(bus,index,inlineInput,'設定音訊軌音量');
+      inlineInput.focus();
+      inlineInput.select();
+
+      let finished = false;
+      const commitEdit = () => {
+        if (finished) return;
+        finished = true;
+        const val = inlineInput.value;
+        if(val===initialValue){edit?.cancel();faderValEl.textContent=volumeToDbText(busVolume(bus));return;}
+        applyDbStringToBus(bus, val, index,edit);
+      };
+
+      inlineInput.addEventListener('keydown', (ke) => {
+        if(ke.isComposing||ke.keyCode===229){ ke.stopPropagation();return; }
+        if (ke.key === 'Enter') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          commitEdit();
+        } else if (ke.key === 'Escape') {
+          ke.preventDefault();
+          ke.stopPropagation();
+          finished = true;
+          edit?.cancel();
+          faderValEl.textContent = volumeToDbText(busVolume(bus));
+        }
+      });
+
+      inlineInput.addEventListener('blur', () => {
+        commitEdit();
+      });
+    });
+
+    faderValEl.addEventListener('wheel', (we) => {
+      we.preventDefault();
+      we.stopPropagation();
+      if(!owns() || faderValEl.querySelector('input')) return;
+      const step = we.deltaY < 0 ? 0.5 : -0.5;
+      const curVol = busVolume(bus);
+      const curDb = curVol <= 0 ? -60 : 20 * Math.log10(curVol);
+      const nextDb = Math.max(-60, Math.min(MAX_FADER_DB, curDb + step));
+      const next = volumeFromDb(nextDb);
+      if (next === curVol) return;
+      const edit=beginBusVolumeEdit(bus,index,faderValEl);
+      if(edit?.commit(next)) refreshBusViews();
+    }, { passive: false });
+
+    faderValEl.addEventListener('dblclick', (de) => {
+      de.stopPropagation();
+      if(!owns()) return;
+      const edit=beginBusVolumeEdit(bus,index,faderValEl,'重設音訊軌音量為 0 dB');
+      if(edit?.commit(1)){showToast(`${label} 音量已歸零 (0.0 dB)`);refreshBusViews();}
+    });
+  }
+
+  // 2. 綁定靜音與獨奏
+  const muteBtn = strip.querySelector('.mx-mute');
+  if (muteBtn) {
+    muteBtn.onclick=()=>{
+      if(!owns()) return;
+      bus.muted=!bus.muted;
+      notifyBusChange(bus,'muted',bus.muted);
+      recordBusHistory(bus.muted?'靜音音訊軌':'取消靜音音訊軌',bus,index);
+      showToast(bus.muted ? `${label} 已靜音` : `${label} 已取消靜音`);
+      refreshBusViews();
+    };
+  }
+
+  const soloBtn = strip.querySelector('.mx-solo');
+  if (soloBtn) {
+    soloBtn.onclick=()=>{
+      if(!owns()) return;
+      const curBuses = projectBuses();
+      bus.solo=!bus.solo;
+      notifyBusChange(bus,'solo',bus.solo);
+      recordBusHistory(bus.solo?'獨奏音訊軌':'取消獨奏音訊軌',bus,index);
+      if (curBuses.length <= 1 && bus.solo) {
+        showToast(`${label} 獨奏中（目前僅有單一音軌）`);
+      } else {
+        showToast(bus.solo ? `${label} 已開啟獨奏` : `${label} 已取消獨奏`);
+      }
+      refreshBusViews();
+    };
+  }
+
+  // 4. 削波燈點擊清除
+  const clipIndicators = strip.querySelector('.mx-clip-indicators');
+  if (clipIndicators) {
+    clipIndicators.onclick = () => {
+      const stripObj = _meterStrips.find(s => s.bus === bus);
+      if (stripObj) {
+        stripObj.clipped = false;
+        const led = strip.querySelector('.mx-clip-led');
+        if (led) led.classList.remove('clip');
+        const valEl = strip.querySelector('.mx-meter-val');
+        if (valEl) valEl.classList.remove('is-over');
+        showToast(`${label} 削波指示已重設`);
+      }
+    };
+  }
+
+  const previous=previousMeters.get(bus);
+  const meter={
+    bus,
+    mask: strip.querySelector('.mx-mask'),
+    peak: strip.querySelector('.mx-peak'),
+    led: strip.querySelector('.mx-clip-led'),
+    valEl: strip.querySelector('.mx-meter-val'),
+    level: previous?.level || 0,
+    peakH: previous?.peakH || 0,
+    peakT: previous?.peakT || 0,
+    clipped: !!previous?.clipped,
+  };
+  meter.led?.classList.toggle('clip',meter.clipped);
+  meter.valEl?.classList.toggle('is-over',meter.clipped);
+  if(meter.peak) meter.peak.style.bottom=meter.peakH+'%';
+  if(meter.mask) meter.mask.style.height=(100-meterHeight(meter.level>0?20*Math.log10(meter.level):METER_FLOOR_DB))+'%';
+  _meterStrips.push(meter);
+  return strip;
+}
+
+/* ===== 專業混音器：依專案音軌群組分區摺疊，或直接顯示 A1…An ===== */
 let _meterStrips=[];
 function renderMixer(){
   const wrap=$('mixerStrips'); if(!wrap)return;
   cancelVolumeEdits(wrap);
+  renderMonitorBar();
   const focusedButton=document.activeElement;
   const focusSelector=wrap.contains(focusedButton) && focusedButton.matches('.mx-mute,.mx-solo')
     ? (focusedButton.classList.contains('mx-mute') ? '.mx-mute' : '.mx-solo') : null;
@@ -246,233 +729,239 @@ function renderMixer(){
   if(!buses.length){ wrap.innerHTML='<div class="empty">尚未建立專案音軌。<br>匯入影音或在專案音軌設定中新增音軌。</div>'; return; }
   wrap.innerHTML='';
 
-  // 同步工具列按鈕狀態（讓使用者一眼看見狀態與功能反映）
+  // 同步工具列按鈕狀態
   const muteAllBtn = document.querySelector('button[data-act="mixer-muteall"]');
   if (muteAllBtn) {
     const allMuted = buses.length > 0 && buses.every(b => b.muted);
-    muteAllBtn.textContent = allMuted ? '🔊 取消靜音' : '🔇 全靜音';
-    muteAllBtn.title = allMuted ? '取消所有音訊軌靜音' : '將所有音訊軌靜音';
+    muteAllBtn.textContent = allMuted ? '取消靜音' : '全靜音';
+    muteAllBtn.setAttribute('aria-pressed', String(allMuted));
+    muteAllBtn.title = allMuted ? '取消所有音訊軌靜音' : '將所有音訊軌靜音（同時套用至匯出）';
     muteAllBtn.classList.toggle('on', allMuted);
   }
 
-  buses.forEach((bus,index)=>{
-    const label=busLabel(bus,index), name=busName(bus,index);
-    const volume=busVolume(bus)*100;
-    const faderDb=volumeToDbText(busVolume(bus));
+  const groups = projectGroups();
+  const monitor = currentMonitor();
+  const monitorMap = computeProjectMonitorMap(State.audioProject);
+  const isStripMonitored = (bus) => {
+    const info = monitorMap.get(String(bus?.id || ''));
+    return info ? !!info.audible : !bus?.muted;
+  };
+  const anyBusSolo = buses.some(bus => !!bus.solo);
+  const anyGroupSolo = !anyBusSolo && groups.some(group => !!group.solo);
+  const monitoredIds = new Set(monitor.mode === 'group' ? monitor.groupIds : groups.map(g => String(g.id)));
+  const multiGroupMonitored = monitor.mode === 'all' || monitoredIds.size > 1;
+  const busIndexById = new Map(buses.map((bus, index) => [String(bus.id), { bus, index }]));
 
-    const strip=document.createElement('div');
-    strip.className=`mx-strip project-bus ${bus.muted?'is-muted':''}`;
-    strip.dataset.busId=String(bus.id||'');
-
-    strip.innerHTML=
-      `<div class="mx-strip-head">`+
-        `<span class="mx-bus-label">${label}</span>`+
-        `<span class="mx-bus-name" title="${escapeHTML(name)}">${escapeHTML(name!==label?name:'')}</span>`+
-      `</div>`+
-      `<div class="mx-btns-row">`+
-        `<button class="mx-btn mx-mute ${bus.muted?'on':''}" aria-pressed="${!!bus.muted}" title="${bus.muted?'取消靜音':'靜音'} ${label}">M</button>`+
-        `<button class="mx-btn mx-solo ${bus.solo?'on':''}" aria-pressed="${!!bus.solo}" title="${bus.solo?'取消獨奏':'獨奏'} ${label}">S</button>`+
-      `</div>`+
-      `<div class="mx-meter-fader-area">`+
-        `<div class="mx-fader-column">`+
-          `<div class="mx-scale mx-fader-scale" style="position:relative">`+
-            `<span>+12</span><span class="unity" style="position:absolute;top:75%;right:0;transform:translateY(-50%)">0</span><span>-∞</span>`+
-          `</div>`+
-          `<div class="mx-fader-track">`+
-            `<div class="mx-fader-slot"></div>`+
-            `<div class="mx-unity-mark" style="top:calc(75% - 2px)" title="0 dB 基準線"></div>`+
-            `<input class="mx-fader" type="range" min="0" max="400" step="any" value="${volume}" title="音量 ${volume}% (${faderDb}，雙擊設為 0 dB)">`+
-          `</div>`+
-        `</div>`+
-        `<div class="mx-meter-column">`+
-          `<div class="mx-clip-indicators" title="削波超載指示（點擊重設）">`+
-            `<div class="mx-clip-led" title="削波指示"></div>`+
-          `</div>`+
-          `<div class="mx-dual-meter mx-single-meter">`+
-            `<div class="mx-channel-meter">`+
-              `<div class="mx-bar-bg"></div>`+
-              `<div class="mx-mask"></div>`+
-              `<div class="mx-peak"></div>`+
-            `</div>`+
-          `</div>`+
-          `<div class="mx-scale mx-meter-scale">`+
-            METER_TICKS_DB.map(db=>`<span${db===0?' class="unity"':''} style="top:${100-meterHeight(db)}%">${db}</span>`).join('')+
-          `</div>`+
-        `</div>`+
-      `</div>`+
-      `<div class="mx-readout-box mx-readout-row">`+
-        `<div class="mx-meter-val" title="即時動態峰值電平">-∞</div>`+
-        `<div class="mx-fader-val" title="點擊輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2；滾輪微調，雙擊回 0 dB">${faderDb}</div>`+
-      `</div>`;
-
-    // 1. 綁定推子
-    const fader=strip.querySelector('.mx-fader');
-    const faderValEl=strip.querySelector('.mx-fader-val');
-    const owns=captureBusOwnership(bus,strip);
-    bindVolumeRange(fader,bus,index,()=>{
-      const v = busVolume(bus);
-      fader.value=String(v*100);
-      const dbText = volumeToDbText(v);
-      fader.title = `音量 ${fader.value}% (${dbText}，雙擊設為 0 dB)`;
-      if (faderValEl) faderValEl.textContent = dbText;
+  if (!groups.length) {
+    buses.forEach((bus, index) => {
+      wrap.appendChild(buildBusStrip(bus, index, previousMeters, { monitored: isStripMonitored(bus), allowSolo: true }));
     });
-    fader.addEventListener('dblclick',()=>{
-      if(!owns()) return;
-      // 雙擊推子回歸 0.0 dB (100%)
-      const edit=beginBusVolumeEdit(bus,index,fader,'重設音訊軌音量為 0 dB');
-      if(edit?.commit(1)){showToast(`${label} 音量已歸零 (0.0 dB)`);refreshBusViews();}
-    });
+  } else {
+    const assignedBusIds = new Set();
+    const visibleGroups = _filterOnlyMonitored && monitor.mode === 'group' && monitoredIds.size
+      ? groups.filter(g => monitoredIds.has(String(g.id)))
+      : groups;
 
-    // 綁定推子讀數點擊輸入 dB、滾輪微調與雙擊回 0 dB
-    if (faderValEl) {
-      faderValEl.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (!owns() || faderValEl.querySelector('input')) return;
-        const curVol = busVolume(bus);
-        const curDb = curVol <= 0 ? -60 : +(20 * Math.log10(curVol)).toFixed(1);
+    for (const group of visibleGroups) {
+      const gid = String(group.id || '');
+      const name = formatAudioGroupName(group);
+      const shortLabels = uiChannelLabels(group.layout || 'mono', group.channelOrder, { short: true });
+      const members = (group.busIds || [])
+        .map((bid, chIdx) => {
+          const entry = busIndexById.get(String(bid));
+          if (!entry) return null;
+          assignedBusIds.add(String(bid));
+          return { ...entry, channelTag: shortLabels[chIdx] || `Ch${chIdx + 1}` };
+        })
+        .filter(Boolean);
+      if (!members.length) continue;
 
-        const inlineInput = document.createElement('input');
-        inlineInput.type = 'text';
-        inlineInput.className = 'mx-fader-inline-input';
-        inlineInput.value = curVol > 0 ? (curDb > 0 ? `+${curDb}` : `${curDb}`) : '-inf';
-        const initialValue=inlineInput.value;
-        inlineInput.title = '輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2';
+      const isSelectedGroup = monitor.mode === 'all' || monitoredIds.has(gid);
+      const isEffectivelyMonitored = anyBusSolo
+        ? members.some(m => !!m.bus.solo)
+        : anyGroupSolo
+          ? !!group.solo
+          : isSelectedGroup;
+      const showGroupSolo = multiGroupMonitored && isSelectedGroup;
+      const langInfo = group.language ? audioLanguageInfo(group.language) : null;
+      const gVol = groupVolume(group);
+      const gDb = volumeToDbText(gVol);
+      const rangeText = members.length === 1
+        ? `A${members[0].index + 1}`
+        : `A${members[0].index + 1}–A${members[members.length - 1].index + 1}`;
 
-        faderValEl.textContent = '';
-        faderValEl.appendChild(inlineInput);
-        const edit=beginBusVolumeEdit(bus,index,inlineInput,'設定音訊軌音量');
-        inlineInput.focus();
-        inlineInput.select();
+      const sizeClass = members.length === 1
+        ? ' is-single-track'
+        : members.length === 2
+          ? ' is-double-track'
+          : '';
+      const section = document.createElement('div');
+      section.className = `mx-group-section${sizeClass}${isEffectivelyMonitored ? ' is-monitored' : ''}${group.muted ? ' is-muted' : ''}${group.collapsed ? ' is-collapsed' : ''}`;
+      section.dataset.groupId = gid;
 
-        let finished = false;
-        const commitEdit = () => {
-          if (finished) return;
-          finished = true;
-          const val = inlineInput.value;
-          if(val===initialValue){edit?.cancel();faderValEl.textContent=volumeToDbText(busVolume(bus));return;}
-          applyDbStringToBus(bus, val, index,edit);
+      const head = document.createElement('div');
+      head.className = 'mx-group-head';
+      head.innerHTML =
+        `<div class="mx-grp-info">` +
+          `<button type="button" class="mx-grp-collapse" title="${group.collapsed ? '展開群組逐軌推子' : '摺疊群組'}" aria-expanded="${!group.collapsed}">${group.collapsed ? '▸' : '▾'}</button>` +
+          `<span class="mx-grp-dot" style="background:${langInfo?.color || (isEffectivelyMonitored ? '#f59e0b' : '#64748b')}" title="${isEffectivelyMonitored ? '目前監聽中' : '點擊切換監聽此群組'}"></span>` +
+          `<span class="mx-grp-title" title="${escapeHTML(name)} (${rangeText}) — 點擊切換監聽；Ctrl+點擊疊聽">${escapeHTML(name)}</span>` +
+          `<span class="mx-grp-range">${rangeText}</span>` +
+        `</div>` +
+        `<div class="mx-grp-actions">` +
+          `<span class="mx-grp-ms">` +
+            `<button type="button" class="mx-btn mx-grp-mute ${group.muted ? 'on' : ''}" aria-pressed="${!!group.muted}" title="${group.muted ? '取消靜音群組' : '靜音群組'} ${escapeHTML(name)}（同時套用至匯出）">M</button>` +
+            (showGroupSolo ? `<button type="button" class="mx-btn mx-grp-solo ${group.solo ? 'on' : ''}" aria-pressed="${!!group.solo}" title="${group.solo ? '取消獨奏群組' : '獨奏群組'} ${escapeHTML(name)}">S</button>` : '') +
+          `</span>` +
+          `<button type="button" class="mx-grp-vol" aria-label="${escapeHTML(name)} 群組音量 ${gDb}" title="點擊輸入群組目標 dB；滾輪微調 ±0.5 dB；雙擊歸零 (0.0 dB)">${gDb}</button>` +
+        `</div>`;
+
+      head.querySelector('.mx-grp-collapse').onclick = () => {
+        group.collapsed = !group.collapsed;
+        renderMixer();
+      };
+      for (const el of head.querySelectorAll('.mx-grp-dot,.mx-grp-title,.mx-grp-range')) {
+        el.style.cursor = 'pointer';
+        el.onclick = (e) => {
+          e.stopPropagation();
+          selectMonitorGroup(gid, { toggleLayer: !!(e.ctrlKey || e.metaKey) });
         };
-
-        inlineInput.addEventListener('keydown', (ke) => {
-          if(ke.isComposing||ke.keyCode===229){ ke.stopPropagation();return; }
-          if (ke.key === 'Enter') {
-            ke.preventDefault();
-            commitEdit();
-          } else if (ke.key === 'Escape') {
-            ke.preventDefault();
-            finished = true;
-            edit?.cancel();
-            faderValEl.textContent = volumeToDbText(busVolume(bus));
-          }
-        });
-
-        inlineInput.addEventListener('blur', () => {
-          commitEdit();
-        });
+      }
+      head.querySelector('.mx-grp-mute').onclick = () => {
+        group.muted = !group.muted;
+        notifyBusChange(null, 'groupMuted', { groupId: gid, muted: group.muted });
+        emit('history:record', `${group.muted ? '靜音群組' : '取消靜音群組'}：${name}`);
+        showToast(group.muted ? `${name} 已靜音` : `${name} 已取消靜音`);
+        refreshBusViews();
+      };
+      const grpSoloBtn = head.querySelector('.mx-grp-solo');
+      if (grpSoloBtn) {
+        grpSoloBtn.onclick = () => {
+          group.solo = !group.solo;
+          notifyBusChange(null, 'groupSolo', { groupId: gid, solo: group.solo });
+          emit('history:record', `${group.solo ? '獨奏群組' : '取消獨奏群組'}：${name}`);
+          showToast(group.solo ? `${name} 已開啟群組獨奏` : `${name} 已取消群組獨奏`);
+          refreshBusViews();
+        };
+      }
+      const volEl = head.querySelector('.mx-grp-vol');
+      let grpWheelTimer = null;
+      volEl.addEventListener('click', async (ce) => {
+        ce.stopPropagation();
+        if (ce.detail > 1) return;
+        const curVol = groupVolume(group);
+        const initial = volumeToDbText(curVol);
+        const input = await promptModal(`${name} 群組音量`, '輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2', initial);
+        if (input === null || input === initial) return;
+        const raw = String(input).trim().toLowerCase().replace(/db|分貝/g, '').trim();
+        if (!raw) return;
+        const currentDb = curVol <= 0 ? -60 : 20 * Math.log10(curVol);
+        let targetDb = NaN;
+        if (raw === '-inf' || raw === '-∞' || raw === 'inf' || raw === 'mute') targetDb = -60;
+        else if (raw.startsWith('+=') || raw.startsWith('-=')) {
+          const d = parseFloat(raw.slice(2));
+          if (!isNaN(d)) targetDb = raw.startsWith('+=') ? currentDb + d : currentDb - d;
+        } else if (raw.startsWith('+') && !isNaN(parseFloat(raw.slice(1)))) {
+          targetDb = currentDb + parseFloat(raw.slice(1));
+        } else if (!isNaN(parseFloat(raw))) {
+          targetDb = parseFloat(raw);
+        }
+        if (isNaN(targetDb)) {
+          showToast('請輸入有效的 dB 數值（例如 -6、0、+2 或 -inf）');
+          return;
+        }
+        const nextVol = volumeFromDb(Math.max(-60, Math.min(MAX_FADER_DB, targetDb)));
+        if (nextVol === curVol) return;
+        group.volume = nextVol;
+        notifyBusChange(null, 'groupVolume', { groupId: gid, volume: group.volume });
+        emit('history:record', `設定群組音量：${name} (${volumeToDbText(group.volume)})`);
+        showToast(`${name} 群組音量已設為 ${volumeToDbText(group.volume)}`);
+        refreshBusViews();
       });
-
-      // 滾輪微調 (±0.5 dB)
-      faderValEl.addEventListener('wheel', (we) => {
+      volEl.addEventListener('wheel', (we) => {
         we.preventDefault();
         we.stopPropagation();
-        if(!owns() || faderValEl.querySelector('input')) return;
         const step = we.deltaY < 0 ? 0.5 : -0.5;
-        const curVol = busVolume(bus);
+        const curVol = groupVolume(group);
         const curDb = curVol <= 0 ? -60 : 20 * Math.log10(curVol);
         const nextDb = Math.max(-60, Math.min(MAX_FADER_DB, curDb + step));
-        const next = volumeFromDb(nextDb);
-        if (next === curVol) return;
-        const edit=beginBusVolumeEdit(bus,index,faderValEl);
-        if(edit?.commit(next)) refreshBusViews();
+        const nextVol = volumeFromDb(nextDb);
+        if (nextVol === curVol) return;
+        group.volume = nextVol;
+        notifyBusChange(null, 'groupVolume', { groupId: gid, volume: group.volume });
+        clearTimeout(grpWheelTimer);
+        grpWheelTimer = setTimeout(() => {
+          emit('history:record', `調整群組音量：${name} (${volumeToDbText(group.volume)})`);
+        }, 320);
+        refreshBusViews();
       }, { passive: false });
-
-      // 雙擊讀數快速回歸 0.0 dB
-      faderValEl.addEventListener('dblclick', (de) => {
+      volEl.addEventListener('dblclick', (de) => {
         de.stopPropagation();
-        if(!owns()) return;
-        const edit=beginBusVolumeEdit(bus,index,faderValEl,'重設音訊軌音量為 0 dB');
-        if(edit?.commit(1)){showToast(`${label} 音量已歸零 (0.0 dB)`);refreshBusViews();}
+        group.volume = 1.0;
+        notifyBusChange(null, 'groupVolume', { groupId: gid, volume: 1.0 });
+        emit('history:record', `重設群組音量：${name}`);
+        showToast(`${name} 群組音量已歸零 (0.0 dB)`);
+        refreshBusViews();
       });
-    }
 
-    // 2. 綁定靜音與獨奏
-    const muteBtn = strip.querySelector('.mx-mute');
-    if (muteBtn) {
-      muteBtn.onclick=()=>{
-        if(!owns()) return;
-        bus.muted=!bus.muted;
-        notifyBusChange(bus,'muted',bus.muted);
-        recordBusHistory(bus.muted?'靜音音訊軌':'取消靜音音訊軌',bus,index);
-        showToast(bus.muted ? `${label} 已靜音` : `${label} 已取消靜音`);
-        refreshBusViews();
-      };
-    }
+      section.appendChild(head);
 
-    const soloBtn = strip.querySelector('.mx-solo');
-    if (soloBtn) {
-      soloBtn.onclick=()=>{
-        if(!owns()) return;
-        const curBuses = projectBuses();
-        bus.solo=!bus.solo;
-        notifyBusChange(bus,'solo',bus.solo);
-        recordBusHistory(bus.solo?'獨奏音訊軌':'取消獨奏音訊軌',bus,index);
-        if (curBuses.length <= 1 && bus.solo) {
-          showToast(`${label} 獨奏中（目前僅有單一音軌）`);
-        } else {
-          showToast(bus.solo ? `${label} 已開啟獨奏` : `${label} 已取消獨奏`);
+      if (!group.collapsed) {
+        const body = document.createElement('div');
+        body.className = 'mx-group-body';
+        for (const member of members) {
+          body.appendChild(buildBusStrip(member.bus, member.index, previousMeters, {
+            channelTag: member.channelTag,
+            monitored: isStripMonitored(member.bus),
+            allowSolo: isSelectedGroup,
+          }));
         }
-        refreshBusViews();
-      };
+        section.appendChild(body);
+      } else {
+        const summary = document.createElement('div');
+        summary.className = 'mx-group-collapsed-summary';
+        summary.innerHTML = `<span class="mx-grp-col-count">${members.length} 軌已摺疊</span><span class="mx-grp-col-hint">點擊展開逐軌推子與電平表</span>`;
+        summary.onclick = () => { group.collapsed = false; renderMixer(); };
+        section.appendChild(summary);
+      }
+      wrap.appendChild(section);
     }
 
-    // 4. 削波燈點擊清除
-    const clipIndicators = strip.querySelector('.mx-clip-indicators');
-    if (clipIndicators) {
-      clipIndicators.onclick = () => {
-        const stripObj = _meterStrips.find(s => s.bus === bus);
-        if (stripObj) {
-          stripObj.clipped = false;
-          const led = strip.querySelector('.mx-clip-led');
-          if (led) led.classList.remove('clip');
-          const valEl = strip.querySelector('.mx-meter-val');
-          if (valEl) valEl.classList.remove('is-over');
-          showToast(`${label} 削波指示已重設`);
-        }
-      };
+    // 記錄所有已歸屬群組的 busId（含在僅監聽模式下被隱藏的群組），避免誤列進未編組
+    for (const g of groups) {
+      for (const bid of g.busIds || []) assignedBusIds.add(String(bid));
     }
 
-    wrap.appendChild(strip);
+    const unassigned = buses
+      .map((bus, index) => ({ bus, index }))
+      .filter(({ bus }) => !assignedBusIds.has(String(bus.id)));
+    if (unassigned.length && !_filterOnlyMonitored) {
+      const section = document.createElement('div');
+      section.className = 'mx-group-section mx-group-unassigned';
+      const head = document.createElement('div');
+      head.className = 'mx-group-head';
+      head.innerHTML = `<span class="mx-grp-title">未編組音軌</span><span class="mx-grp-range">${unassigned.length} 軌</span>`;
+      section.appendChild(head);
+      const body = document.createElement('div');
+      body.className = 'mx-group-body';
+      for (const item of unassigned) {
+        body.appendChild(buildBusStrip(item.bus, item.index, previousMeters, { monitored: isStripMonitored(item.bus) }));
+      }
+      section.appendChild(body);
+      wrap.appendChild(section);
+    }
+  }
 
-    const previous=previousMeters.get(bus);
-    const meter={
-      bus,
-      mask: strip.querySelector('.mx-mask'),
-      peak: strip.querySelector('.mx-peak'),
-      led: strip.querySelector('.mx-clip-led'),
-      valEl: strip.querySelector('.mx-meter-val'),
-      level: previous?.level || 0,
-      peakH: previous?.peakH || 0,
-      peakT: previous?.peakT || 0,
-      clipped: !!previous?.clipped,
-    };
-    meter.led?.classList.toggle('clip',meter.clipped);
-    meter.valEl?.classList.toggle('is-over',meter.clipped);
-    if(meter.peak) meter.peak.style.bottom=meter.peakH+'%';
-    if(meter.mask) meter.mask.style.height=(100-meterHeight(meter.level>0?20*Math.log10(meter.level):METER_FLOOR_DB))+'%';
-    _meterStrips.push(meter);
-  });
   // 同步 bus 通知可能重繪數次；只接回本次被移除的 M/S 焦點，不搶走其他控制的焦點。
   if(ownsFocus?.() && !focusedButton.isConnected && document.activeElement===document.body
     && $('mixerPanel')?.classList.contains('show')){
-    [...wrap.children].find(strip=>strip.dataset.busId===focusedBusId)
+    [...wrap.querySelectorAll('.mx-strip')].find(strip=>strip.dataset.busId===focusedBusId)
       ?.querySelector(focusSelector)?.focus({preventScroll:true});
   }
 }
 
 /* 電平表的 bus 輸入一律問 Media，不要自己過濾 Media.tracks 或重算 gain。
-   這裡以前重寫了一份判定，漏掉外部素材的 placement gain，於是外部音檔被停用時
-   表還在跳但沒有聲音。判定與完整增益的家在 project-audio.js
-   （由 Media.routedTrackStatesForBus 暴露）。 */
+   判定與完整增益的家在 project-audio.js（由 Media.routedTrackStatesForBus 暴露）。 */
 function _busRouteStates(interpretation,bus){
   return interpretation.routedTrackStatesForBus(bus?.id,{requireAnalyser:false});
 }
@@ -487,8 +976,6 @@ function _busLevel(inputs,busId,samples){
     const level=levels.find(item=>item.busId===String(busId))?.level;
     return Number.isFinite(level)&&level>=0?{level}:unavailable;
   }
-  // A scalar peak is sufficient only for one source. Adding independent peaks
-  // loses phase and can falsely signal both clipping and cancellation.
   if(inputs.length===1&&!inputs[0].track.analyser&&Number.isFinite(inputs[0].track.meterPeak)){
     return {level:Math.max(0,inputs[0].track.meterPeak)*inputs[0].gain};
   }
@@ -513,8 +1000,6 @@ function _busLevel(inputs,busId,samples){
     pcm.push({data,gain});
   }
   let level=0;
-  // Same-context analysers share the render clock. End-align different FFT
-  // lengths, multiply the complete route gain, then measure the signed sum.
   for(let frame=0;frame<frames;frame++){
     let sum=0;
     for(const {data,gain} of pcm) sum+=data[data.length-frames+frame]*gain;
@@ -525,7 +1010,7 @@ function _busLevel(inputs,busId,samples){
 }
 
 /**
- * 完整重設混音器（音量推子全部歸零 0 dB，並解除所有靜音與獨奏）
+ * 完整重設混音器（音量推子與群組微調全部歸零 0 dB，並解除所有靜音與獨奏）
  */
 function mixerReset(){
   cancelVolumeEdits();
@@ -535,6 +1020,11 @@ function mixerReset(){
     bus.solo=false;
     bus.muted=false;
     bus.volume=1.0;
+  }
+  for(const group of projectGroups()){
+    group.solo=false;
+    group.muted=false;
+    group.volume=1.0;
   }
   clearMeterStrips();
   notifyBusChange(null,'reset',true);
@@ -572,25 +1062,19 @@ function mixerZeroFaders(){
   for(const bus of buses){
     bus.volume = 1.0;
   }
+  for(const group of projectGroups()){
+    group.volume = 1.0;
+  }
   notifyBusChange(null,'zeroFaders',1.0);
   emit('history:record','將所有音訊軌音量歸零 (0 dB)');
   showToast('所有音量推子已歸零 (0.0 dB)');
   refreshBusViews();
 }
 
-/**
- * 聲像回中（安全相容：使用者已自行設定聲道分配，此處保留為 safe no-op）
- */
 function mixerCenterPans(){
-  // no-op: 由使用者聲道分配直接決定
+  // no-op: 由群組聲道位置決定監聽聲像
 }
 
-/**
- * 對個別專案音訊軌解析手動輸入的 dB 字串並套用增益
- * @param {object} bus 目標音訊軌物件
- * @param {string} text 輸入的 dB 字串（例：-6、0、+2；或 +=1.5、-=2；或 -inf）
- * @param {number} [index] 軌道索引（記錄歷史用）
- */
 function applyDbStringToBus(bus, text, index = 0, pendingEdit=null){
   if(!bus || text == null) return;
   const edit=pendingEdit || beginBusVolumeEdit(bus,index,null,'設定音訊軌音量');
@@ -610,13 +1094,12 @@ function applyDbStringToBus(bus, text, index = 0, pendingEdit=null){
       targetDb = raw.startsWith('+=') ? currentDb + delta : currentDb - delta;
     }
   }else if(raw.startsWith('+') && !isNaN(parseFloat(raw.slice(1)))){
-    // 帶加號視為相對增加 dB
     targetDb = currentDb + parseFloat(raw.slice(1));
   }else if(!isNaN(parseFloat(raw))){
-    // 一般數值（例 -6 或 0 或 3）直接設為該目標 dB
     targetDb = parseFloat(raw);
   }else{
     edit.cancel();
+    showToast('請輸入有效的 dB 數值（例如 -6、0、+2 或 -inf）');
     refreshBusViews();
     return;
   }
@@ -628,10 +1111,6 @@ function applyDbStringToBus(bus, text, index = 0, pendingEdit=null){
   refreshBusViews();
 }
 
-/**
- * 一次對所有專案音訊軌增加或減少音量 dB 數
- * @param {number|string} [deltaInput] 欲增減的 dB 數（例如 +2 增加 2 dB，-3 減少 3 dB）；若未傳入則跳出 prompt
- */
 async function mixerAdjustAllDb(deltaInput){
   cancelVolumeEdits();
   const buses = projectBuses();
@@ -678,33 +1157,25 @@ function updateMeters(){
   const samples=new Map();
 
   for(const strip of _meterStrips){
-    // A1…An 是單聲道 bus。配線已含完整增益，來源名稱／舊 pan 不能再改寫讀值。
     const measured=State.muted?{level:0}:_busLevel(_busRouteStates(interpretation,strip.bus),strip.bus.id,samples);
     const maxLevel=measured.level??0;
     if(measured.level===null) strip.level=0;
 
-    // 平滑濾波 (Ballistics: Attack 即時, Decay 緩降)
     strip.level = Math.max(maxLevel, (strip.level || 0) * 0.85);
-
-    // 換算為 dB 與電平柱百分比 (0 dBFS ~ -60 dBFS)
     const db = strip.level > 1e-4 ? 20 * Math.log10(strip.level) : METER_FLOOR_DB;
     const height = meterHeight(db);
 
-    // 更新遮罩
     if(strip.mask) strip.mask.style.height = (100 - height) + '%';
 
-    // 峰值保持 (Peak Hold: 停留 900ms 後每幀微降)
     if(height >= (strip.peakH || 0)){ strip.peakH = height; strip.peakT = now; }
     else if(now - (strip.peakT || 0) > 900){ strip.peakH = Math.max(0, (strip.peakH || 0) - 1.6); }
-    if(strip.peak) strip.peak.style.bottom = (strip.peakH || 0) + '%';
+    if(strip.peak) strip.peak.style.bottom = strip.peakH + '%';
 
-    // 削波指示燈 (超載 >= 0.999 保持紅燈)
     if(maxLevel >= 0.999){
       strip.clipped = true;
       if(strip.led) strip.led.classList.add('clip');
     }
 
-    // 更新即時數值標籤（超載時顯示紅色高亮警示）
     if(strip.valEl){
       const dbText = measured.level===null?'—':levelToDbText(maxLevel);
       strip.valEl.textContent = dbText;
@@ -718,7 +1189,6 @@ function updateMeters(){
   }
 }
 
-// 供 Media.reset() 呼叫，清除過時的 bus/DOM 參照。
 function clearMeterStrips(){ _meterStrips=[]; }
 
 export {
@@ -733,4 +1203,5 @@ export {
   applyDbStringToBus,
   updateMeters,
   clearMeterStrips,
+  syncMonitorToSubtitleTrack,
 };

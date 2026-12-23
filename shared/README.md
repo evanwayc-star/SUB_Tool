@@ -14,6 +14,7 @@
 
 | 規則 | 檔案 |
 |---|---|
+| 64 軌音訊群組、角色、多語言碼、聲道排列與監聽立體聲係數 | `audio-groups.cjs` |
 | 音訊效果快照、母素材路徑、限制器選項／濾鏡、聲量報告 | `audio-loudness.cjs` |
 | 來源 stream／channel 展開順序、聲道快取檔名 | `channel-layout.cjs` |
 | 片段時長、淡入淡出時間窗 | `clip-fade.cjs` |

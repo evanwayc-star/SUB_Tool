@@ -6,6 +6,7 @@ import { measureSubtitleBackgroundLayouts } from './subtitle-background-layout.j
 import { allocateExportFileNames } from './export-job-engine.js';
 import { secToEncore } from './time.js';
 import { encodeUTF16LE, encodeUTF8BOM, bytesToB64, b64ToBytes, downloadBytes, baseName } from './util.js';
+import { buildSubtitleGroups } from './subtitle-groups.js';
 
 function textFile(name, text, ext, mime='text/plain;charset=utf-16le') {
   return {name, content:bytesToB64(encodeUTF16LE(text)), ext, mime};
@@ -79,7 +80,7 @@ async function writeFiles(files, desktop, desk) {
 // 因此 ASS 保真失敗不會留下半批成品。字幕與備註跨同一個完成 seam。
 export function prepareSubtitleFileExport(snapshot, {
   formats=[],trackIndices=(snapshot.tracks||[]).map((_,index)=>index),
-  mergeFormats=[],includeTrackNames=true,noteFormats=[],
+  mergeFormats=[],groupMergeFormats=[],includeTrackNames=true,noteFormats=[],
 }={}) {
   const document=structuredClone({cues:snapshot.cues||[],tracks:snapshot.tracks||[],notes:snapshot.notes||[],
     fps:snapshot.fps,dropFrame:snapshot.dropFrame,canvasW:snapshot.canvasW,canvasH:snapshot.canvasH,
@@ -87,10 +88,12 @@ export function prepareSubtitleFileExport(snapshot, {
   const selected=[...new Set(trackIndices)];
   if(formats.length && selected.some(index=>!Number.isInteger(index)||index<0||index>=document.tracks.length))
     throw new Error('所選字幕軌已變更，請重新開啟匯出視窗');
+  const selectedSet=new Set(selected);
+  const subGroups=buildSubtitleGroups(document.tracks);
   const files=[];
   for(const kind of new Set(formats)) {
     if(!['srt','ass','encore','txt','xlsx'].includes(kind)) throw new Error('不支援的字幕格式：'+kind);
-    const groups=selected.map(index=>({name:document.tracks[index]?.name||`軌道${index+1}`,
+    const groups=selected.map(index=>({index,name:document.tracks[index]?.name||`軌道${index+1}`,
       cues:document.cues.filter(cue=>(cue.track||0)===index)})).filter(group=>group.cues.length);
     if(!groups.length) continue;
     if(kind==='xlsx') {
@@ -98,6 +101,20 @@ export function prepareSubtitleFileExport(snapshot, {
         ext:'xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
     } else if(mergeFormats.includes(kind)) {
       files.push(subtitleFile(kind,groups.flatMap(group=>group.cues).sort((a,b)=>a.start-b.start),groups.map(group=>group.name).join('+'),document));
+    } else if(groupMergeFormats.includes(kind) && subGroups.groups.length) {
+      const coveredIndices=new Set();
+      for(const grp of subGroups.groups){
+        const activeIdx=grp.trackIndices.filter(idx=>selectedSet.has(idx));
+        if(!activeIdx.length) continue;
+        activeIdx.forEach(idx=>coveredIndices.add(idx));
+        const mergedCues=activeIdx.flatMap(idx=>document.cues.filter(cue=>(cue.track||0)===idx)).sort((a,b)=>a.start-b.start);
+        if(mergedCues.length) files.push(subtitleFile(kind,mergedCues,grp.name,document));
+      }
+      for(const group of groups){
+        if(!coveredIndices.has(group.index)){
+          files.push(subtitleFile(kind,group.cues,includeTrackNames?group.name:undefined,document));
+        }
+      }
     } else {
       for(const group of groups) files.push(subtitleFile(kind,group.cues,includeTrackNames?group.name:undefined,document));
     }

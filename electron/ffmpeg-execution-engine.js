@@ -269,7 +269,7 @@ function createDeliveryCapabilities(options = {}) {
         video ? 'color=black:s=320x240:r=30:d=0.1'
           : `anullsrc=r=48000:cl=${spec.format === 'mp3' && plan.audioChannels === 1 ? 'mono' : 'stereo'}`,
         '-t', '0.1', `-c:${type}`, name,
-        ...(video ? ['-an', '-pix_fmt', /^prores/.test(name) ? 'yuv422p10le' : 'yuv420p'] : ['-vn']),
+        ...(video ? ['-an', '-pix_fmt', /^prores/.test(name) ? 'yuv422p10le' : spec.format === 'xdcam-hd50' ? 'yuv422p' : 'yuv420p'] : ['-vn']),
         ...(spec.format === 'mp3' ? ['-b:a', plan.audioBitrates[0]] : []),
         '-f', 'null', '-'];
       await probe(ffmpeg, args, {

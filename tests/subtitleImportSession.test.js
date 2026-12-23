@@ -346,4 +346,24 @@ describe('字幕匯入工作歸屬',()=>{
     select.value='0';select.dispatchEvent(new Event('change'));
     expect(document.getElementById('importNewTkRow').style.display).toBe('block');
   });
+
+  it('自動辨識並拖入匯入 WebVTT (.vtt) 字幕檔案',async()=>{
+    State.mediaName='video.mov';
+    expect(subio.detectSubFormat('WEBVTT\n\n00:01.000 --> 00:02.500\n第一句','vtt')).toBe('vtt');
+    expect(subio.detectSubFormat('\uFEFFWEBVTT\n\n00:01.000 --> 00:02.500\n第一句','txt')).toBe('vtt');
+    expect(subio.detectSubFormat('00:01.000 --> 00:02.500\n無檔頭 VTT','txt')).toBe('vtt');
+
+    const vttText='WEBVTT\n\nNOTE 略過註解\n\ncue-a\n00:01.500 --> 00:03.000\n<v 旁白>第一句 VTT</v>\n\n00:04.000 --> 00:05.250\n第二句 VTT\n';
+    const request=subio.importDropped({name:'sample.vtt'});
+    workflow.reads.get('sample.vtt')(bytes(vttText));
+    await request;
+    expect(document.getElementById('modalTitle').textContent).toContain('VTT');
+    expect(document.getElementById('modalTitle').textContent).toContain('2 條');
+    document.querySelector('#modalFoot button.primary').click();
+    // 25 fps 下 1.5s 對齊第 38 格 (1.52s)、5.25s 對齊第 131 格 (5.24s)
+    expect(State.cues.map(c=>({start:c.start,end:c.end,text:c.text}))).toEqual([
+      {start:1.52,end:3,text:'第一句 VTT'},
+      {start:4,end:5.24,text:'第二句 VTT'},
+    ]);
+  });
 });

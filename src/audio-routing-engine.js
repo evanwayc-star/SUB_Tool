@@ -9,6 +9,23 @@
    ============================================================================== */
 
 import { flattenSourceChannels, channelFileName } from '../shared/channel-layout.cjs';
+import {
+  MAX_PROJECT_AUDIO_BUSES,
+  PROJECT_BUS_COUNT_PRESETS,
+  AUDIO_LANGUAGES,
+  AUDIO_GROUP_ROLES,
+  AUDIO_STREAM_LAYOUTS,
+  layoutInputWidth,
+  normalizeGroupRole,
+  defaultLayoutForRole,
+  normalizeAudioLanguage,
+  defaultAudioGroupName,
+  audioGroupDisposition,
+  channelOrderForLayout,
+  normalizeMonitorState,
+  normalizeSourceGroups,
+  inferSourceGroupsFromMap,
+} from '../shared/audio-groups.cjs';
 import { AudioEngine } from './audio-engine.js';
 import { getPlayerAdapter } from './media-player-adapter.js';
 import { Seq } from './sequence.js';
@@ -16,7 +33,15 @@ import { normalizeAudioProject, pruneRemovedAudioBuses, ensureAudioSourceMap, re
 import { MAX_DELIVERY_AUDIO_BUSES, ensureDeliveryAudioExportDefaults, resizeDeliveryAudioBuses } from './export-job-engine.js';
 import { sourceChannelDescriptors } from './external-audio.js';
 
-export { flattenSourceChannels, channelFileName };
+export {
+  flattenSourceChannels,
+  channelFileName,
+  MAX_PROJECT_AUDIO_BUSES,
+  PROJECT_BUS_COUNT_PRESETS,
+  AUDIO_LANGUAGES,
+  AUDIO_GROUP_ROLES,
+  AUDIO_STREAM_LAYOUTS,
+};
 
 /**
  * 取得展開後各聲道於 UI 介面上的繁體中文顯示標籤清單。
@@ -25,13 +50,18 @@ export function sourceChannelLabels(audio) {
   return flattenSourceChannels(audio).map(c => `聲道${c.index + 1}`);
 }
 
-/** 各聲道佈局名稱與所需聲道數寬度對應表 */
+/** 各聲道佈局名稱與所需輸入聲道數寬度對應表 */
 export const OUTPUT_LAYOUT_WIDTH = Object.freeze({
   mono: 1,
   stereo: 2,
   stereoLtRt: 2,
+  '2.1': 3,
+  stereoFrom21: 3,
   '5.1': 6,
   stereoFrom51: 6,
+  '7.1': 8,
+  stereoFrom71: 8,
+  surround51From71: 8,
 });
 
 /**
@@ -207,48 +237,87 @@ export class MediaAudioRouter {
 }
 
 export const LAYOUTS = {
-  mono: { label: 'Mono', channels: 1, outputChannels: 1 },
+  mono: { label: 'Mono (1.0)', channels: 1, outputChannels: 1 },
   stereo: { label: 'Stereo (L, R)', channels: 2, outputChannels: 2 },
   stereoLtRt: { label: 'Stereo (Lt, Rt)', channels: 2, outputChannels: 2 },
+  '2.1': { label: '2.1 (L, R, LFE)', channels: 3, outputChannels: 3 },
   '5.1': { label: '5.1 (L, R, C, LFE, Ls, Rs)', channels: 6, outputChannels: 6 },
+  '7.1': { label: '7.1 (L, R, C, LFE, Lb, Rb, Ls, Rs)', channels: 8, outputChannels: 8 },
+  stereoFrom21: { label: '2.0 降混（2.1 → 2.0）', channels: 3, outputChannels: 2 },
   stereoFrom51: { label: '2.0 降混（5.1 → 2.0）', channels: 6, outputChannels: 2 },
+  stereoFrom71: { label: '2.0 降混（7.1 → 2.0）', channels: 8, outputChannels: 2 },
+  surround51From71: { label: '5.1 降混（7.1 → 5.1）', channels: 8, outputChannels: 6 },
 };
-export const MAX_AUDIO_BUSES = MAX_DELIVERY_AUDIO_BUSES;
+export const MAX_AUDIO_BUSES = MAX_PROJECT_AUDIO_BUSES;
 
 export const DELIVERY_PRESETS = [
-  { id: '2-fm', label: '２軌道｜2.0-FM', count: 2, streams: [{ layout: 'stereo', name: '2.0-FM' }] },
-  { id: '2-me', label: '２軌道(ME)｜2.0-ME', count: 2, streams: [{ layout: 'stereo', name: '2.0-ME' }] },
+  { id: '2-fm', label: '２軌道｜2.0-FM', count: 2, streams: [{ layout: 'stereo', role: '2.0FM', name: '2.0-FM' }] },
+  { id: '2-me', label: '２軌道(ME)｜2.0-ME', count: 2, streams: [{ layout: 'stereo', role: '2.0ME', language: 'zxx', name: '2.0-ME' }] },
+  { id: '3-21-fm', label: '３軌道｜2.1-FM', count: 3, streams: [{ layout: '2.1', role: '2.1FM', name: '2.1-FM' }] },
   { id: '4-me', label: '４軌道(ME)｜2.0FM + 2.0-ME', count: 4, streams: [
-    { layout: 'stereo', name: '2.0FM' }, { layout: 'stereo', name: '2.0-ME' }
+    { layout: 'stereo', role: '2.0FM', name: '2.0FM' }, { layout: 'stereo', role: '2.0ME', language: 'zxx', name: '2.0-ME' }
   ]},
   { id: '4-bi', label: '４軌道(雙語)｜2.0-FM + 2.0-FM', count: 4, streams: [
-    { layout: 'stereo', name: '2.0-FM' }, { layout: 'stereo', name: '2.0-FM' }
+    { layout: 'stereo', role: '2.0FM', name: '2.0-FM' }, { layout: 'stereo', role: '2.0FM', name: '2.0-FM' }
   ]},
-  { id: '6-fm', label: '６軌道｜5.1-FM', count: 6, streams: [{ layout: '5.1', name: '5.1-FM' }] },
-  { id: '6-downmix-20', label: '６軌道｜5.1 → 2.0-FM 降混', count: 6, streams: [{ layout: 'stereoFrom51', name: '2.0-FM' }] },
+  { id: '4-fm-hi-vin', label: '４軌道(無障礙)｜2.0-FM + HI + VI-N', count: 4, streams: [
+    { layout: 'stereo', role: '2.0FM', name: '2.0-FM' },
+    { layout: 'mono', role: 'HI', disposition: 'hearing_impaired', name: 'HI' },
+    { layout: 'mono', role: 'VI-N', disposition: 'visual_impaired', name: 'VI-N' }
+  ]},
+  { id: '6-fm', label: '６軌道｜5.1-FM', count: 6, streams: [{ layout: '5.1', role: '5.1FM', name: '5.1-FM' }] },
+  { id: '6-downmix-20', label: '６軌道｜5.1 → 2.0-FM 降混', count: 6, streams: [{ layout: 'stereoFrom51', role: '2.0FM', name: '2.0-FM' }] },
   { id: '6-bi-me', label: '６軌道(雙語_ME)｜2.0-FM + 2.0-FM + 2.0-ME', count: 6, streams: [
-    { layout: 'stereo', name: '2.0-FM' }, { layout: 'stereo', name: '2.0-FM' }, { layout: 'stereo', name: '2.0-ME' }
+    { layout: 'stereo', role: '2.0FM', name: '2.0-FM' }, { layout: 'stereo', role: '2.0FM', name: '2.0-FM' }, { layout: 'stereo', role: '2.0ME', language: 'zxx', name: '2.0-ME' }
   ]},
   { id: '8-fm', label: '８軌道｜5.1-FM + 2.0-FM', count: 8, streams: [
-    { layout: '5.1', name: '5.1-FM' }, { layout: 'stereo', name: '2.0-FM' }
+    { layout: '5.1', role: '5.1FM', name: '5.1-FM' }, { layout: 'stereo', role: '2.0FM', name: '2.0-FM' }
   ]},
   { id: '8-fm-rev', label: '８軌道｜2.0-FM + 5.1-FM', count: 8, streams: [
-    { layout: 'stereo', name: '2.0-FM' }, { layout: '5.1', name: '5.1-FM' }
+    { layout: 'stereo', role: '2.0FM', name: '2.0-FM' }, { layout: '5.1', role: '5.1FM', name: '5.1-FM' }
+  ]},
+  { id: '8-71-fm', label: '８軌道｜7.1-FM', count: 8, streams: [
+    { layout: '7.1', role: '7.1FM', name: '7.1-FM' }
   ]},
   { id: '10-me', label: '１０軌道(ME)｜5.1-FM + 2.0-FM + 2.0-ME', count: 10, streams: [
-    { layout: '5.1', name: '5.1-FM' }, { layout: 'stereo', name: '2.0-FM' }, { layout: 'stereo', name: '2.0-ME' }
+    { layout: '5.1', role: '5.1FM', name: '5.1-FM' }, { layout: 'stereo', role: '2.0FM', name: '2.0-FM' }, { layout: 'stereo', role: '2.0ME', language: 'zxx', name: '2.0-ME' }
+  ]},
+  { id: '10-71-20', label: '１０軌道｜7.1-FM + 2.0-FM', count: 10, streams: [
+    { layout: '7.1', role: '7.1FM', name: '7.1-FM' }, { layout: 'stereo', role: '2.0FM', name: '2.0-FM' }
+  ]},
+  { id: '10-hi-vin', label: '１０軌道(無障礙)｜5.1-FM + 2.0-FM + HI + VI-N', count: 10, streams: [
+    { layout: '5.1', role: '5.1FM', name: '5.1-FM' }, { layout: 'stereo', role: '2.0FM', name: '2.0-FM' },
+    { layout: 'mono', role: 'HI', disposition: 'hearing_impaired', name: 'HI' },
+    { layout: 'mono', role: 'VI-N', disposition: 'visual_impaired', name: 'VI-N' }
   ]},
   { id: '12-bi', label: '１２軌道(雙語)｜5.1-FM + 5.1-FM', count: 12, streams: [
-    { layout: '5.1', name: '5.1-FM' }, { layout: '5.1', name: '5.1-FM' }
+    { layout: '5.1', role: '5.1FM', name: '5.1-FM' }, { layout: '5.1', role: '5.1FM', name: '5.1-FM' }
   ]},
   { id: '16-bi', label: '１６軌道(雙語)｜5.1-FM + 2.0-FM + 5.1-FM + 2.0-FM', count: 16, streams: [
-    { layout: '5.1', name: '5.1-FM' }, { layout: 'stereo', name: '2.0-FM' },
-    { layout: '5.1', name: '5.1-FM' }, { layout: 'stereo', name: '2.0-FM' }
+    { layout: '5.1', role: '5.1FM', name: '5.1-FM' }, { layout: 'stereo', role: '2.0FM', name: '2.0-FM' },
+    { layout: '5.1', role: '5.1FM', name: '5.1-FM' }, { layout: 'stereo', role: '2.0FM', name: '2.0-FM' }
+  ]},
+  { id: '18-bi-me', label: '１８軌道(多語_ME)｜國語 5.1+2.0 + 粵語 5.1+2.0 + 2.0-ME', count: 18, streams: [
+    { layout: '5.1', role: '5.1FM', language: 'cmn', name: '5.1FM-國語' },
+    { layout: 'stereo', role: '2.0FM', language: 'cmn', name: '2.0FM-國語' },
+    { layout: '5.1', role: '5.1FM', language: 'yue', name: '5.1FM-粵語' },
+    { layout: 'stereo', role: '2.0FM', language: 'yue', name: '2.0FM-粵語' },
+    { layout: 'stereo', role: '2.0ME', language: 'zxx', name: '2.0ME' },
   ]}
 ];
 
+function resolveStreamIndex(list, indexOrId) {
+  if (!Array.isArray(list)) return -1;
+  if (typeof indexOrId === 'number' && Number.isInteger(indexOrId)) return indexOrId;
+  const key = String(indexOrId ?? '');
+  if (!key) return -1;
+  const byId = list.findIndex(item => String(item?.id) === key);
+  if (byId >= 0) return byId;
+  return /^\d+$/.test(key) ? Number(key) : -1;
+}
+
 export function layoutWidth(layout) {
-  return LAYOUTS[layout]?.channels || 1;
+  return LAYOUTS[layout]?.channels || layoutInputWidth(layout) || 1;
 }
 
 export function monoStreamsForBuses(buses) {
@@ -270,6 +339,9 @@ export function deliveryStreamsForPreset(preset, buses) {
       id: `delivery-${preset.id}-${index + 1}`,
       layout: spec.layout,
       name: spec.name,
+      ...(spec.role ? { role: spec.role } : {}),
+      ...(spec.language ? { language: spec.language } : {}),
+      ...(spec.disposition ? { disposition: spec.disposition } : {}),
       busIds
     };
   });
@@ -317,7 +389,7 @@ export class AudioRoutingModel {
   }
 
   static editDelivery(spec, { wav = false } = {}) {
-    return createRoutingEdit(spec || { buses: [], streams: [] }, value => AudioRoutingModel.createDeliveryAdapter(value), { output: true, wav });
+    return createRoutingEdit(spec || { buses: [], streams: [] }, value => AudioRoutingModel.createDeliveryAdapter(value), { output: true, wav, allowBusReuse: true });
   }
 
   static createProjectAdapter(projectDraft) {
@@ -333,7 +405,11 @@ export class AudioRoutingModel {
       },
       
       setStreams(streams) {
-        p.exportLayout = { streams: structuredClone(streams) };
+        const nextStreams = structuredClone(streams);
+        const prevStreams = p.exportLayout?.streams || [];
+        if (JSON.stringify(nextStreams) !== JSON.stringify(prevStreams)) p.mode = 'manual';
+        p.exportLayout = { streams: nextStreams };
+        if (p.monitor) p.monitor = normalizeMonitorState(p.monitor, p.exportLayout.streams);
       },
 
       setRoutes(sourceId, changes) {
@@ -342,11 +418,167 @@ export class AudioRoutingModel {
         for (const change of changes) {
           const route = channels.find(item => item.sourceStream === change.sourceStream && item.sourceChannel === change.sourceChannel);
           if (!route) continue;
-          const bus = buses.get(String(change.busId));
-          if (bus?.locked && !(route.busIds || []).includes(bus.id)) continue;
-          route.busIds = bus ? [bus.id] : [];
-          route.enabled = !!bus;
+          const prevIds = Array.isArray(route.busIds) ? route.busIds.map(String) : [];
+          if (Array.isArray(change.busIds)) {
+            const nextIds = [...new Set(change.busIds.map(String))]
+              .map(id => buses.get(id))
+              .filter(bus => bus && (!bus.locked || prevIds.includes(String(bus.id))))
+              .map(bus => bus.id);
+            route.busIds = nextIds;
+            route.enabled = nextIds.length > 0;
+          } else {
+            const bus = buses.get(String(change.busId));
+            if (bus?.locked && !prevIds.includes(String(bus.id))) continue;
+            route.busIds = bus ? [bus.id] : [];
+            route.enabled = !!bus;
+          }
         }
+      },
+
+      assignGroupRoute(sourceId, channelCoords, targetBusIds) {
+        const coords = Array.isArray(channelCoords) ? channelCoords : [];
+        const targets = Array.isArray(targetBusIds) ? targetBusIds : [];
+        const changes = coords.map((coord, idx) => ({
+          sourceStream: coord.sourceStream,
+          sourceChannel: coord.sourceChannel,
+          busId: targets[idx] || '',
+        }));
+        this.setRoutes(sourceId, changes);
+      },
+
+      setSourceGroups(sourceId, groups) {
+        const map = p.sourceMaps?.[sourceId];
+        if (!map) return false;
+        const normalized = normalizeSourceGroups(groups, map.channels || []);
+        if (normalized && normalized.length) {
+          map.groups = normalized;
+        } else {
+          delete map.groups;
+        }
+        return true;
+      },
+
+      /**
+       * 將素材本身的分組配置（例：1–6 為 5.1FM-國語、7–8 為 2.0FM-國語）同步建立為專案音軌群組並完成配線。
+       * mode === 'replace'：重建專案輸出編組並依序對應至 A1…An（不足軌自動擴充至 64 軌內）。
+       * mode === 'append'：保留專案既有群組，優先使用空閒 A 軌或於後方擴充新 A 軌並接線。
+       */
+      syncSourceGroupsToProject(sourceId, { mode = 'replace', groupIndex = null } = {}) {
+        const map = p.sourceMaps?.[sourceId];
+        if (!map) return { ok: false, error: '找不到此音訊來源' };
+        const allGroups = inferSourceGroupsFromMap(map);
+        const groups = Number.isInteger(groupIndex)
+          ? (allGroups[groupIndex] ? [allGroups[groupIndex]] : [])
+          : allGroups;
+        if (!groups.length) return { ok: false, error: '請先設定至少一組素材音訊編組' };
+
+        const invalid = groups.find(g => (g.channels?.length || 0) !== layoutWidth(g.layout));
+        if (invalid) {
+          return { ok: false, error: `「${invalid.name || invalid.role}」需要 ${layoutWidth(invalid.layout)} 個來源聲道，目前為 ${invalid.channels?.length || 0} 個` };
+        }
+
+        const totalNeeded = groups.reduce((sum, g) => sum + layoutWidth(g.layout), 0);
+        if (mode === 'replace') {
+          if (totalNeeded > MAX_AUDIO_BUSES) {
+            return { ok: false, error: `總聲道數 (${totalNeeded}) 超過專案上限 ${MAX_AUDIO_BUSES} 軌` };
+          }
+          if (p.buses.length < totalNeeded) this.setBusCount(totalNeeded);
+          p.mode = 'manual';
+          let cursor = 0;
+          const nextStreams = [];
+          const routeChanges = [];
+          const routedKeys = new Set();
+          groups.forEach((g, idx) => {
+            const width = layoutWidth(g.layout);
+            const busIds = p.buses.slice(cursor, cursor + width).map(bus => bus.id);
+            cursor += width;
+            nextStreams.push({
+              id: `grp-${idx + 1}`,
+              layout: g.layout,
+              busIds,
+              name: g.name || defaultAudioGroupName(g),
+              ...(g.role ? { role: g.role } : {}),
+              ...(g.language ? { language: g.language } : {}),
+              ...(g.channelOrder === 'sideFirst' ? { channelOrder: 'sideFirst' } : {}),
+              ...(g.disposition ? { disposition: g.disposition } : {}),
+            });
+            g.channels.forEach((ch, chIdx) => {
+              routedKeys.add(`${ch.sourceStream}:${ch.sourceChannel}`);
+              routeChanges.push({
+                sourceStream: ch.sourceStream,
+                sourceChannel: ch.sourceChannel,
+                busId: busIds[chIdx] || '',
+              });
+            });
+          });
+          for (const r of map.channels || []) {
+            const key = `${r.sourceStream}:${r.sourceChannel}`;
+            if (!routedKeys.has(key)) {
+              routeChanges.push({ sourceStream: r.sourceStream, sourceChannel: r.sourceChannel, busId: '' });
+            }
+          }
+          p.exportLayout = { streams: nextStreams };
+          this.setRoutes(sourceId, routeChanges);
+          p.monitor = normalizeMonitorState({ ...(p.monitor || {}), mode: 'group', groupIds: nextStreams[0] ? [nextStreams[0].id] : [] }, nextStreams);
+          return { ok: true, count: nextStreams.length };
+        }
+
+        const existingStreams = Array.isArray(p.exportLayout?.streams) ? p.exportLayout.streams : [];
+        const assignedIds = new Set(existingStreams.flatMap(s => s.busIds || []).map(String));
+        const freeBuses = p.buses.filter(bus => !assignedIds.has(String(bus.id)));
+        const extraNeeded = Math.max(0, totalNeeded - freeBuses.length);
+        if (p.buses.length + extraNeeded > MAX_AUDIO_BUSES) {
+          return { ok: false, error: `追加後總軌數 (${p.buses.length + extraNeeded}) 超過專案上限 ${MAX_AUDIO_BUSES} 軌` };
+        }
+        if (extraNeeded > 0) this.setBusCount(p.buses.length + extraNeeded);
+
+        const pool = p.buses.filter(bus => !assignedIds.has(String(bus.id))).map(bus => bus.id);
+        const usedStreamIds = new Set(existingStreams.map(s => String(s.id)));
+        let seq = existingStreams.length + 1;
+        const nextId = () => {
+          let id = `grp-${seq++}`;
+          while (usedStreamIds.has(id)) id = `grp-${seq++}`;
+          usedStreamIds.add(id);
+          return id;
+        };
+        const routeChanges = [];
+        p.mode = 'manual';
+        for (const g of groups) {
+          const width = layoutWidth(g.layout);
+          const busIds = pool.splice(0, width);
+          p.exportLayout.streams.push({
+            id: nextId(),
+            layout: g.layout,
+            busIds,
+            name: g.name || defaultAudioGroupName(g),
+            ...(g.role ? { role: g.role } : {}),
+            ...(g.language ? { language: g.language } : {}),
+            ...(g.channelOrder === 'sideFirst' ? { channelOrder: 'sideFirst' } : {}),
+            ...(g.disposition ? { disposition: g.disposition } : {}),
+          });
+          g.channels.forEach((ch, chIdx) => {
+            routeChanges.push({
+              sourceStream: ch.sourceStream,
+              sourceChannel: ch.sourceChannel,
+              busId: busIds[chIdx] || '',
+            });
+          });
+        }
+        this.setRoutes(sourceId, routeChanges);
+        if (p.monitor) p.monitor = normalizeMonitorState(p.monitor, p.exportLayout.streams);
+        return { ok: true, count: groups.length };
+      },
+
+      moveStream(indexOrId, delta) {
+        const list = p.exportLayout?.streams;
+        if (!Array.isArray(list)) return false;
+        const index = resolveStreamIndex(list, indexOrId);
+        const target = index + delta;
+        if (index < 0 || index >= list.length || target < 0 || target >= list.length || index === target) return false;
+        const [item] = list.splice(index, 1);
+        list.splice(target, 0, item);
+        p.mode = 'manual';
+        return true;
       },
       
       applyAllMonoLayout() {
@@ -364,11 +596,34 @@ export class AudioRoutingModel {
         return true;
       },
       
-      addStream() {
+      addStream(spec = null) {
         const used = new Set(p.exportLayout.streams.map(stream => stream.id));
         let n = 1, id = 'out' + n;
         while (used.has(id)) { n++; id = 'out' + n; }
-        p.exportLayout.streams.push({ id, layout: 'mono', busIds: [] });
+        const role = spec?.role ? normalizeGroupRole(spec.role, spec.layout || 'mono', spec.name) : '';
+        const layout = role ? defaultLayoutForRole(role, spec?.layout) : (spec?.layout || 'mono');
+        const language = normalizeAudioLanguage(spec?.language);
+        const channelOrder = channelOrderForLayout(layout, spec?.channelOrder);
+        const disposition = audioGroupDisposition({ role, disposition: spec?.disposition });
+        const width = layoutWidth(layout);
+        const assigned = new Set(p.exportLayout.streams.flatMap(s => s.busIds || []).map(String));
+        const freeBuses = p.buses.filter(bus => !assigned.has(String(bus.id))).map(bus => bus.id);
+        const busIds = Array.isArray(spec?.busIds) ? spec.busIds.slice()
+          : (freeBuses.length >= width ? freeBuses.slice(0, width) : []);
+        const name = typeof spec?.name === 'string' && spec.name.trim()
+          ? spec.name.trim()
+          : (role ? defaultAudioGroupName({ role, layout, language }) : '');
+        p.mode = 'manual';
+        p.exportLayout.streams.push({
+          id,
+          layout,
+          busIds,
+          ...(name ? { name } : {}),
+          ...(role ? { role } : {}),
+          ...(language ? { language } : {}),
+          ...(channelOrder === 'sideFirst' ? { channelOrder } : {}),
+          ...(disposition ? { disposition } : {}),
+        });
       }
     };
   }
@@ -389,7 +644,15 @@ export class AudioRoutingModel {
     };
     
     return {
-      current() { return { mode: 'manual', buses: draft.buses || [], exportLayout: { streams: draft.streams || [] } }; },
+      current() {
+        return {
+          mode: 'manual',
+          buses: draft.buses || [],
+          exportLayout: { streams: draft.streams || [] },
+          ...(draft.proresAudioMode ? { proresAudioMode: draft.proresAudioMode } : {}),
+          ...(draft.wavPackagingMode ? { wavPackagingMode: draft.wavPackagingMode } : {}),
+        };
+      },
       result() {
         const buses = selectedBuses();
         // A row can switch formats after saving. An existing WAV selection must
@@ -412,6 +675,57 @@ export class AudioRoutingModel {
       setStreams(streams) {
         draft = { ...draft, streams: structuredClone(streams) };
       },
+
+      moveStream(indexOrId, delta) {
+        const list = [...(draft.streams || [])];
+        const index = resolveStreamIndex(list, indexOrId);
+        const target = index + delta;
+        if (index < 0 || index >= list.length || target < 0 || target >= list.length || index === target) return false;
+        const [item] = list.splice(index, 1);
+        list.splice(target, 0, item);
+        draft = { ...draft, streams: list };
+        return true;
+      },
+
+      addDerivedDownmix(indexOrId, targetLayout) {
+        const list = draft.streams || [];
+        const index = resolveStreamIndex(list, indexOrId);
+        const source = list[index];
+        if (!source) return false;
+        const width = layoutWidth(targetLayout);
+        if (!Array.isArray(source.busIds) || source.busIds.length !== width) return false;
+        const used = new Set((draft.streams || []).map(stream => String(stream.id)));
+        let n = 1, id = 'delivery-downmix-' + n;
+        while (used.has(id)) { n++; id = 'delivery-downmix-' + n; }
+        const baseRole = source.role || normalizeGroupRole('', source.layout, source.name);
+        const derivedRole = targetLayout === 'surround51From71'
+          ? (baseRole.endsWith('ME') ? '5.1ME' : '5.1FM')
+          : (baseRole.endsWith('ME') ? '2.0ME' : '2.0FM');
+        const derivedName = defaultAudioGroupName({ role: derivedRole, layout: targetLayout, language: source.language });
+        const nextStream = {
+          id,
+          layout: targetLayout,
+          role: derivedRole,
+          name: derivedName,
+          ...(source.language ? { language: source.language } : {}),
+          ...(source.channelOrder === 'sideFirst' ? { channelOrder: 'sideFirst' } : {}),
+          busIds: source.busIds.slice(),
+        };
+        const next = [...(draft.streams || [])];
+        next.splice(index + 1, 0, nextStream);
+        draft = { ...draft, streams: next };
+        return true;
+      },
+
+      setProresAudioMode(mode) {
+        draft = { ...draft, proresAudioMode: mode === 'discrete' ? 'discrete' : 'packed' };
+        return true;
+      },
+
+      setWavPackagingMode(mode) {
+        draft = { ...draft, wavPackagingMode: mode === 'perGroup' ? 'perGroup' : 'single' };
+        return true;
+      },
       
       applyAllMonoLayout() {
         if (!(draft.buses || []).length) return false;
@@ -427,11 +741,24 @@ export class AudioRoutingModel {
         return true;
       },
       
-      addStream() {
+      addStream(spec = null) {
         const used = new Set((draft.streams || []).map(stream => String(stream.id)));
         let n = 1, id = 'delivery-out-' + n;
         while (used.has(id)) { n++; id = 'delivery-out-' + n; }
-        draft = { ...draft, streams: [...(draft.streams || []), { id, layout: 'mono', busIds: [] }] };
+        const layout = spec?.layout || 'mono';
+        draft = {
+          ...draft,
+          streams: [...(draft.streams || []), {
+            id,
+            layout,
+            busIds: Array.isArray(spec?.busIds) ? spec.busIds.slice() : [],
+            ...(spec?.name ? { name: spec.name } : {}),
+            ...(spec?.role ? { role: spec.role } : {}),
+            ...(spec?.language ? { language: spec.language } : {}),
+            ...(spec?.channelOrder === 'sideFirst' ? { channelOrder: 'sideFirst' } : {}),
+            ...(spec?.disposition ? { disposition: spec.disposition } : {}),
+          }],
+        };
       },
       
       syncWavBusIds() {
@@ -454,7 +781,7 @@ export class AudioRoutingModel {
 function createRoutingEdit(initialValue, makeAdapter, {
   preview = () => {}, record = () => {}, owns = () => true,
   finished = () => {},
-  label = '設定輸出音訊聲道', output = false, wav = false,
+  label = '設定輸出音訊聲道', output = false, wav = false, allowBusReuse = false,
   parent = null,
 } = {}) {
   let initial = structuredClone(initialValue);
@@ -507,8 +834,15 @@ function createRoutingEdit(initialValue, makeAdapter, {
     setBusCount: count => change('setBusCount', count),
     allMono: () => change('applyAllMonoLayout'),
     preset: preset => change('applyDeliveryPreset', preset),
-    addStream: () => change('addStream'),
+    addStream: spec => change('addStream', spec),
+    moveStream: (index, delta) => change('moveStream', index, delta),
+    addDerivedDownmix: (index, layout) => change('addDerivedDownmix', index, layout),
+    setProresAudioMode: mode => change('setProresAudioMode', mode),
+    setWavPackagingMode: mode => change('setWavPackagingMode', mode),
     setRoutes: (sourceId, routes) => change('setRoutes', sourceId, routes),
+    assignGroupRoute: (sourceId, coords, targetBusIds) => change('assignGroupRoute', sourceId, coords, targetBusIds),
+    setSourceGroups: (sourceId, groups) => change('setSourceGroups', sourceId, groups),
+    syncSourceGroupsToProject: (sourceId, opts) => change('syncSourceGroupsToProject', sourceId, opts),
     output() {
       if (!live() || child) return null;
       const parentState = { live, accept, publish, dismiss };
@@ -521,18 +855,30 @@ function createRoutingEdit(initialValue, makeAdapter, {
       if (output) {
         const current = model.current();
         const validBuses = new Set(current.buses.map(bus => String(bus.id)));
-        const seen = new Set();
+        const globalSeen = new Set();
         const valid = current.exportLayout.streams.every(stream => {
           const ids = stream.busIds || [];
           if (ids.length !== layoutWidth(stream.layout)) return false;
+          const localSeen = new Set();
           for (const id of ids) {
             const key = String(id);
-            if (!validBuses.has(key) || seen.has(key)) return false;
-            seen.add(key);
+            if (!validBuses.has(key) || localSeen.has(key)) return false;
+            if (!allowBusReuse && globalSeen.has(key)) return false;
+            localSeen.add(key);
+            globalSeen.add(key);
           }
           return true;
         });
-        if (!valid) return { saved: false, error: wav ? '每個 WAV 群組需要足夠且不重複的專案音訊軌。' : '每個輸出音軌需要足夠且不重複的專案音訊軌。' };
+        if (!valid) {
+          return {
+            saved: false,
+            error: wav
+              ? '每個 WAV 群組需要足夠且不重複的專案音訊軌。'
+              : allowBusReuse
+                ? '每個輸出音軌內需要足夠且不重複的專案音訊軌。'
+                : '每個專案音軌群組需要足夠且不重複的專案音訊軌。',
+          };
+        }
         if (wav) model.syncWavBusIds();
       }
       const result = snapshot();

@@ -144,6 +144,29 @@ describe('字幕檔案匯出的完整內容與完成結果',()=>{
     expect(document).toEqual(before);
   });
 
+  it('依語言分組合成模式將多語多軌各自合併為每個語言分組單一 SRT 檔',()=>{
+    const document=snapshot(['CH_國語_對白01','CH_國語_字卡01','CH_英語_對白01','CH_英語_字卡01']);
+    document.cues[0].start=2;document.cues[0].end=3;
+    document.cues[1].start=1;document.cues[1].end=2;
+    const submission=prepareSubtitleFileExport(document,{
+      formats:['srt'],
+      groupMergeFormats:['srt'],
+      trackIndices:[0,1,2,3],
+    });
+    expect(submission.files.map(f=>f.name)).toEqual([
+      'ST_影片_SUB_CH_國語.srt',
+      'ST_影片_SUB_CH_英語.srt',
+    ]);
+    expect(SubFormats.parseSRT(text(submission.files[0])).map(c=>c.text)).toEqual([
+      '第 2 軌完整內容',
+      '第 1 軌完整內容',
+    ]);
+    expect(SubFormats.parseSRT(text(submission.files[1])).map(c=>c.text)).toEqual([
+      '第 3 軌完整內容',
+      '第 4 軌完整內容',
+    ]);
+  });
+
   it('空的選擇沒有成品，也不呼叫 writer',async()=>{
     const submission=prepareSubtitleFileExport(snapshot());
     expect(submission.files).toEqual([]);expect(await submission.write()).toEqual({status:'empty',count:0});

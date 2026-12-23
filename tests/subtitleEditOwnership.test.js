@@ -339,7 +339,7 @@ it('文字修改後原有樣式在專案保存與 CSS/ASS 輸出均不變',async
   const {SubFormats}=await import('../src/formats.js');
   const ass=SubFormats.toASS(saved.cues,saved.fps,saved.tracks,1920,1080,{includeMetadata:true});
   const dialogue=ass.split(/\r?\n/).find(line=>line.startsWith('Dialogue:')&&line.endsWith('edited text'));
-  expect(dialogue).toContain('\\fs120');expect(dialogue).toContain('\\c&H00AAAAFF&');
+  expect(dialogue).toContain('\\fs120');expect(dialogue).toContain('\\c&HAAAAFF&');
   const restored=SubFormats.parseASS(ass,saved.fps);
   expect(restored[0].style).toMatchObject(saved.cues[0].style);
   expect(restored.subtool.cues[0].style).toEqual(saved.cues[0].style);

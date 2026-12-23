@@ -157,7 +157,7 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
       const shouldBuildProxy=autoBuildPreviewProxy({codec:vCodec,extension:ext,size:State.mediaSize});
       const primary=ctx._registerPrimary({ name:State.mediaName, path:p, web:{url:video.src,originalUrl:video.src}, dur:State.duration||0, fps:info?.video?.fps||0 },projectRestore);
       const ownsPrimary=()=>owns()&&ctx._sourceStillReferenced(primary);
-      AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio));
+      AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio),0,{streams:audio});
       if(separateAudio){
         const liveTracks=await ctx._connectLiveMultiStreamAudio(nativeUrl,audio,primary,ownsPrimary);
         if(!ownsPrimary()) return;
@@ -308,7 +308,7 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
         return true;
       }))
         .catch(error=>{if(ownsPrimary())console.warn('來源波形交接失敗:',error);});
-      AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio));
+      AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio),0,{streams:audio});
       ctx.activeSource='video';
       if(res.previewMix)ctx._startPreviewMix(primary);
       // 混音器立即顯示「準備中」推桿
@@ -343,8 +343,8 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
             for(let i=0;i<chs.length;i++){
               const el=els[i]; if(!el) continue;
               const node=AudioEngine.createMediaElementSource(el);
-              const g=AudioEngine.createGain(); node.connect(g); AudioEngine.connectToMaster(g);
-              const tr=self.bindTrackRouting({id:'el'+i,name:chs[i].label||('音軌 '+(i+1)),kind:'element',source:'video',el,gain:g,muted:!!primary?.muted,solo:false,volume:1,file:chs[i].file},primary,descriptors[i],i);
+              const out=AudioEngine.createTrackMonitorOutput(); node.connect(out.gain);
+              const tr=self.bindTrackRouting({id:'el'+i,name:chs[i].label||('音軌 '+(i+1)),kind:'element',source:'video',el,gain:out.gain,gainL:out.gainL,gainR:out.gainR,muted:!!primary?.muted,solo:false,volume:1,file:chs[i].file},primary,descriptors[i],i);
               self.attachMeter(tr,node); incoming.push(tr);
               if(self.pendingChannels[i]) self.pendingChannels[i].ready=true;
             }
@@ -428,7 +428,7 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
     const primary=ctx._registerPrimary({ name:State.mediaName, path:p, web:{url:video.src,previewKind:'proxy'}, dur:State.duration||0, fps:info?.video?.fps||0 },projectRestore);
     loadedPrimary=primary;loadedFingerprint=clipSourceFingerprint(primary);
     const ownsPrimary=()=>owns()&&primaryCurrent();
-    AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio));
+    AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio),0,{streams:audio});
     ctx.activeSource='video';
     emit('duration:known');
 
@@ -458,8 +458,8 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
         for(let i=0;i<chs.length;i++){
           const el=els[i]; if(!el) continue;
           const node=AudioEngine.createMediaElementSource(el);
-          const g=AudioEngine.createGain(); node.connect(g); AudioEngine.connectToMaster(g);
-          const tr=ctx.bindTrackRouting({id:'el'+i,name:chs[i].label||('音軌 '+(i+1)),kind:'element',source:'video',el,gain:g,muted:!!primary?.muted,solo:false,volume:1,file:chs[i].file},primary,descriptors[i],i);
+          const out=AudioEngine.createTrackMonitorOutput(); node.connect(out.gain);
+          const tr=ctx.bindTrackRouting({id:'el'+i,name:chs[i].label||('音軌 '+(i+1)),kind:'element',source:'video',el,gain:out.gain,gainL:out.gainL,gainR:out.gainR,muted:!!primary?.muted,solo:false,volume:1,file:chs[i].file},primary,descriptors[i],i);
           ctx.attachMeter(tr,node); incoming.push(tr);
         }
         ctx._commitOriginalAudioTracks(primary,incoming);
@@ -599,7 +599,7 @@ export async function _loadViaMpv(ctx, p, info, projectRestore=null, intakeToken
     // An explicit composition can request picture-only work while the
     // waveform-first background job is still reading a long source.
     ctx._deferredPrimaryProxy={path:p,duration:dur,primary};
-    AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio));
+    AudioPipeline.registerSource(primary,probeAudioChannelDescriptors(audio),0,{streams:audio});
 
     emit('mpv:refreshSubs'); // 把目前字幕餵給 mpv
 

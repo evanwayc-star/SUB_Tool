@@ -112,6 +112,13 @@ function descriptorOf(document = {}) {
       streamIndex: stream.index,
       codec: stream.codec_name || '',
       channels: Math.max(1, Math.floor(finiteNumber(stream.channels, 1))),
+      ...(typeof stream.channel_layout === 'string' && stream.channel_layout ? { channelLayout: stream.channel_layout } : {}),
+      ...(stream.disposition?.hearing_impaired || stream.disposition?.visual_impaired ? {
+        disposition: {
+          ...(stream.disposition.hearing_impaired ? { hearing_impaired: 1 } : {}),
+          ...(stream.disposition.visual_impaired ? { visual_impaired: 1 } : {}),
+        },
+      } : {}),
       ...(Number.isFinite(Number(video?.start_time)) && Number.isFinite(Number(stream.start_time))
         ? { startOffset: Number(stream.start_time) - Number(video.start_time) } : {}),
       lang: stream.tags?.language || stream.tags?.LANGUAGE || '',

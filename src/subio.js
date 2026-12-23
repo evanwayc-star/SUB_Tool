@@ -1,4 +1,4 @@
-import { State, IS_DESKTOP, DESK, setFps, snapFps, getFpsRevision, newTrack, syncTrackCount, newId, deselect } from './state.js';
+import { State, IS_DESKTOP, DESK, setFps, snapFps, getFpsRevision, newTrack, syncTrackCount, newId, deselect, setSelection } from './state.js';
 import { $, isTextEntry } from './dom.js';
 import { secToEncore, encoreToSec, snapTimeToFrame, getExactFps, fmtClock } from './time.js';
 import { setStatus, showToast, openModal, closeModal } from './ui.js';
@@ -10,12 +10,14 @@ import { emit } from './events.js';
 import { prepareSubtitleFileExport } from './subtitle-file-export.js';
 import { Seq } from './sequence.js';
 import { AudioRouting } from './audio-routing.js';
-import { applyDeliveryAudioSpec, createDeliveryAudioSpec, normalizeDeliverySplitMode, planExportSegments, toggleDelivery51Downmix, videoExportCapability } from './export-job-engine.js';
+import { applyDeliveryAudioSpec, createDeliveryAudioSpec, normalizeDeliverySplitMode, planExportSegments, toggleDelivery51Downmix, toggleDeliveryDownmix, videoExportCapability } from './export-job-engine.js';
+import audioGroups from '../shared/audio-groups.cjs';
+const { audioLanguageLabel, isDownmixLayout, layoutOutputWidth, normalizeAudioLanguage, uiChannelLabels } = audioGroups;
 import { buildExportSnapshot } from './delivery-job.js';
 import { anySourceSolo, sourceTrackAudible } from './project-audio.js';
 import { DELIVERY_FRAME_RATES, normalizeDeliveryFrameRate } from '../shared/delivery-frame-rate.cjs';
-import { deliverySizeLabel, MP3_BITRATES, normalizeMp3Kbps, DELIVERY_FORMAT_OPTIONS, getDeliveryFormatPreset, isAudioDeliveryFormat, normalizeDeliveryPresetAudio, bdVideoMode, availableBdVideoModes } from '../shared/delivery-formats.cjs';
-import { createDeliveryList, deliveryResolution, formatSplitDeliveryName, projectTagFrom } from './delivery-list.js';
+import { deliverySizeLabel, estimateDeliveryBytes, MP3_BITRATES, normalizeMp3Kbps, DELIVERY_FORMAT_OPTIONS, getDeliveryFormatPreset, isAudioDeliveryFormat, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem, bdVideoMode, availableBdVideoModes, XDCAM_VIDEO_MODES, xdcamVideoMode } from '../shared/delivery-formats.cjs';
+import { createDeliveryList, deliveryResolution, extensionFor, formatSplitDeliveryName, projectTagFrom } from './delivery-list.js';
 import { deliveryEstimateDimensions } from '../shared/delivery-resolution.cjs';
 import { createDeliverySubmission, freezeExportSubmission, burnedSubtitleTrackNames, subtitleCuesForSubmission, exportSourceError, formatOverwriteConfirmation } from './delivery-submission.js';
 import { requestConfirmation } from './confirmation-dialog.js';
@@ -28,6 +30,13 @@ import { buildSubtitleImportPlan } from './project-intake-engine.js';
 import { Project } from './project.js';
 import { projectCanvasSize } from './project-canvas.js';
 import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
+import {
+  buildSubtitleGroups,
+  findSubtitleGroupByIndices,
+  resolveSubtitleTrackMeta,
+  selectAudioStreamsForLanguage,
+  shouldShowTimelineSubtitleGroups,
+} from './subtitle-groups.js';
 
 function showFpsConvertDialog() {
   const tkIdx = State.listTrack;
@@ -122,44 +131,113 @@ function showExportDialog() {
 
   const sec = (title, body) => `<fieldset class="subtitle-export-section"><legend>${title}</legend>${body}</fieldset>`;
   const cb = (attrs, label) => `<label class="subtitle-export-option"><input type="checkbox" ${attrs}><span>${label}</span></label>`;
+  const showStructuredGroups = showTrackChoices && shouldShowTimelineSubtitleGroups(tracks);
+  const trackGroups = showStructuredGroups ? buildSubtitleGroups(tracks) : null;
 
   let html = hasSubtitles ? sec('字幕格式',
     [['encore', 'Adobe Encore (.txt)', true, false], ['srt', 'SRT (.srt)', false, true], ['ass', 'ASS (.ass)', false, true], ['txt', '純文字 (.txt)', false, false], ['xlsx', 'Excel (.xlsx)', false, false]]
       .map(([v, l, d, supportMerge]) => {
         let row = cb(`data-fmt="${v}"${d ? ' checked' : ''}`, escapeHTML(l));
         if (supportMerge && showTrackChoices) {
+          const grpMergeOpt = showStructuredGroups && trackGroups.groups.some(g => g.trackIndices.length >= 2)
+            ? cb(`id="merge_grp_${v}" aria-label="將 ${v.toUpperCase()} 依語言分組各自合成單檔"`, '依語言分組合成')
+            : '';
           row = `<div class="subtitle-export-format-row">
             ${row}
-            ${cb(`id="merge_${v}" aria-label="將 ${v.toUpperCase()} 合成單一檔案"`, '合成單一檔案')}
+            <div class="subtitle-export-merge-opts">
+              ${grpMergeOpt}
+              ${cb(`id="merge_${v}" aria-label="將 ${v.toUpperCase()} 合成單一檔案"`, '合成單一檔案')}
+            </div>
           </div>`;
         }
         return row;
       }).join('')) : '';
 
-  if (showTrackChoices)
-    html += sec('字幕軌道',
-      tracks.map((tk, i) => {
-        const count = State.cues.filter(c => (c.track || 0) === i).length;
-        return cb(`data-tk="${i}"${count > 0 ? ' checked' : ''}`, `${escapeHTML(tk.name)} <span class="subtitle-export-count">(${count} 條)</span>`);
-      }).join(''));
+  if (showTrackChoices) {
+    const renderTrackCb = (tk, i) => {
+      const count = State.cues.filter(c => (c.track || 0) === i).length;
+      const grpAttr = trackGroups?.groups.find(g => g.trackIndices.includes(i));
+      return cb(`data-tk="${i}"${grpAttr ? ` data-in-subgrp="${escapeHTML(grpAttr.name)}"` : ''}${count > 0 ? ' checked' : ''}`, `${escapeHTML(tk.name)} <span class="subtitle-export-count">(${count} 條)</span>`);
+    };
+    if (showStructuredGroups) {
+      const groupedHtml = trackGroups.groups.map(grp => {
+        const membersWithCues = grp.trackIndices.filter(idx => State.cues.some(c => (c.track || 0) === idx));
+        const grpChecked = membersWithCues.length > 0 && membersWithCues.length === grp.trackIndices.length
+          || (membersWithCues.length > 0);
+        return `<div class="subtitle-export-grp-box">
+          <label class="subtitle-export-grp-head"><input type="checkbox" data-subgrp="${escapeHTML(grp.name)}"${grpChecked ? ' checked' : ''}><span><b>${escapeHTML(grp.name)}</b> <span class="subtitle-export-count">（${grp.trackIndices.length} 軌${grp.metaLabel ? ` · ${escapeHTML(grp.metaLabel)}` : ''}）</span></span></label>
+          <div class="subtitle-export-grp-members">${grp.trackIndices.map(idx => renderTrackCb(tracks[idx], idx)).join('')}</div>
+        </div>`;
+      }).join('');
+      const ungroupedHtml = trackGroups.ungrouped.length
+        ? `<div class="subtitle-export-grp-box">${trackGroups.ungrouped.map(({ track, trackIndex }) => renderTrackCb(track, trackIndex)).join('')}</div>`
+        : '';
+      html += sec('字幕軌道', groupedHtml + ungroupedHtml);
+    } else {
+      html += sec('字幕軌道', tracks.map((tk, i) => renderTrackCb(tk, i)).join(''));
+    }
+  }
 
   if (State.notes.length)
     html += sec(`備註（${State.notes.length} 條）`,
       cb('id="expNotesEdius"', 'Edius 格式') + cb(`id="expNotesGeneral"${hasSubtitles ? '' : ' checked'}`, '一般格式'));
 
   html = `<div class="subtitle-export-dialog"><div class="subtitle-export-sections">${html}</div><p id="subtitleExportSummary" class="subtitle-export-summary" role="status" aria-live="polite"></p></div>`;
+  const syncGroupParentCheckboxes = () => {
+    document.querySelectorAll('.subtitle-export-dialog input[data-subgrp]').forEach(grpInput => {
+      const gName = grpInput.dataset.subgrp;
+      const members = [...document.querySelectorAll(`.subtitle-export-dialog input[data-tk][data-in-subgrp="${CSS.escape(gName)}"]`)];
+      if (!members.length) return;
+      const checkedCount = members.filter(m => m.checked).length;
+      grpInput.checked = checkedCount === members.length;
+      grpInput.indeterminate = checkedCount > 0 && checkedCount < members.length;
+    });
+  };
+  const predictSubtitleFileCount = (checkedFormats, checkedTrackIdx, notesCount) => {
+    const nonEmptyIdx = checkedTrackIdx.filter(idx => State.cues.some(c => (c.track || 0) === idx));
+    if (!nonEmptyIdx.length) return notesCount;
+    let total = notesCount;
+    const nonEmptySet = new Set(nonEmptyIdx);
+    for (const fmt of checkedFormats) {
+      if (fmt === 'xlsx') {
+        total += 1;
+      } else if (document.getElementById(`merge_${fmt}`)?.checked) {
+        total += 1;
+      } else if (document.getElementById(`merge_grp_${fmt}`)?.checked && trackGroups?.groups.length) {
+        let covered = 0;
+        for (const grp of trackGroups.groups) {
+          const hits = grp.trackIndices.filter(idx => nonEmptySet.has(idx));
+          if (hits.length) { total += 1; covered += hits.length; }
+        }
+        total += Math.max(0, nonEmptyIdx.length - covered);
+      } else {
+        total += nonEmptyIdx.length;
+      }
+    }
+    return total;
+  };
   const updateSummary = () => {
     if (!session.isCurrent()) return;
     for (const format of ['srt', 'ass']) {
-      const merge=document.getElementById(`merge_${format}`);
-      if(merge) merge.disabled=!document.querySelector(`.subtitle-export-dialog [data-fmt="${format}"]`)?.checked;
+      const fmtOn = !!document.querySelector(`.subtitle-export-dialog [data-fmt="${format}"]`)?.checked;
+      const merge = document.getElementById(`merge_${format}`);
+      const mergeGrp = document.getElementById(`merge_grp_${format}`);
+      if (merge) merge.disabled = !fmtOn;
+      if (mergeGrp) mergeGrp.disabled = !fmtOn;
     }
-    const formats = document.querySelectorAll('.subtitle-export-dialog [data-fmt]:checked').length;
-    const selectedTracks = showTrackChoices ? document.querySelectorAll('.subtitle-export-dialog [data-tk]:checked').length : tracks.length;
+    syncGroupParentCheckboxes();
+    const checkedFmtEls = [...document.querySelectorAll('.subtitle-export-dialog [data-fmt]:checked')];
+    const formats = checkedFmtEls.length;
+    const checkedTkIndices = showTrackChoices
+      ? [...document.querySelectorAll('.subtitle-export-dialog [data-tk]:checked')].map(el => Number(el.dataset.tk))
+      : tracks.map((_, idx) => idx);
+    const selectedTracks = checkedTkIndices.length;
     const notes = Number(!!$('expNotesEdius')?.checked) + Number(!!$('expNotesGeneral')?.checked);
+    const predictedFiles = formats ? predictSubtitleFileCount(checkedFmtEls.map(el => el.dataset.fmt), checkedTkIndices, notes) : notes;
     $('subtitleExportSummary').textContent = [
       ...(formats ? [`${formats} 種字幕格式`, `${selectedTracks} 個字幕軌道`] : []),
       ...(notes ? [`${notes} 種備註格式`] : []),
+      ...(formats && predictedFiles > 0 ? [`預計 ${predictedFiles} 個檔案`] : []),
     ].join(' · ') || '尚未選擇輸出格式';
   };
   const session = openModal('匯出字幕與備註', html, [
@@ -168,7 +246,10 @@ function showExportDialog() {
         if (!current()) return;
         const fmts = document.querySelectorAll('[data-fmt]');
         for (let i = 0; i < fmts.length; i++) fmts[i].checked = (fmts[i].getAttribute('data-fmt') === 'encore');
-        for (const format of ['srt', 'ass']) { const merge=document.getElementById(`merge_${format}`); if(merge) merge.checked=false; }
+        for (const format of ['srt', 'ass']) {
+          const merge=document.getElementById(`merge_${format}`); if(merge) merge.checked=false;
+          const mergeGrp=document.getElementById(`merge_grp_${format}`); if(mergeGrp) mergeGrp.checked=false;
+        }
         const tks = document.querySelectorAll('[data-tk]');
         for (let i = 0; i < tks.length; i++) {
           const idx = Number(tks[i].getAttribute('data-tk'));
@@ -207,6 +288,7 @@ function showExportDialog() {
       const committed=History.committedSnapshot();
       const canvas=projectCanvasSize({...State,projectCanvas:committed.projectCanvas});
       const mergeFormats=fmts.filter(fmt=>document.getElementById(`merge_${fmt}`)?.checked);
+      const groupMergeFormats=fmts.filter(fmt=>!mergeFormats.includes(fmt) && document.getElementById(`merge_grp_${fmt}`)?.checked);
       const noteFormats=[...(notesE?['edius']:[]),...(notesG?['general']:[])];
       if (fmts.includes('ass') && !fontsReady()) {
         const fontTask = loadFonts();
@@ -222,7 +304,7 @@ function showExportDialog() {
           cues:snapshotProvisionalCueEnds(committed.cues,{fps:committed.fps,dropFrame:committed.dropFrame,
             duration:snapshotTimelineDuration(committed,State.duration)}),
         },{formats:fmts,trackIndices:tks,includeTrackNames:showTrackChoices,
-          mergeFormats,noteFormats,
+          mergeFormats,groupMergeFormats,noteFormats,
         });
       } catch (error) {
         const message = error?.message || '無法產生字幕匯出檔案';
@@ -244,7 +326,24 @@ function showExportDialog() {
       }
     }
   }, { label: '取消', act: () => session.close() }], { width: 'min(680px,94vw)' });
-  document.querySelectorAll('.subtitle-export-dialog input').forEach(input => input.addEventListener('change', updateSummary));
+  document.querySelectorAll('.subtitle-export-dialog input[data-subgrp]').forEach(grpInput => {
+    grpInput.addEventListener('change', () => {
+      const gName = grpInput.dataset.subgrp;
+      document.querySelectorAll(`.subtitle-export-dialog input[data-tk][data-in-subgrp="${CSS.escape(gName)}"]`).forEach(m => {
+        m.checked = grpInput.checked;
+      });
+      updateSummary();
+    });
+  });
+  for (const format of ['srt', 'ass']) {
+    const merge = document.getElementById(`merge_${format}`);
+    const mergeGrp = document.getElementById(`merge_grp_${format}`);
+    if (merge && mergeGrp) {
+      merge.addEventListener('change', () => { if (merge.checked) mergeGrp.checked = false; updateSummary(); });
+      mergeGrp.addEventListener('change', () => { if (mergeGrp.checked) merge.checked = false; updateSummary(); });
+    }
+  }
+  document.querySelectorAll('.subtitle-export-dialog input:not([data-subgrp])').forEach(input => input.addEventListener('change', updateSummary));
   updateSummary();
 }
 
@@ -311,7 +410,95 @@ function _mixerSummary() {
   return `：目前 <b>${audible}</b>/${total} 條聲道會發聲`;
 }
 
-import { validateSubtitlesBeforeExport } from './subtitle-audit.js';
+const DELIVERY_FORMAT_GROUPS = [
+  { label: '通用影片與母帶', formats: new Set(['prores', 'h264']) },
+  { label: '純音訊', formats: new Set(['wav', 'mp3']) },
+  { label: '廣電與光碟固定規格', formats: new Set(['xdcam-hd50', 'dvd-iso', 'bd-iso', 'mod-fhd']) },
+  { label: '航空交付規格', formats: new Set(['airline-dmpes', 'airline-dmpes-4m', 'airline-exw']) },
+];
+
+function renderDeliveryFormatOptionsHtml(selectedFormat, { hasProjectAudio, audioOnly, projectFps }) {
+  const renderOpt = option => {
+    const disabled = (isAudioDeliveryFormat(option.format) ? !hasProjectAudio : audioOnly)
+      || (option.format === 'bd-iso' && availableBdVideoModes(projectFps).length === 0);
+    return `<option value="${option.format}" ${selectedFormat === option.format ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${option.label}</option>`;
+  };
+  const grouped = new Set();
+  const groupsHtml = DELIVERY_FORMAT_GROUPS.map(grp => {
+    const opts = DELIVERY_FORMAT_OPTIONS.filter(opt => grp.formats.has(opt.format));
+    opts.forEach(opt => grouped.add(opt.format));
+    return opts.length ? `<optgroup label="${escapeHTML(grp.label)}">${opts.map(renderOpt).join('')}</optgroup>` : '';
+  }).join('');
+  const ungroupedHtml = DELIVERY_FORMAT_OPTIONS.filter(opt => !grouped.has(opt.format)).map(renderOpt).join('');
+  return groupsHtml + ungroupedHtml;
+}
+
+function pairStreamsForDeliveryFormat(projectStreams, language, format) {
+  const preset = getDeliveryFormatPreset(format);
+  const supportsMulti = format !== 'mp3' && (!preset || preset.kind === 'mxf' || preset.kind === 'disc');
+  const adaptForDisc = list => (preset?.kind === 'disc'
+    ? list.map(s => (s?.layout === '7.1' ? { ...structuredClone(s), layout: 'surround51From71' } : structuredClone(s)))
+    : structuredClone(list));
+  if (supportsMulti) {
+    const withMe = adaptForDisc(selectAudioStreamsForLanguage(projectStreams, language, { includeMe: true }));
+    const withoutMe = adaptForDisc(selectAudioStreamsForLanguage(projectStreams, language, { includeMe: false }));
+    if (!withoutMe.length) return [];
+    if (withMe.length > withoutMe.length && !deliveryPresetAudioProblem(format, { streams: withMe })) {
+      return withMe;
+    }
+    return withoutMe;
+  }
+  const candidates = selectAudioStreamsForLanguage(projectStreams, language, { includeMe: false });
+  if (!candidates.length) return [];
+  const stereoDirect = candidates.find(s => ['stereo', 'stereoFrom51', 'stereoFrom71', 'stereoFrom21', 'stereoLtRt'].includes(s?.layout));
+  if (stereoDirect) {
+    const copy = structuredClone(stereoDirect);
+    if (copy.layout === 'stereoLtRt' && preset) copy.layout = 'stereo';
+    return [copy];
+  }
+  const surround51 = candidates.find(s => s?.layout === '5.1');
+  if (surround51) return [{ ...structuredClone(surround51), layout: 'stereoFrom51' }];
+  const surround71 = candidates.find(s => s?.layout === '7.1');
+  if (surround71) return [{ ...structuredClone(surround71), layout: 'stereoFrom71' }];
+  const surround21 = candidates.find(s => s?.layout === '2.1');
+  if (surround21) return [{ ...structuredClone(surround21), layout: 'stereoFrom21' }];
+  return [structuredClone(candidates[0])];
+}
+
+function buildPairedAudioSpec(audioProject, row, matchedStreams) {
+  const audioSpec = createDeliveryAudioSpec(audioProject, row);
+  const candidates = Array.isArray(audioSpec.availableBuses) && audioSpec.availableBuses.length
+    ? audioSpec.availableBuses
+    : (audioSpec.buses || []);
+  const byId = new Map(candidates.map(bus => [String(bus.id), bus]));
+  const seen = new Set();
+  const buses = [];
+  for (const stream of matchedStreams) {
+    for (const id of stream?.busIds || []) {
+      const key = String(id);
+      if (!seen.has(key) && byId.has(key)) {
+        seen.add(key);
+        buses.push(structuredClone(byId.get(key)));
+      }
+    }
+  }
+  return {
+    ...audioSpec,
+    buses,
+    streams: structuredClone(matchedStreams),
+    ...(Array.isArray(audioSpec.wavBusIds) || row?.format === 'wav'
+      ? { wavBusIds: buses.map(bus => String(bus.id)) }
+      : {}),
+  };
+}
+
+function formatTotalBytesLabel(totalBytes) {
+  if (!(totalBytes > 0) || !Number.isFinite(totalBytes)) return '';
+  const [scale, unit] = totalBytes >= 1e9 ? [1e9, 'GB'] : totalBytes >= 1e6 ? [1e6, 'MB'] : [1e3, 'kB'];
+  return `合計預估約 ${Number((totalBytes / scale).toFixed(1))} ${unit}`;
+}
+
+import { collectSubtitleExportIssues } from './subtitle-audit.js';
 
 async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
   const ownsWorkspace = initialDraft?.ownsWorkspace || Project.captureWorkspaceOwnership();
@@ -321,22 +508,52 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
   if (!skipValidation) {
     const cpLenInput = $('cpLenInput');
     const wordLimit = cpLenInput && cpLenInput.value ? parseInt(cpLenInput.value, 10) : null;
-    const validationErrors = validateSubtitlesBeforeExport(wordLimit);
-    if (validationErrors.length > 0) {
+    const issues = collectSubtitleExportIssues(wordLimit);
+    if (issues.length > 0) {
       const html = `<div class="dlg-stack">
-        <p>字幕檢查發現以下問題：</p>
-        <ul style="max-height:200px;overflow-y:auto;background:var(--panel2);border:1px solid var(--border);padding:8px 12px 8px 24px;border-radius:6px;color:#fca5a5;font-size:12.5px;line-height:1.55;">
-          ${validationErrors.map(e => `<li>${e}</li>`).join('')}
+        <p>目前可見字幕軌發現以下 <b>${issues.length}</b> 項問題（點擊任一項目可直接跳轉至該句修正）：</p>
+        <ul class="ev-qc-issue-list">
+          ${issues.map((item, idx) => `<li><button type="button" class="ev-qc-jump-item" data-issue-idx="${idx}" title="點擊切換至「${escapeHTML(item.trackName)}」第 ${item.cueNumber} 句">${escapeHTML(item.message)}</button></li>`).join('')}
         </ul>
       </div>`;
-      
+
       openModal('匯出警告：字幕問題', html, [
+        { label: '開啟字幕檢查', className: 'mfoot-util mfoot-util-end', act: () => {
+          closeModal();
+          const btn = $('checkPanelBtn');
+          if (btn && !$('checkPanel')?.classList.contains('show')) btn.click();
+        }},
         { label: '取消', act: closeModal },
         { label: '繼續匯出', primary: true, enterDefault: true, act: () => {
-          closeModal();
+          closeModal({ committed: true });
           if (ownsWorkspace()) showExportVideoDialog({ ...initialDraft, ownsWorkspace }, true);
         }}
-      ], { width: '560px' });
+      ], { width: '600px' });
+      setTimeout(() => {
+        document.querySelectorAll('.ev-qc-jump-item').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const item = issues[Number(btn.dataset.issueIdx)];
+            if (!item) return;
+            closeModal();
+            if (!ownsWorkspace()) return;
+            if (State.listTrack !== item.trackIndex && State.tracks[item.trackIndex]) {
+              State.listTrack = item.trackIndex;
+              const sel = $('listTrackSel');
+              if (sel) sel.value = String(item.trackIndex);
+              emit('subtitle:trackChanged', { trackIndex: item.trackIndex });
+            }
+            if (item.cueId) {
+              setSelection({ kind: 'sub', ids: [item.cueId], primary: item.cueId });
+            }
+            if (typeof item.start === 'number' && Number.isFinite(item.start)) {
+              Media.seek(snapTimeToFrame(item.start, State.fps, State.dropFrame));
+              emit('playhead:align');
+            }
+            emit('render:all');
+            drawTimeline();
+          });
+        });
+      }, 0);
       return;
     }
   }
@@ -378,16 +595,25 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     segmentCount: initialSplitMode === 'full' ? 1 : segmentsForMode(initialSplitMode).length,
   });
 
+  const allSubGroups = buildSubtitleGroups(data.tracks || []);
+  const canBatchBySubGroups = !audioOnly && allSubGroups.groups.length >= 2;
+  const customRangeStartTc = secToEncore(data.timelineStart || 0, data.fps, data.dropFrame);
+  const customRangeEndTc = secToEncore((data.timelineStart || 0) + data.duration, data.fps, data.dropFrame);
+
   let html = `
     <div class="delivery-dialog">
       <div class="delivery-header">
         <div class="delivery-intro">
           <p class="delivery-source" title="${escapeHTML(data.mediaName || '未命名專案')}">來源：${escapeHTML(data.mediaName || '未命名專案')}</p>
           <div id="evOutputDuration" class="delivery-duration-pill" data-seconds="${data.duration}">
-            輸出時長 <b>${secToEncore(data.duration, data.fps, data.dropFrame)}</b>${data.hasCustomRange ? ' <span class="delivery-tag-custom">自訂範圍</span>' : ''}
+            輸出時長 <b>${secToEncore(data.duration, data.fps, data.dropFrame)}</b>${data.hasCustomRange ? ` <span class="delivery-tag-custom" title="自訂 In/Out 範圍：${customRangeStartTc} → ${customRangeEndTc}">自訂範圍</span>` : ''}
           </div>
+          ${data.hasCustomRange ? `<span class="delivery-range-detail" title="時間軸輸出範圍 In → Out">${customRangeStartTc} → ${customRangeEndTc}</span>` : ''}
         </div>
-        <button id="evAddRowBtn" type="button" class="delivery-add-btn">新增輸出項目</button>
+        <div class="delivery-header-actions">
+          ${canBatchBySubGroups ? `<button id="evBatchLangBtn" type="button" class="delivery-batch-btn" title="依首列格式與資料夾，自動為 ${allSubGroups.groups.length} 組字幕語言建立交付列並配對對應語音與 M&E">依字幕分組建立 ${allSubGroups.groups.length} 語列</button>` : ''}
+          <button id="evAddRowBtn" type="button" class="delivery-add-btn">新增輸出項目</button>
+        </div>
       </div>
       <div class="delivery-split-panel" role="group" aria-label="匯出拆檔方式">
         <div class="delivery-split-head">
@@ -400,9 +626,9 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
         </div>
         <div id="evSplitPreview" class="delivery-split-preview" hidden></div>
       </div>
-      <div class="delivery-list-heading"><span>輸出項目</span><span id="evRowCount" aria-live="polite"></span></div>
+      <div class="delivery-list-heading"><span>輸出項目</span><span class="delivery-list-stats"><span id="evTotalSize" class="delivery-total-size"></span><span id="evRowCount" aria-live="polite"></span></span></div>
       <div id="evRowsContainer" class="delivery-rows"></div>
-      <div id="evConflictMsg" class="delivery-conflict-banner" role="status" aria-live="polite"></div>
+      <div id="evConflictMsg" class="delivery-conflict-banner" role="alert" aria-live="assertive"></div>
     </div>
   `;
 
@@ -432,6 +658,19 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     return `實際輸出檔名：${first} ～ ${last}`;
   }
 
+  function estimatedBytesForRow(row) {
+    const audioPlan = data.audioPlan && {
+      buses: (row.format === 'wav' && row.wavBusIds) || row.audioBuses || data.audioPlan.buses,
+      streams: row.audioPlan?.streams ?? data.audioPlan.streams,
+    };
+    return estimateDeliveryBytes({
+      format: row.format, duration: effectiveExportDuration(), audioPlan,
+      fps: row.targetFps || data.fps, mp3Kbps: row.mp3Kbps,
+      ...deliveryEstimateDimensions({ format: row.format, canvasW: data.canvasW, canvasH: data.canvasH,
+        targetW: row.targetW, targetH: row.targetH, videoKbps: row.kbps }),
+    });
+  }
+
   function estimatedSize(row) {
     const audioPlan = data.audioPlan && {
       buses: (row.format === 'wav' && row.wavBusIds) || row.audioBuses || data.audioPlan.buses,
@@ -453,7 +692,8 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     const audioDelivery = isAudioDeliveryFormat(r.format);
     const preset = getDeliveryFormatPreset(r.format);
     const bdMode = r.format === 'bd-iso' ? bdVideoMode(r.targetFps) : null;
-    const displayMode = bdMode || preset;
+    const xdcamMode = r.format === 'xdcam-hd50' ? (xdcamVideoMode(r.targetFps, r.targetScan) || XDCAM_VIDEO_MODES[0]) : null;
+    const displayMode = bdMode || xdcamMode || preset;
     const customSize = !audioDelivery && !preset &&
       (r.targetW != null || (r.targetH > 0 && ![720,1080,2160].includes(r.targetH)));
     const sizeOption = customSize ? 'custom' : r.targetH;
@@ -461,79 +701,200 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     const ap = r.format === 'mp3' ? normalizeDeliveryPresetAudio(r.format, r.audioPlan) : r.audioPlan;
     let audioDesc = '依專案音軌順序';
     const streams = ap?.streams || ap?.groups;
+    const has71Stream = Array.isArray(streams) && streams.some(g => g?.layout === '7.1' && Array.isArray(g.busIds) && g.busIds.length === 8);
     const has51Stream = Array.isArray(streams) && streams.some(g => g?.layout === '5.1' && Array.isArray(g.busIds) && g.busIds.length === 6);
+    const has21Stream = Array.isArray(streams) && streams.some(g => g?.layout === '2.1' && Array.isArray(g.busIds) && g.busIds.length === 3);
     const hasDownmix51 = Array.isArray(streams) && streams.some(g => g?.layout === 'stereoFrom51' && Array.isArray(g.busIds) && g.busIds.length === 6);
-    const wavBusIds = isWav && !hasDownmix51 ? (Array.isArray(r.wavBusIds) ? r.wavBusIds
+    const hasDownmix71To20 = Array.isArray(streams) && streams.some(g => g?.layout === 'stereoFrom71' && Array.isArray(g.busIds) && g.busIds.length === 8);
+    const hasDownmix71To51 = Array.isArray(streams) && streams.some(g => g?.layout === 'surround51From71' && Array.isArray(g.busIds) && g.busIds.length === 8);
+    const hasDownmix21 = Array.isArray(streams) && streams.some(g => g?.layout === 'stereoFrom21' && Array.isArray(g.busIds) && g.busIds.length === 3);
+    const hasAnyDownmix = Array.isArray(streams) && streams.some(g => isDownmixLayout(g?.layout));
+    const wavPerGroup = isWav && ap?.wavPackagingMode === 'perGroup' && Array.isArray(streams) && streams.length > 1;
+    const proresDiscrete = r.format === 'prores' && ap?.proresAudioMode === 'discrete';
+    const xdcamDiscrete = r.format === 'xdcam-hd50';
+    const wavBusIds = isWav && !hasAnyDownmix && !wavPerGroup ? (Array.isArray(r.wavBusIds) ? r.wavBusIds
       : Array.isArray(r.audioBuses) ? r.audioBuses.map(bus => bus.id) : null) : null;
     if (wavBusIds) {
       const count=wavBusIds.length;
       audioDesc=count===1 ? '已設定 Mono（1 軌）'
         : count===2 ? '已設定 Stereo（2 軌）'
         : `已設定 ${count} 軌（依選擇順序）`;
-    } else if ((!isWav || hasDownmix51) && Array.isArray(streams)) {
+    } else if ((!isWav || hasAnyDownmix || wavPerGroup) && Array.isArray(streams)) {
       const gCounts = streams.map(g => {
-        if (g.layout === 'stereo' || g.layout === 'stereoLtRt') return '2.0';
-        if (g.layout === 'stereoFrom51') return '2.0（5.1 降混）';
-        if (g.layout === '5.1') return '5.1';
-        if (g.layout === 'mono') return '1.0';
-        return g.layout || '2.0';
+        const lang = g.language && g.language !== 'zxx' ? `-${audioLanguageLabel(g.language)}` : '';
+        if (g.layout === 'stereo' || g.layout === 'stereoLtRt') return `2.0${lang}`;
+        if (g.layout === '2.1') return `2.1${lang}`;
+        if (g.layout === 'stereoFrom21') return `2.0（2.1 降混）${lang}`;
+        if (g.layout === 'stereoFrom51') return `2.0（5.1 降混）${lang}`;
+        if (g.layout === 'stereoFrom71') return `2.0（7.1 降混）${lang}`;
+        if (g.layout === 'surround51From71') return `5.1（7.1 降混）${lang}`;
+        if (g.layout === '5.1') return `5.1${lang}`;
+        if (g.layout === '7.1') return `7.1${lang}`;
+        if (g.layout === 'mono') return `1.0${lang}`;
+        return (g.layout || '2.0') + lang;
       });
-      const tCount = streams.reduce((acc, g) => acc + (g.layout === '5.1' ? 6 : (g.layout === 'mono' ? 1 : 2)), 0);
+      const tCount = streams.reduce((acc, g) => acc + layoutOutputWidth(g.layout || 'stereo'), 0);
       audioDesc = gCounts.length ? `${gCounts.join(' + ')} (${tCount} 軌)` : '無';
+      if (proresDiscrete || xdcamDiscrete) audioDesc += ' · 離散單聲道';
+      if (wavPerGroup) audioDesc += ` · 依群組拆檔（共 ${streams.length} 檔）`;
     }
     if (r.format === 'mp3' && streams?.length === 1) {
       audioDesc = streams[0].layout === 'mono' ? 'Mono'
-        : (streams[0].layout === '5.1' || streams[0].layout === 'stereoFrom51') ? '5.1 降混為 Stereo' : 'Stereo';
+        : ['2.1', '5.1', '7.1'].includes(streams[0].layout) ? `${streams[0].layout} 降混為 Stereo`
+          : isDownmixLayout(streams[0].layout) ? '降混為 Stereo' : 'Stereo';
     }
     const projectBuses = data.audioProject?.buses || [];
     const busNames = new Map(projectBuses.map((bus, index) => [String(bus.id), `A${index + 1}`]));
     const busTag = id => busNames.get(String(id)) || '未指定';
-    const channelMapping = (ids, layout = '') => {
+    const channelMapping = (ids, layout = '', channelOrder = 'smpte') => {
       const labels = layout === 'stereo' ? ['左', '右']
         : layout === 'stereoLtRt' ? ['Lt', 'Rt']
-        : layout === '5.1' ? ['L', 'R', 'C', 'LFE', 'Ls', 'Rs']
+        : layout ? uiChannelLabels(layout, channelOrder, { short: true })
         : null;
       return ids.map((id, channel) =>
         `${labels?.[channel] || `Ch ${channel + 1}`} ← ${busTag(id)}`).join('、');
     };
     const downmixStreams = Array.isArray(streams)
-      ? streams.filter(stream => stream?.layout === 'stereoFrom51' && Array.isArray(stream.busIds) && stream.busIds.length === 6)
+      ? streams.filter(stream => isDownmixLayout(stream?.layout) && Array.isArray(stream.busIds) && stream.busIds.length)
       : [];
     if (wavBusIds?.length) {
       audioDesc += ` · ${channelMapping(wavBusIds, wavBusIds.length === 2 ? 'stereo' : '')}`;
-    } else if ((Array.isArray(r.audioBuses) || r.format === 'mp3') && streams?.length && !hasDownmix51) {
-      audioDesc += ` · ${streams.map(stream => channelMapping(stream.busIds || [], stream.layout)).join(' / ')}`;
-    } else if (hasDownmix51 && streams?.length) {
+    } else if ((Array.isArray(r.audioBuses) || r.format === 'mp3') && streams?.length && !hasAnyDownmix) {
+      audioDesc += ` · ${streams.map(stream => channelMapping(stream.busIds || [], stream.layout, stream.channelOrder)).join(' / ')}`;
+    } else if (hasAnyDownmix && streams?.length) {
       const otherMappings = streams
-        .filter(stream => stream?.layout !== 'stereoFrom51')
-        .map(stream => `${stream.name || stream.layout}：${channelMapping(stream.busIds || [], stream.layout)}`);
+        .filter(stream => !isDownmixLayout(stream?.layout))
+        .map(stream => `${stream.name || stream.layout}：${channelMapping(stream.busIds || [], stream.layout, stream.channelOrder)}`);
       if (otherMappings.length) audioDesc += ` · ${otherMappings.join(' / ')}`;
     }
     const downmixDetailHtml = downmixStreams.length ? `<div class="delivery-downmix-detail">${downmixStreams.map((stream, sIdx) => {
-      const [l, rBus, c, lfe, ls, rs] = stream.busIds.map(busTag);
-      const title = downmixStreams.length > 1 ? `<div class="delivery-downmix-title">${escapeHTML(stream.name || `音軌 ${sIdx + 1}`)}（5.1 → 2.0 降混）</div>` : '';
+      const b = stream.busIds.map(busTag);
+      const title = downmixStreams.length > 1 || stream.layout !== 'stereoFrom51'
+        ? `<div class="delivery-downmix-title">${escapeHTML(stream.name || `音軌 ${sIdx + 1}`)}（${stream.layout === 'surround51From71' ? '7.1 → 5.1 降混' : stream.layout === 'stereoFrom71' ? '7.1 → 2.0 降混' : stream.layout === 'stereoFrom21' ? '2.1 → 2.0 降混' : '5.1 → 2.0 降混'}）</div>` : '';
+      if (stream.layout === 'stereoFrom21') {
+        const [l, rBus, lfe] = b;
+        return `${title}
+          <div class="delivery-downmix-row"><span class="delivery-downmix-ch">左 (L)</span><span>← ${escapeHTML(l)}(L) 0dB ＋ ${escapeHTML(lfe)}(LFE) −6dB</span></div>
+          <div class="delivery-downmix-row"><span class="delivery-downmix-ch">右 (R)</span><span>← ${escapeHTML(rBus)}(R) 0dB ＋ ${escapeHTML(lfe)}(LFE) −6dB</span></div>`;
+      }
+      if (stream.layout === 'stereoFrom71') {
+        const [l, rBus, c, lfe, ch4, ch5, ch6, ch7] = b;
+        const sf = stream.channelOrder === 'sideFirst';
+        return `${title}
+          <div class="delivery-downmix-row"><span class="delivery-downmix-ch">左 (L)</span><span>← ${escapeHTML(l)}(L) 0dB ＋ ${escapeHTML(c)}(C) −3dB ＋ ${escapeHTML(lfe)}(LFE) −6dB ＋ ${escapeHTML(ch4)}(${sf?'Lss':'Lb'}) −6dB ＋ ${escapeHTML(ch6)}(${sf?'Lrs':'Ls'}) −6dB</span></div>
+          <div class="delivery-downmix-row"><span class="delivery-downmix-ch">右 (R)</span><span>← ${escapeHTML(rBus)}(R) 0dB ＋ ${escapeHTML(c)}(C) −3dB ＋ ${escapeHTML(lfe)}(LFE) −6dB ＋ ${escapeHTML(ch5)}(${sf?'Rss':'Rb'}) −6dB ＋ ${escapeHTML(ch7)}(${sf?'Rrs':'Rs'}) −6dB</span></div>`;
+      }
+      if (stream.layout === 'surround51From71') {
+        const [l, rBus, c, lfe, ch4, ch5, ch6, ch7] = b;
+        const sf = stream.channelOrder === 'sideFirst';
+        return `${title}
+          <div class="delivery-downmix-row"><span class="delivery-downmix-ch">L/R/C/LFE</span><span>← ${escapeHTML(l)} / ${escapeHTML(rBus)} / ${escapeHTML(c)} / ${escapeHTML(lfe)} (0 dB 直通)</span></div>
+          <div class="delivery-downmix-row"><span class="delivery-downmix-ch">Ls / Rs</span><span>← ${escapeHTML(ch4)}(${sf?'Lss':'Lb'})＋${escapeHTML(ch6)}(${sf?'Lrs':'Ls'}) (−3 dB) ／ ${escapeHTML(ch5)}(${sf?'Rss':'Rb'})＋${escapeHTML(ch7)}(${sf?'Rrs':'Rs'}) (−3 dB)</span></div>`;
+      }
+      const [l, rBus, c, lfe, ls, rs] = b;
       return `${title}
         <div class="delivery-downmix-row"><span class="delivery-downmix-ch">左 (L)</span><span>← ${escapeHTML(l)}(L) 0dB ＋ ${escapeHTML(c)}(C) −3dB ＋ ${escapeHTML(lfe)}(LFE) −6dB ＋ ${escapeHTML(ls)}(Ls) −3dB</span></div>
         <div class="delivery-downmix-row"><span class="delivery-downmix-ch">右 (R)</span><span>← ${escapeHTML(rBus)}(R) 0dB ＋ ${escapeHTML(c)}(C) −3dB ＋ ${escapeHTML(lfe)}(LFE) −6dB ＋ ${escapeHTML(rs)}(Rs) −3dB</span></div>`;
     }).join('')}<div class="delivery-downmix-limit">防爆音：4× 超取樣 −1.0 dBTP 真峰值限制（LFE 均分左右、低於上限不壓縮）${r.format === 'mod-fhd' ? ' · MOD 另依 −12 dBTP／−18 LUFS 規範' : ''}</div></div>` : '';
-    const downmixBtnHtml = has51Stream
-      ? `<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-downmix="1" title="將 5.1 降混為 2.0：L/R 0 dB、C/Ls/Rs −3 dB、LFE −6 dB 均分左右，並套用 −1.0 dBTP 真峰值限制防爆音">5.1 → 2.0 降混</button>`
-      : hasDownmix51
-        ? `<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-downmix="0" title="還原為原始 5.1（6 聲道）輸出">改回 5.1</button>`
-        : '';
+
+    const downmixBtns = [];
+    if (has71Stream) {
+      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-from="7.1" data-to="surround51From71" title="將 7.1 降混為 5.1（DVD / BD AC-3 適用）">7.1 → 5.1 降混</button>`);
+      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-from="7.1" data-to="stereoFrom71" title="將 7.1 降混為 2.0（LFE −6 dB 均分、側後環繞各 −6 dB）">7.1 → 2.0 降混</button>`);
+    } else if (hasDownmix71To51) {
+      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-from="surround51From71" data-to="7.1" title="還原為原始 7.1（8 聲道）輸出">改回 7.1</button>`);
+    } else if (hasDownmix71To20) {
+      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-from="stereoFrom71" data-to="7.1" title="還原為原始 7.1（8 聲道）輸出">改回 7.1</button>`);
+    }
+    if (has51Stream) {
+      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-downmix="1" data-from="5.1" data-to="stereoFrom51" title="將 5.1 降混為 2.0：L/R 0 dB、C/Ls/Rs −3 dB、LFE −6 dB 均分左右，並套用 −1.0 dBTP 真峰值限制防爆音">5.1 → 2.0 降混</button>`);
+    } else if (hasDownmix51) {
+      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-downmix="0" data-from="stereoFrom51" data-to="5.1" title="還原為原始 5.1（6 聲道）輸出">改回 5.1</button>`);
+    }
+    if (has21Stream) {
+      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-from="2.1" data-to="stereoFrom21" title="將 2.1 降混為 2.0（LFE −6 dB 均分左右）">2.1 → 2.0 降混</button>`);
+    } else if (hasDownmix21) {
+      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-from="stereoFrom21" data-to="2.1" title="還原為原始 2.1（3 聲道）輸出">改回 2.1</button>`);
+    }
+    const downmixBtnHtml = downmixBtns.join('');
+
+    const subSel = r.subtitleSelection;
+    const allTracks = data.tracks || [];
+    const subGroupSummary = buildSubtitleGroups(allTracks);
+    const showGroupOpts = subGroupSummary.groups.length >= 2
+      || subGroupSummary.groups.some(g => g.trackIndices.length >= 2 || g.hasManualMember);
+    const matchedGroup = Array.isArray(subSel) ? findSubtitleGroupByIndices(allTracks, subSel) : null;
+    const subSelVal = subSel === 'none' ? 'none'
+      : (Array.isArray(subSel) && subSel.length
+        ? (matchedGroup && showGroupOpts ? `group:${matchedGroup.name}`
+          : (subSel.length === 1 ? `track:${subSel[0]}` : 'custom'))
+        : 'visible');
+    const groupOptsHtml = showGroupOpts
+      ? `<optgroup label="整組字幕（含對白／字卡／歌詞）">${subGroupSummary.groups.map(grp =>
+        `<option value="${escapeHTML(`group:${grp.name}`)}" ${subSelVal === `group:${grp.name}` ? 'selected' : ''}>整組：${escapeHTML(grp.name)}（${grp.trackIndices.length} 軌${grp.metaLabel ? ` · ${escapeHTML(grp.metaLabel)}` : ''}）</option>`
+      ).join('')}</optgroup>`
+      : '';
+    const customSelectedOptHtml = subSelVal === 'custom'
+      ? `<option value="custom" selected>自訂多軌（已選 ${subSel.length} 軌：${escapeHTML(subSel.slice(0, 2).map(idx => allTracks[idx]?.name || `軌道 ${idx + 1}`).join('、'))}${subSel.length > 2 ? '…' : ''}）</option>`
+      : '';
+    const trackOpts = allTracks.map((t, tkIdx) => {
+      const resolved = resolveSubtitleTrackMeta(t);
+      const lang = resolved.audioLanguage && resolved.subtitleLanguage && resolved.audioLanguage !== resolved.subtitleLanguage
+        ? ` [${audioLanguageLabel(resolved.subtitleLanguage)}/${audioLanguageLabel(resolved.audioLanguage)}音]`
+        : (t?.language ? ` [${audioLanguageLabel(t.language)}]` : '');
+      return `<option value="track:${tkIdx}" ${subSelVal === `track:${tkIdx}` ? 'selected' : ''}>僅燒錄：${escapeHTML(t?.name || `軌道 ${tkIdx + 1}`)}${escapeHTML(lang)}</option>`;
+    }).join('');
+    const multiPickOptHtml = allTracks.length > 1
+      ? '<option value="__pick_multi__">自訂多選字幕軌…</option>'
+      : '';
+    const selectedAudioLang = matchedGroup?.effectiveAudioLanguage
+      || (Array.isArray(subSel) && subSel.length === 1 ? resolveSubtitleTrackMeta(allTracks[subSel[0]]).effectiveAudioLanguage : '');
+    const projectStreamsForPair = data.audioProject?.exportLayout?.streams || [];
+    const pairableStreams = selectedAudioLang
+      ? pairStreamsForDeliveryFormat(projectStreamsForPair, selectedAudioLang, r.format)
+      : [];
+    const normalizedTargetLang = normalizeAudioLanguage(selectedAudioLang || '');
+    const activeNonMeLangs = (!audioDelivery && subSel !== 'none' && normalizedTargetLang && Array.isArray(streams))
+      ? [...new Set(streams
+          .filter(s => s && !String(s.role || '').endsWith('ME') && s.language && s.language !== 'zxx')
+          .map(s => normalizeAudioLanguage(s.language))
+          .filter(Boolean))]
+      : [];
+    const hasLangMismatch = activeNonMeLangs.length > 0 && !activeNonMeLangs.includes(normalizedTargetLang);
+    const mismatchHtml = hasLangMismatch
+      ? `<span class="delivery-lang-mismatch" role="status" title="目前燒錄字幕對應「${escapeHTML(audioLanguageLabel(normalizedTargetLang))}」發音，但輸出音訊為「${escapeHTML(activeNonMeLangs.map(audioLanguageLabel).join('／'))}」">語言未配對：字幕為${escapeHTML(audioLanguageLabel(normalizedTargetLang))}音，音訊為${escapeHTML(activeNonMeLangs.map(audioLanguageLabel).join('／'))}</span>`
+      : '';
+    const pairBtnHtml = pairableStreams.length
+      ? `<button type="button" class="ev-pair-audio-btn delivery-btn-audio${hasLangMismatch ? ' is-attention' : ''}" data-idx="${i}" data-lang="${escapeHTML(selectedAudioLang)}" title="將此項目的輸出音軌切換為「${escapeHTML(audioLanguageLabel(selectedAudioLang))}」對應音軌（${escapeHTML(pairableStreams.map(s => s.name || s.layout).join(' + '))}）">配對${escapeHTML(audioLanguageLabel(selectedAudioLang))}音軌</button>`
+      : '';
+    const editMultiSubBtnHtml = subSelVal === 'custom'
+      ? `<button type="button" class="ev-sub-custom-btn delivery-btn-audio" data-idx="${i}" title="重新勾選此項目要燒錄的多條字幕軌">選軌</button>`
+      : '';
+    const subtitleSelectHtml = `<label class="delivery-sub-picker delivery-sub-chip" title="獨立指定此交付項目要燒錄的字幕分組或軌道（支援整組對白／字卡／歌詞、多選軌或無字乾淨版）">
+      <span class="delivery-options-label">字幕</span>
+      <select class="ev-sub-sel delivery-select" data-idx="${i}">
+        <option value="visible" ${subSelVal === 'visible' ? 'selected' : ''}>跟隨目前可見軌（${escapeHTML(activeSubs.length ? activeSubs.join(', ') : '無字幕')}）</option>
+        <option value="none" ${subSelVal === 'none' ? 'selected' : ''}>不燒字幕（無字乾淨版）</option>
+        ${groupOptsHtml}
+        ${customSelectedOptHtml}
+        <optgroup label="單一字幕軌">${trackOpts}</optgroup>
+        ${multiPickOptHtml}
+      </select>
+    </label>${editMultiSubBtnHtml}${pairBtnHtml}${mismatchHtml}`;
 
     return `
-      <section class="delivery-card" aria-label="輸出項目 ${i + 1}">
+      <section class="delivery-card" data-row-idx="${i}" aria-label="輸出項目 ${i + 1}">
         <div class="delivery-card-head">
           <span class="delivery-item-title">輸出項目 ${i + 1}</span>
           <span class="delivery-size" title="依輸出時長、編碼與聲道估算。實際大小會隨畫面內容與封裝而異。">${estimatedSize(r)}</span>
           ${preset ? '<span class="delivery-fixed-badge">固定規格</span>' : ''}
+          <button type="button" class="ev-dup delivery-btn-dup" data-idx="${i}" aria-label="複製輸出項目 ${i + 1}" title="複製此輸出項目的格式、儲存位置與音軌設定">複製</button>
           <button type="button" class="ev-del delivery-btn-del" data-idx="${i}" aria-label="刪除輸出項目 ${i + 1}" title="刪除此輸出項目">刪除</button>
         </div>
         <div class="delivery-spec-grid${r.format === 'mp3' ? ' delivery-spec-grid--mp3' : ''}">
           <label class="delivery-field delivery-field--format"><span>交付格式</span>
             <select class="ev-format delivery-select" data-idx="${i}">
-              ${DELIVERY_FORMAT_OPTIONS.map(option => `<option value="${option.format}" ${r.format===option.format?'selected':''} ${(isAudioDeliveryFormat(option.format) ? !hasProjectAudio : audioOnly) || (option.format === 'bd-iso' && availableBdVideoModes(data.fps).length === 0)?'disabled':''}>${option.label}</option>`).join('')}
+              ${renderDeliveryFormatOptionsHtml(r.format, { hasProjectAudio, audioOnly, projectFps: data.fps })}
             </select>
           </label>
           ${r.format === 'mp3' ? `<label class="delivery-field"><span>MP3 音訊碼率（48 kHz）</span><select class="ev-mp3-kbps delivery-select" data-idx="${i}">${MP3_BITRATES.map(rate => `<option value="${rate}" ${rate === normalizeMp3Kbps(r.mp3Kbps) ? 'selected' : ''}>${rate} kbps</option>`).join('')}</select></label>` : ''}
@@ -555,9 +916,13 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
               </div>`
               : ''}
             </div>
-            <label class="delivery-field delivery-field--fps"><span>影格率</span>
-              <select class="ev-fps delivery-select" data-idx="${i}" title="輸出影格率；維持原本播放時長" ${preset && r.format !== 'bd-iso'?'disabled':''}>
-                ${r.format === 'bd-iso' ? availableBdVideoModes(data.fps).map(mode => `<option value="${mode.fps}" ${r.targetFps === mode.fps ? 'selected' : ''}>${mode.fps} FPS · ${mode.label}</option>`).join('') : preset ? `<option value="${preset.fps}" selected>${preset.fps} FPS（固定）</option>` : `
+            <label class="delivery-field delivery-field--fps"><span>${r.format === 'xdcam-hd50' ? '影格率與掃描' : '影格率'}</span>
+              <select class="ev-fps delivery-select" data-idx="${i}" title="輸出影格率；維持原本播放時長" ${preset && r.format !== 'bd-iso' && r.format !== 'xdcam-hd50'?'disabled':''}>
+                ${r.format === 'bd-iso'
+                  ? availableBdVideoModes(data.fps).map(mode => `<option value="${mode.fps}" ${r.targetFps === mode.fps ? 'selected' : ''}>${mode.fps} FPS · ${mode.label}</option>`).join('')
+                  : r.format === 'xdcam-hd50'
+                    ? XDCAM_VIDEO_MODES.map(mode => `<option value="${mode.id}" ${xdcamMode?.id === mode.id ? 'selected' : ''}>${mode.fps} FPS · ${mode.label}</option>`).join('')
+                    : preset ? `<option value="${preset.fps}" selected>${preset.fps} FPS（固定）</option>` : `
                 <option value="0" ${!r.targetFps?'selected':''}>依專案 (${normalizeDeliveryFrameRate(data.fps)} FPS)</option>
                 ${DELIVERY_FRAME_RATES.map(rate=>`<option value="${rate.value}" ${r.targetFps===rate.value?'selected':''}>${rate.label} FPS</option>`).join('')}
                 `}
@@ -575,11 +940,12 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
           ${IS_DESKTOP ? `<div class="delivery-field"><label for="evOutDir${i}">儲存位置</label><div class="delivery-dir-control">
             <input id="evOutDir${i}" type="text" class="ev-outdir delivery-input" data-idx="${i}" value="${escapeHTML(r.outDir || '')}" title="${escapeHTML(r.outDir || '')}" placeholder="選擇輸出資料夾">
             <button type="button" class="ev-dir-btn delivery-btn-browse" data-idx="${i}">瀏覽</button>
+            ${list.count() > 1 && r.outDir ? `<button type="button" class="ev-dir-all-btn delivery-btn-browse" data-idx="${i}" title="將此儲存資料夾套用到清單內所有輸出項目">套用全部</button>` : ''}
           </div></div>` : ''}
         </div>
         <div class="delivery-card-options">
-          <div class="delivery-audio-line"><span class="delivery-options-label">音訊</span>${hasDownmix51 ? '<span class="delivery-downmix-badge">已啟用 2.0 降混</span>' : ''}<span class="delivery-audio-info">${escapeHTML(audioDesc)}</span>${downmixBtnHtml}<button type="button" class="ev-audio-btn delivery-btn-audio" data-idx="${i}" title="獨立設定此輸出檔案的音軌與左右聲道">設定輸出音軌</button></div>
-          ${!audioDelivery ? `<div class="delivery-visual-options"><span class="delivery-sub-chip" title="${escapeHTML(activeSubs.length ? '將燒入字幕軌：'+activeSubs.join(', ') : '無字幕')}">${activeSubs.length ? '字幕：'+escapeHTML(activeSubs.join(', ')) : '無字幕'}</span>
+          <div class="delivery-audio-line"><span class="delivery-options-label">音訊</span>${hasAnyDownmix ? '<span class="delivery-downmix-badge">已啟用降混</span>' : ''}<span class="delivery-audio-info">${escapeHTML(audioDesc)}</span>${downmixBtnHtml}<button type="button" class="ev-audio-btn delivery-btn-audio" data-idx="${i}" title="獨立設定此輸出檔案的音軌群組、排序、降混與封裝方式">設定輸出音軌</button></div>
+          ${!audioDelivery ? `<div class="delivery-visual-options">${subtitleSelectHtml}
             <label class="ev-tc-wrap delivery-tc-label" title="在畫面上燒入交付用時間碼"><input type="checkbox" class="ev-tc" data-idx="${i}" ${r.burnTimecode?'checked':''}> 畫面燒入時間碼</label></div>` : ''}
           ${downmixDetailHtml}
           ${IS_DESKTOP && ['h264','prores'].includes(r.format) ? `<div class="delivery-chapter-options" role="group" aria-label="影片書籤">
@@ -588,7 +954,8 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
             <p id="evChapterHelp${i}" class="delivery-option-help">寫入章節，供支援章節的播放器快速跳轉。</p>
           </div>` : ''}
         </div>
-        ${preset ? `<div class="delivery-preset-note">${preset.kind === 'disc' ? `最多 ${preset.maxAudioStreams} 條 Mono / Stereo / Lt/Rt / 5.1` : '單一 Stereo'} · ${escapeHTML(preset.audioLabel)} · ${preset.sampleRate / 1000} kHz / ${preset.audioKbps} kbps${preset.kind === 'disc' ? '／串流' : ''}</div>` : ''}
+        ${preset ? `<div class="delivery-preset-note">${preset.kind === 'disc' ? `最多 ${preset.maxAudioStreams} 條 Mono / Stereo / Lt/Rt / 2.1 / 5.1 · ${escapeHTML(preset.audioLabel)} · ${preset.sampleRate / 1000} kHz / ${preset.audioKbps} kbps／串流` : preset.kind === 'mxf' ? `最多 ${preset.maxAudioChannels} 聲道（自動展開為離散單聲道） · ${escapeHTML(preset.audioLabel)} · ${preset.sampleRate / 1000} kHz` : `單一 Stereo · ${escapeHTML(preset.audioLabel)} · ${preset.sampleRate / 1000} kHz / ${preset.audioKbps} kbps`}</div>` : ''}
+        ${preset?.kind === 'mxf' ? '<div class="delivery-xdcam-output delivery-format-note">MXF OP1a · XDCAM HD422 50 Mbps CBR（MPEG-2 4:2:2 · BT.709 · 正方形像素 1:1），音軌依組別順序自動輸出為獨立 1ch 24-bit PCM 離散單聲道。</div>' : ''}
         ${preset?.transport === 'airline' ? `<div class="delivery-airline-output delivery-format-note">${preset.displayAspect ? `顯示比例 ${preset.displayAspect} · ` : ''}SubTool 自動合成影音，直接輸出 .mpg（MPEG-TS）。</div>` : ''}
         ${preset?.kind === 'disc' ? `<div class="delivery-disc-output delivery-format-note">${preset.capacityBytes / 1000000000} GB 容量上限 · 16:9 · 無選單、放入即播放 · 字幕依交付設定燒錄 · 輸出 .iso 光碟映像。${bdMode ? `所選 ${bdMode.fps} FPS 使用 ${bdMode.label} 光碟模式。` : ''}</div>` : ''}
         ${r.format === 'mod-fhd' ? '<div class="delivery-format-note">未設定專案音量平衡時，MOD 音訊自動套用 −12 dBTP 峰值上限與 −18 LUFS 響度目標；純靜音保持無聲。</div>' : ''}
@@ -597,6 +964,77 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
   }
 
   function $$ (sel) { return document.querySelectorAll(sel); }
+
+  function syncProblemHighlights() {
+    const c = $('evRowsContainer');
+    if (!c) return;
+    c.querySelectorAll('.delivery-card.is-invalid').forEach(el => el.classList.remove('is-invalid'));
+    c.querySelectorAll('.input-error').forEach(el => {
+      el.classList.remove('input-error');
+      el.removeAttribute('aria-invalid');
+    });
+    const problems = list.problems();
+    for (const prob of problems) {
+      if (prob.index >= 0) {
+        const card = c.querySelector(`.delivery-card[data-row-idx="${prob.index}"]`);
+        if (!card) continue;
+        card.classList.add('is-invalid');
+        const target = prob.code === 'missing-dir' ? card.querySelector('.ev-outdir')
+          : prob.code === 'missing-name' ? card.querySelector('.ev-name')
+          : prob.code === 'custom-size' ? card.querySelector('.ev-custom-width, .ev-custom-height')
+          : prob.code === 'preset-audio' ? card.querySelector('.ev-audio-btn')
+          : null;
+        if (target) {
+          target.classList.add('input-error');
+          if (target.matches('input, select')) target.setAttribute('aria-invalid', 'true');
+        }
+      } else if (prob.code === 'duplicate-path') {
+        const seen = new Map();
+        list.outPaths().forEach((out, outIdx) => {
+          const key = String(out.path || '').toLowerCase();
+          const rIdx = Number.isInteger(out.rowIndex) ? out.rowIndex : outIdx;
+          if (seen.has(key)) {
+            for (const dupIdx of [seen.get(key), rIdx]) {
+              const card = c.querySelector(`.delivery-card[data-row-idx="${dupIdx}"]`);
+              const input = card?.querySelector('.ev-name');
+              card?.classList.add('is-invalid');
+              input?.classList.add('input-error');
+              input?.setAttribute('aria-invalid', 'true');
+            }
+          } else {
+            seen.set(key, rIdx);
+          }
+        });
+      }
+    }
+  }
+
+  function updateSummaryStats() {
+    const rowCount = $('evRowCount');
+    if (rowCount) {
+      const fileTotal = list.outPaths().length;
+      if (list.splitMode() === 'full') {
+        rowCount.textContent = fileTotal > list.count()
+          ? `${list.count()} 項（共 ${fileTotal} 個檔案）`
+          : `${list.count()} 項`;
+      } else {
+        rowCount.textContent = `${list.count()} 組規格（共 ${fileTotal} 個檔案）`;
+      }
+    }
+    const totalSizeEl = $('evTotalSize');
+    if (totalSizeEl) {
+      let sumBytes = 0;
+      let validCount = 0;
+      for (const r of list.rows()) {
+        const b = estimatedBytesForRow(r);
+        if (b > 0 && Number.isFinite(b)) {
+          sumBytes += b;
+          validCount++;
+        }
+      }
+      totalSizeEl.textContent = validCount > 0 && list.count() > 1 ? formatTotalBytesLabel(sumBytes) : '';
+    }
+  }
 
   function updateRows() {
     if (!session.isCurrent()) return;
@@ -610,14 +1048,20 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     c.innerHTML = list.count() ? list.rows().map((r, i) => renderRow(r, i)).join('')
       : '<p class="delivery-empty" role="status">尚未設定輸出項目。按「新增輸出項目」選擇格式與儲存位置。</p>';
     c.querySelectorAll('.ev-format').forEach(el => { el.title = el.selectedOptions[0]?.textContent || ''; });
-    const rowCount = $('evRowCount');
-    if (rowCount) {
-      if (list.splitMode() === 'full') rowCount.textContent = `${list.count()} 項`;
-      else rowCount.textContent = `${list.count()} 組規格（共 ${list.count() * activeSplitSegments().length} 個檔案）`;
-    }
+    updateSummaryStats();
     
     const idxOf = e => +e.target.dataset.idx;
     const after = () => { updateRows(); checkConflicts(); };
+
+    c.querySelectorAll('.ev-name, .ev-outdir, .ev-kbps, .ev-custom-width, .ev-custom-height').forEach(input => {
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && e.keyCode !== 229) {
+          e.preventDefault();
+          e.stopPropagation();
+          input.blur();
+        }
+      });
+    });
 
     $$('.ev-mp3-kbps').forEach(el => el.onchange = e => { list.setMp3Kbps(idxOf(e), e.target.value); after(); });
     $$('.ev-format').forEach(el => el.onchange = e => { list.setFormat(idxOf(e), e.target.value); after(); });
@@ -648,6 +1092,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
         const index = idxOf(e);
         list.setKbps(index, e.target.value);
         el.closest('.delivery-card').querySelector('.delivery-size').textContent = estimatedSize(list.get(index));
+        updateSummaryStats();
       };
     });
     // 文字欄位失焦時若重建整列，下一個被點擊的 input 會在 mouseup 前消失，
@@ -677,6 +1122,113 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       };
     });
     $$('.ev-tc').forEach(el => el.onchange = e => { list.setBurnTimecode(idxOf(e), e.target.checked); after(); });
+    const openMultiSubtitlePicker = rowIdx => {
+      const row = list.get(rowIdx);
+      if (!row) return;
+      const allTracks = data.tracks || [];
+      const curSel = row.subtitleSelection;
+      const checkedSet = new Set(
+        curSel === 'none' ? []
+          : Array.isArray(curSel) ? curSel
+            : allTracks.map((t, idx) => (t?.visible !== false ? idx : -1)).filter(idx => idx >= 0)
+      );
+      const { groups, ungrouped } = buildSubtitleGroups(allTracks);
+      const groupHtml = groups.map(grp => {
+        const allChecked = grp.trackIndices.every(idx => checkedSet.has(idx));
+        const membersHtml = grp.trackIndices.map(idx => {
+          const t = allTracks[idx];
+          return `<label class="ev-sub-pick-item" style="display:flex;align-items:center;gap:6px;padding:2px 0 2px 20px"><input type="checkbox" class="ev-sub-pick-tk" data-group="${escapeHTML(grp.name)}" value="${idx}" ${checkedSet.has(idx) ? 'checked' : ''}><span>${escapeHTML(t?.name || `軌道 ${idx + 1}`)}</span></label>`;
+        }).join('');
+        return `<div class="ev-sub-pick-group" style="margin-bottom:8px;padding:6px 8px;border:1px solid var(--border);border-radius:6px">
+          <label style="display:flex;align-items:center;gap:6px;font-weight:700;margin-bottom:4px"><input type="checkbox" class="ev-sub-pick-grp" data-group="${escapeHTML(grp.name)}" ${allChecked ? 'checked' : ''}><span>${escapeHTML(grp.name)}（${grp.trackIndices.length} 軌${grp.metaLabel ? ` · ${escapeHTML(grp.metaLabel)}` : ''}）</span></label>
+          ${membersHtml}
+        </div>`;
+      }).join('');
+      const ungroupedHtml = ungrouped.length
+        ? `<div class="ev-sub-pick-group" style="margin-bottom:8px;padding:6px 8px;border:1px solid var(--border);border-radius:6px">${ungrouped.map(({ trackIndex: idx, track: t }) =>
+          `<label class="ev-sub-pick-item" style="display:flex;align-items:center;gap:6px;padding:2px 0"><input type="checkbox" class="ev-sub-pick-tk" value="${idx}" ${checkedSet.has(idx) ? 'checked' : ''}><span>${escapeHTML(t?.name || `軌道 ${idx + 1}`)}</span></label>`
+        ).join('')}</div>`
+        : '';
+      closeModal({ committed: true });
+      let pickHandled = false;
+      const reopenParent = () => {
+        if (pickHandled) return;
+        pickHandled = true;
+        if (ownsWorkspace()) {
+          void showExportVideoDialog({ deliverables: list.rows(), splitMode: list.splitMode(), draft: data, ownsWorkspace, scrollToRow: rowIdx }, true);
+        }
+      };
+      const pickSession = openModal(`選擇要燒錄的字幕軌 — 輸出項目 ${rowIdx + 1}`,
+        `<div class="dlg-stack" style="max-height:58vh;overflow:auto">
+          <p class="dlg-hint" style="margin:0 0 6px">可一次勾選整個語言分組（如 <code>CH_國語</code> 全 6 軌）或任意多條字幕軌；全部取消勾選即為不燒字幕。</p>
+          ${groupHtml}${ungroupedHtml}
+        </div>`,
+        [
+          { label: '套用', primary: true, enterDefault: true, act: () => {
+            if (!pickSession.isCurrent() || !ownsWorkspace()) return;
+            const picked = [...document.querySelectorAll('.ev-sub-pick-tk:checked')]
+              .map(cb => Number(cb.value))
+              .filter(n => Number.isInteger(n) && n >= 0)
+              .sort((a, b) => a - b);
+            list.setSubtitleSelection(rowIdx, picked.length ? picked : 'none');
+            pickHandled = true;
+            pickSession.close({ committed: true });
+            void showExportVideoDialog({ deliverables: list.rows(), splitMode: list.splitMode(), draft: data, ownsWorkspace, scrollToRow: rowIdx }, true);
+          } },
+          { label: '取消', act: () => {
+            pickHandled = true;
+            pickSession.close({ committed: true });
+            if (ownsWorkspace()) void showExportVideoDialog({ deliverables: list.rows(), splitMode: list.splitMode(), draft: data, ownsWorkspace, scrollToRow: rowIdx }, true);
+          } },
+        ], { width: '480px', closeOnBackdrop: false, onDismiss: reopenParent });
+      setTimeout(() => {
+        document.querySelectorAll('.ev-sub-pick-grp').forEach(grpCb => {
+          grpCb.addEventListener('change', () => {
+            const g = grpCb.dataset.group;
+            document.querySelectorAll(`.ev-sub-pick-tk[data-group="${CSS.escape(g)}"]`).forEach(cb => { cb.checked = grpCb.checked; });
+          });
+        });
+        document.querySelectorAll('.ev-sub-pick-tk[data-group]').forEach(tkCb => {
+          tkCb.addEventListener('change', () => {
+            const g = tkCb.dataset.group;
+            const members = [...document.querySelectorAll(`.ev-sub-pick-tk[data-group="${CSS.escape(g)}"]`)];
+            const grpCb = document.querySelector(`.ev-sub-pick-grp[data-group="${CSS.escape(g)}"]`);
+            if (grpCb) grpCb.checked = members.length > 0 && members.every(cb => cb.checked);
+          });
+        });
+      }, 0);
+    };
+
+    $$('.ev-sub-sel').forEach(el => el.onchange = e => {
+      const idx = idxOf(e);
+      const v = e.target.value;
+      if (v === '__pick_multi__') {
+        openMultiSubtitlePicker(idx);
+        return;
+      }
+      if (v === 'none') list.setSubtitleSelection(idx, 'none');
+      else if (v.startsWith('group:')) {
+        const gName = v.slice(6);
+        const grp = buildSubtitleGroups(data.tracks || []).groups.find(g => g.name === gName);
+        if (grp && grp.trackIndices.length) list.setSubtitleSelection(idx, grp.trackIndices);
+      } else if (v.startsWith('track:')) list.setSubtitleSelection(idx, [Number(v.slice(6))]);
+      else if (v === 'visible') list.setSubtitleSelection(idx, 'visible');
+      after();
+    });
+    $$('.ev-sub-custom-btn').forEach(el => el.onclick = e => openMultiSubtitlePicker(idxOf(e)));
+    $$('.ev-pair-audio-btn').forEach(el => el.onclick = e => {
+      const idx = idxOf(e);
+      const lang = e.currentTarget.dataset.lang || '';
+      const row = list.get(idx);
+      if (!row || !lang) return;
+      const projectStreams = data.audioProject?.exportLayout?.streams || [];
+      const matched = pairStreamsForDeliveryFormat(projectStreams, lang, row.format);
+      if (!matched.length) { showToast('專案中尚無對應此語言的音軌群組'); return; }
+      const nextSpec = buildPairedAudioSpec(data.audioProject, row, matched);
+      list.applyRow(idx, applyDeliveryAudioSpec(row, nextSpec));
+      showToast(`已配對「${audioLanguageLabel(lang)}」音軌（${matched.map(s => s.name || s.layout).join(' + ')}）`);
+      after();
+    });
     $$('.ev-chapter-notes').forEach(el => el.onchange = e => { list.setChapterOptions(idxOf(e), { chapterNotes: e.target.checked }); });
 
     const pickDir = async e => {
@@ -688,15 +1240,31 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       if (p) { list.setOutDir(idx, p); after(); }
     };
     $$('.ev-dir-btn').forEach(el => el.onclick = pickDir);
+    $$('.ev-dir-all-btn').forEach(el => el.onclick = e => {
+      const dir = list.get(idxOf(e))?.outDir;
+      if (!dir) return;
+      list.applyOutDirToAll(dir);
+      showToast(`已將儲存位置套用至全部 ${list.count()} 個輸出項目`);
+      after();
+    });
+    $$('.ev-dup').forEach(el => el.onclick = e => {
+      const idx = idxOf(e);
+      list.duplicateAt(idx);
+      after();
+      $('evRowsContainer')?.children[idx + 1]?.scrollIntoView?.({ block: 'nearest' });
+    });
     $$('.ev-del').forEach(el => el.onclick = e => { list.removeAt(idxOf(e)); after(); });
 
     $$('.ev-downmix-btn').forEach(el => el.onclick = e => {
       const idx = idxOf(e);
       const row = list.get(idx);
       if (!row) return;
-      const toDownmix = e.currentTarget.dataset.downmix === '1';
+      const fromLayout = e.currentTarget.dataset.from;
+      const toLayout = e.currentTarget.dataset.to;
       const audioSpec = createDeliveryAudioSpec(data.audioProject, row);
-      const toggled = toggleDelivery51Downmix(audioSpec, toDownmix, { wav: row.format === 'wav' });
+      const toggled = fromLayout && toLayout
+        ? toggleDeliveryDownmix(audioSpec, fromLayout, toLayout, { wav: row.format === 'wav' })
+        : toggleDelivery51Downmix(audioSpec, e.currentTarget.dataset.downmix === '1', { wav: row.format === 'wav' });
       if (!toggled) return;
       list.applyRow(idx, applyDeliveryAudioSpec(row, toggled));
       after();
@@ -705,14 +1273,15 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     $$('.ev-audio-btn').forEach(el => el.onclick = e => {
       const idx = idxOf(e);
       const audioSpec = createDeliveryAudioSpec(data.audioProject, list.get(idx));
-      closeModal();
+      closeModal({ committed: true });
       const deliveryFormat = list.get(idx).format;
       AudioRouting.openDeliveryOutputSettings(audioSpec, ({ saved, spec } = {}) => {
         if (!ownsWorkspace()) return;
         if (saved && spec) list.applyRow(idx, applyDeliveryAudioSpec(list.get(idx), spec));
-        void showExportVideoDialog({ deliverables: list.rows(), splitMode: list.splitMode(), draft: data, ownsWorkspace, scrollToRow: idx });
+        void showExportVideoDialog({ deliverables: list.rows(), splitMode: list.splitMode(), draft: data, ownsWorkspace, scrollToRow: idx }, true);
       }, { deliveryFormat });
     });
+    syncProblemHighlights();
     if (focusClass) {
       const index = Math.min(focusIndex, list.count() - 1);
       const target = c.querySelector(`.${focusClass}[data-idx="${index}"]`);
@@ -721,14 +1290,21 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     } else if (active) c.closest('.modal')?.focus({preventScroll:true});
   }
 
-  const checkConflicts = () => submission.previewConflicts();
+  const checkConflicts = () => {
+    syncProblemHighlights();
+    submission.previewConflicts();
+  };
 
   const session = openModal('匯出影片', html, [
     { label: '取消', act: closeModal },
     { label: '加入匯出序列', id: 'evSubmitBtn', primary: true, enterDefault: true, act: async () => {
       const result = await submission.submit();
       if (session.isCurrent() && ownsWorkspace()) {
-        if (result.status === 'invalid') showToast(result.reason);
+        if (result.status === 'invalid') {
+          syncProblemHighlights();
+          $('evRowsContainer')?.querySelector('.delivery-card.is-invalid')?.scrollIntoView?.({ block: 'nearest' });
+          showToast(result.reason);
+        }
         if (result.status === 'failed') {
           showToast('送出失敗: ' + (result.error.message || result.error),'error');
           console.error(result.error);
@@ -739,7 +1315,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
         setTimeout(() => { if (ownsWorkspace()) DESK.openQueueMonitor(); }, 150);
       }
     }}
-  ], { width: 'min(920px,96vw)', onDismiss: () => submission.cancel(), onReplaced: () => submission.cancel() });
+  ], { width: 'min(920px,96vw)', closeOnBackdrop: false, onDismiss: () => submission.cancel(), onReplaced: () => submission.cancel() });
 
   const submission = createDeliverySubmission({
     list, initialProject: data, readProject: _captureExportDraft,
@@ -826,6 +1402,45 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     if (typeof newest?.scrollIntoView === 'function') newest.scrollIntoView({ block: 'nearest' });
   };
 
+  const batchLangBtn = $('evBatchLangBtn');
+  if (batchLangBtn) {
+    batchLangBtn.onclick = () => {
+      const groups = allSubGroups.groups;
+      if (groups.length < 2) return;
+      if (!list.count()) list.add();
+      const projectStreams = data.audioProject?.exportLayout?.streams || [];
+      // 若目前只有 1 列未自訂字幕的預設列，直接以該列展開為 N 語列；否則追加在後方
+      const replaceSingleDefault = list.count() === 1 && !Array.isArray(list.get(0)?.subtitleSelection) && list.get(0)?.subtitleSelection !== 'none';
+      const startOffset = replaceSingleDefault ? 0 : list.count();
+      groups.forEach((grp, gIdx) => {
+        const targetIdx = startOffset + gIdx;
+        if (gIdx > 0 || !replaceSingleDefault) {
+          list.duplicateAt(replaceSingleDefault ? gIdx - 1 : list.count() - 1);
+        }
+        list.setSubtitleSelection(targetIdx, grp.trackIndices);
+        let row = list.get(targetIdx);
+        if (row && grp.effectiveAudioLanguage) {
+          const paired = pairStreamsForDeliveryFormat(projectStreams, grp.effectiveAudioLanguage, row.format);
+          if (paired.length) {
+            row = applyDeliveryAudioSpec(row, buildPairedAudioSpec(data.audioProject, row, paired));
+            list.applyRow(targetIdx, row);
+          }
+        }
+        const refreshed = list.get(targetIdx);
+        if (refreshed) {
+          const ext = extensionFor(refreshed.format);
+          const baseDefault = list.defaultNameFor(targetIdx);
+          const stem = baseDefault.toLowerCase().endsWith(ext) ? baseDefault.slice(0, -ext.length) : baseDefault;
+          const cleanGrpTag = String(grp.name || `G${gIdx + 1}`).replace(/[<>:"/\\|?*\s]+/g, '');
+          list.setName(targetIdx, `${stem}_${cleanGrpTag}${ext}`);
+        }
+      });
+      updateRows();
+      checkConflicts();
+      showToast(`已依字幕語言分組建立 ${groups.length} 列輸出項目`);
+    };
+  }
+
   syncSplitHeaderUI();
 
   setTimeout(() => {
@@ -843,15 +1458,19 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
    ============================================================================== */
 
 export function detectSubFormat(text, ext) {
+  if (ext === 'vtt') return 'vtt';
   if (ext === 'srt') return 'srt';
   if (ext === 'ass' || ext === 'ssa') return 'ass';
+  if (/^\uFEFF?\s*WEBVTT(?:[ \t\r\n]|$)/i.test(text)) return 'vtt';
   if (/\[Script Info\]/i.test(text)) return 'ass';
   if (/^\d+\r?\n\d{2}:\d{2}:\d{2}[,\.]\d{3}/m.test(text)) return 'srt';
+  if (/(?:^|\r?\n)(?:\d+:)?[0-5]\d:[0-5]\d\.\d{3}[ \t]+-->[ \t]+(?:\d+:)?[0-5]\d:[0-5]\d\.\d{3}/.test(text)) return 'vtt';
   if (/(\d{1,2}:\d{2}:\d{2}[:;]\d{2}|--:--:--:--)[ \t]+(\d{1,2}:\d{2}:\d{2}[:;]\d{2}|--:--:--:--)/m.test(text)) return 'encore';
   return 'txt';
 }
 
 export function _parseSubtitleText(text, kind, grid=State) {
+  if (kind === 'vtt') return SubFormats.parseVTT(text);
   if (kind === 'srt') return SubFormats.parseSRT(text);
   if (kind === 'ass') return SubFormats.parseASS(text);
   if (kind === 'encore') return SubFormats.parseEncore(text, grid.fps, grid.dropFrame);
@@ -1213,7 +1832,7 @@ export async function importSub() {
   let text, fileName = '';
   if (IS_DESKTOP) {
     const r = await DESK.importSub('any'); if (!r || !owns()) return;
-    text = decodeText(b64ToBytes(r.b64).buffer); fileName = r.name || '';
+    text = decodeText(b64ToBytes(r.b64).buffer); fileName = r.name || r.path || '';
   } else {
     const f = await pickFile($('fileSub')); if (!f || !owns()) return;
     const buf = await readFile(f); if(!owns()) return; text = decodeText(buf); fileName = f.name;
@@ -1356,7 +1975,7 @@ if (typeof document !== 'undefined') {
       }catch(error){ showToast('開啟專案失敗：'+error.message,'error'); }
     }
     // Subtitle intake captures its own request/workspace owner before reading.
-    else if (['srt', 'ass', 'ssa', 'txt'].includes(ext)) { importDropped(f); }
+    else if (['srt', 'vtt', 'ass', 'ssa', 'txt'].includes(ext)) { importDropped(f); }
     else {
       const relink = Project.pendingMediaRelink();
       const importMedia = async (isCurrent = () => true) => {

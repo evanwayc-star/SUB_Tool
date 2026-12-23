@@ -70,6 +70,14 @@ import { makeSettingsStore } from './settings-store.js';
 import { repairAudioExportStreams } from './audio-routing-engine.js';
 import { mergeImportedKeymap } from './keybinding-engine.js';
 import { DEFAULT_PREVIEW_GUIDES, normalizePreviewGuides } from './preview-guides.js';
+import {
+  normalizeAudioLanguage,
+  normalizeGroupRole,
+  channelOrderForLayout,
+  audioGroupDisposition,
+  normalizeMonitorState,
+  normalizeSourceGroups,
+} from '../shared/audio-groups.cjs';
 
 /* ===== 專案音訊路由 ====================================================
    音訊資料刻意與 Media（AudioContext、HTMLAudioElement、ffmpeg 暫存檔）分離：
@@ -166,6 +174,28 @@ function _normalChannels(value){
   }).sort((a,b)=>a.sourceStream-b.sourceStream||a.sourceChannel-b.sourceChannel);
 }
 
+function _normalSourceStreams(rawStreams){
+  if(!Array.isArray(rawStreams)||!rawStreams.length) return null;
+  const out=[];
+  rawStreams.forEach((raw,index)=>{
+    if(!raw||typeof raw!=='object') return;
+    const sourceStream=_nonNegativeInt(raw.sourceStream??raw.index,index);
+    const channels=Math.max(1,_nonNegativeInt(raw.channels,1));
+    const entry={sourceStream,channels};
+    if(typeof raw.channelLayout==='string'&&raw.channelLayout.trim()) entry.channelLayout=raw.channelLayout.trim();
+    if(typeof raw.lang==='string'&&raw.lang.trim()) entry.lang=raw.lang.trim();
+    if(typeof raw.title==='string'&&raw.title.trim()) entry.title=raw.title.trim();
+    if(raw.disposition&&typeof raw.disposition==='object'){
+      const disp={};
+      if(raw.disposition.hearing_impaired) disp.hearing_impaired=1;
+      if(raw.disposition.visual_impaired) disp.visual_impaired=1;
+      if(Object.keys(disp).length) entry.disposition=disp;
+    }
+    out.push(entry);
+  });
+  return out.length?out:null;
+}
+
 function _normalSourceMaps(rawMaps, buses){
   const validIds=new Set(buses.map(b=>b.id));
   const out={};
@@ -174,7 +204,8 @@ function _normalSourceMaps(rawMaps, buses){
     const sourceId=_cleanId(rawSourceId);
     if(!sourceId) continue;
     const rawChannels=Array.isArray(rawMap)?rawMap:rawMap?.channels;
-    if(!Array.isArray(rawChannels)) { out[sourceId]={channels:[]}; continue; }
+    const streams=!Array.isArray(rawMap)?_normalSourceStreams(rawMap?.streams):null;
+    if(!Array.isArray(rawChannels)) { out[sourceId]={channels:[],...(streams?{streams}:{})}; continue; }
     const byKey=new Map();
     rawChannels.forEach((raw,index)=>{
       raw=(raw&&typeof raw==='object')?raw:{};
@@ -194,7 +225,13 @@ function _normalSourceMaps(rawMaps, buses){
         for(const id of route.busIds) if(!prior.busIds.includes(id)) prior.busIds.push(id);
       } else byKey.set(key,route);
     });
-    out[sourceId]={channels:[...byKey.values()].sort((a,b)=>a.sourceStream-b.sourceStream||a.sourceChannel-b.sourceChannel)};
+    const sortedChannels=[...byKey.values()].sort((a,b)=>a.sourceStream-b.sourceStream||a.sourceChannel-b.sourceChannel);
+    const groups=!Array.isArray(rawMap)?normalizeSourceGroups(rawMap?.groups,sortedChannels):null;
+    out[sourceId]={
+      channels:sortedChannels,
+      ...(streams?{streams}:{}),
+      ...(groups?{groups}:{})
+    };
   }
   return out;
 }
@@ -215,6 +252,21 @@ function _normalExportLayout(rawLayout, buses){
       busIds:_normalBusIds(raw.busIds,validIds)
     };
     if(name) stream.name=name;
+    if(typeof raw.role==='string'&&raw.role.trim()) stream.role=normalizeGroupRole(raw.role,layout,name,raw.disposition);
+    const language=normalizeAudioLanguage(raw.language);
+    if(language) stream.language=language;
+    const channelOrder=channelOrderForLayout(layout,raw.channelOrder);
+    if(channelOrder==='sideFirst') stream.channelOrder='sideFirst';
+    const disposition=audioGroupDisposition({role:stream.role,disposition:raw.disposition});
+    if(disposition) stream.disposition=disposition;
+    if(raw.muted===true) stream.muted=true;
+    if(raw.solo===true) stream.solo=true;
+    if(raw.volume!=null&&Number.isFinite(Number(raw.volume))&&Math.abs(Number(raw.volume)-1)>0.0001){
+      stream.volume=Math.max(0,Math.min(4,Number(raw.volume)));
+    }
+    if(raw.collapsed===true) stream.collapsed=true;
+    const derivedFrom=_cleanId(raw.derivedFrom);
+    if(derivedFrom) stream.derivedFrom=derivedFrom;
     streams.push(stream);
   });
   return {streams};
@@ -239,6 +291,9 @@ function normalizeAudioProject(project){
   if(!normalized.exportLayout.streams.length&&buses.length){
     const streamIds=new Set();
     normalized.exportLayout.streams=buses.map(bus=>({id:_nextAudioStreamId(streamIds),layout:'mono',busIds:[bus.id]}));
+  }
+  if(raw.monitor&&typeof raw.monitor==='object'&&!Array.isArray(raw.monitor)){
+    normalized.monitor=normalizeMonitorState(raw.monitor,normalized.exportLayout.streams);
   }
   if(arguments.length===0) return normalizeStateAudioProject(normalized);
   return normalized;
@@ -370,6 +425,8 @@ function registerAudioSource(rawProject,audioSourceId,channels,options={},alloca
   // routing draft cannot leak into its committed baseline or be lost on cancel.
   const inherited=project.sourceMaps[_cleanId(options.copyFromSourceId)];
   const existing=options.reset?[]:(inherited?.channels||project.sourceMaps[sourceId]?.channels||[]);
+  const existingStreams=_normalSourceStreams(options.streams) || _normalSourceStreams(inherited?.streams) || _normalSourceStreams(project.sourceMaps[sourceId]?.streams);
+  const existingGroups=options.reset?null:(inherited?.groups||project.sourceMaps[sourceId]?.groups||null);
   const byKey=new Map(existing.map(route=>[route.sourceStream+':'+route.sourceChannel,route]));
   descriptors.forEach((channel,index)=>{
     const key=channel.sourceStream+':'+channel.sourceChannel;
@@ -378,7 +435,13 @@ function registerAudioSource(rawProject,audioSourceId,channels,options={},alloca
       byKey.set(key,{sourceStream:channel.sourceStream,sourceChannel:channel.sourceChannel,busIds:bus?[bus.id]:[],gain:1,enabled:true});
     }
   });
-  project.sourceMaps[sourceId]={channels:[...byKey.values()].sort((a,b)=>a.sourceStream-b.sourceStream||a.sourceChannel-b.sourceChannel)};
+  const sortedChannels=[...byKey.values()].sort((a,b)=>a.sourceStream-b.sourceStream||a.sourceChannel-b.sourceChannel);
+  const normalizedGroups=normalizeSourceGroups(existingGroups,sortedChannels);
+  project.sourceMaps[sourceId]={
+    channels:sortedChannels,
+    ...(existingStreams?{streams:existingStreams}:{}),
+    ...(normalizedGroups?{groups:normalizedGroups}:{})
+  };
   return normalizeAudioProject(project);
 }
 function ensureAudioSourceMap(audioSourceId,channels,options={},onRegistered=null){
@@ -484,11 +547,24 @@ const State = {
   clipRippleMove: false, // 影片移動模式：false＝僅移動選取項目；true＝同軌後面片段一起前後移動（拖曳時按 Shift 臨時切換）
   videoTracks: [{name:'視訊軌 1',visible:true,locked:false}], // 視訊軌（獨立成列，比照字幕軌 tracks[]；索引越大越上層＝越優先覆蓋）
   vtracksCollapsed: false, // 是否收合視訊軌區塊
+  subtitleGroupCollapsed: {}, // 字幕語言分組在時間軸是否摺疊：{ 'subgrp:CH_國語': true }
   audioExpanded: {},    // 音訊軌（每音源一列）是否展開成各聲道控制列：{ srcId: true }
   audioProject: _emptyAudioProject() // 專案音訊 bus / 來源路由 / 匯出 stream（不存 Media runtime）
 };
 /* 軌道工具 */
-function newTrack(name){ return {name:name||('軌道 '+(State.tracks.length+1)),visible:true,locked:false}; }
+function newTrack(name, language, options = {}){
+  const lang=normalizeAudioLanguage(language);
+  const audioLang=normalizeAudioLanguage(options?.audioLanguage);
+  const group=typeof options?.group==='string'?options.group.trim().slice(0,64):undefined;
+  return {
+    name:name||('軌道 '+(State.tracks.length+1)),
+    visible:true,
+    locked:false,
+    ...(lang?{language:lang}:{}),
+    ...(audioLang?{audioLanguage:audioLang}:{}),
+    ...(group!==undefined?{group}:{}),
+  };
+}
 function syncTrackCount(){ State.trackCount=State.tracks.length; }
 /* 視訊軌工具（比照字幕軌）：newVideoTrack 建一條、ensureVideoTrackCount 補足數量（只增不減）、
    videoTrackVisible 顯示查詢、resetVideoTracks 回到單軌初始。索引 0＝最底/基底，越大越上層。 */

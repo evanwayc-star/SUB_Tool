@@ -210,6 +210,10 @@ Renderer 透過 contextBridge 呼叫 main。`main.js` 組裝視窗與下列模�
 
 未設定專案平衡時，最終 Stereo 為 −12 dBTP 上限、非靜音約 −18 LUFS。既有設定不重套，純靜音保留。Carbon 部分參數無等價 x264 設定。使用 [verify-mod-fhd.js](../scripts/acceptance/verify-mod-fhd.js) 查兩場像素、音訊、ADTS、PID、PCR、PAT 及片長。
 
+#### XDCAM HD 50 NTSC (MXF) 交付規格
+
+固定輸出 `1920×1080`（SAR `1:1`、`16:9`）、MPEG-2 4:2:2（`yuv422p`、`422P@HL`）50 Mbps CBR（BT.709）、MXF OP1a（`.mxf`），格率支援 `29.97p`（30p）、`29.97i` 上圖場優先（60i TFF，`-flags +ildct+ilme -alternate_scan 1 -top 1`）與 `23.976p`（24p）。音訊固定輸出 `48 kHz / 24-bit PCM`（`pcm_s24le`）離散單聲道串流，自動將所選音軌群組展開為獨立 1ch MXF 音軌（上限 16 聲道），並由 `delivery-verification.js` 核對 MXF 容器、色彩與每條單聲道串流。
+
 ### 航空 MPG 自動合成
 
 格式為 188-byte MPEG-TS，副檔名 `.mpg`。同一次 FFmpeg 編碼合成，保留原 PTS／DTS 與 AAC priming。舊 raw `.h264`／`.m1v` 工作從交付清單重送。
@@ -262,7 +266,7 @@ Apple Silicon 測試包回報 mpv 不支援。使用 ffmpeg ingest／Proxy、HTM
 
 ## 6. 匯出佇列
 
-`export-queue.js` 的 `JOB_STATUS`／`TRANSITIONS` 管狀態。queued → running → done／failed。停止先到 stopping，再依實際收尾裁定 stopped／done／failed。missing-source 須重連才可再入列。暫停排程只擋下一份。關主視窗且仍有工作時由監控接手，真正退出等 owner 收尾。[每份交付一個程序](adr/0001-每份交付各自一個-ffmpeg-程序.md)
+`export-queue.js` 的 `JOB_STATUS`／`TRANSITIONS` 管狀態。queued → running → done／failed。停止先到 stopping，再依實際收尾裁定 stopped／done／failed。missing-source 須重連才可再入列。暫停排程只擋下一份。關主視窗且仍有工作時由監控接手，真正退出等 owner 收尾。[交付計畫與成品階段](技術架構說明.md#交付計畫與成品階段)
 
 - **工作快照**。保存當次 payload、ASS、audioPlan、projectBusOrder、目錄與覆寫證據。歷史音軌摘要從凍結資料讀，舊資料標示未記錄。不拿目前配線補猜。編輯 queued 工作要保留草稿與焦點，其他工作仍刷新。
 - **重試**。`retryWithOutputDirectory` 由 main 選回原實體目錄，核 job、attempt、來源、狀態與權限後才保存。目的檔證據不足另用 `retryWithOutputConfirmation` 重新確認。改格式推導的不同檔名已存在時拒絕。取消或舊 attempt 回覆保留原工作。新授權不會補足舊 lease 的 stage 身分。

@@ -86,7 +86,7 @@ function suggestKbps({ w, h } = {}) {
 // 交付清單建立工作與佇列修改工作共用同一份規格派生。呼叫端保留各自的
 // 時間碼來源：新工作以輸出 FPS 換算，已入列工作使用送出時凍結的起點。
 function deriveDeliverySpec({ format, preset = null, canvasW, canvasH, targetW, targetH = 0,
-  projectFps, bdMode = null,
+  projectFps, bdMode = null, xdcamMode = null,
   fps, videoKbps = 0, previousWidth, previousHeight, kbpsOverride, resetVideoBitrate = false,
   burnTimecode = false, timecodeStart = null } = {}) {
   const audioOnly = format === 'wav' || format === 'mp3';
@@ -94,7 +94,10 @@ function deriveDeliverySpec({ format, preset = null, canvasW, canvasH, targetW, 
       || (Number.isFinite(Number(projectFps)) && bdMode.fps + 0.001 < Number(projectFps)))) {
     throw new Error('BD 輸出影格率必須是支援的光碟格式，且不得低於專案 FPS');
   }
-  const fixed = bdMode || preset;
+  if (format === 'xdcam-hd50' && !xdcamMode) {
+    throw new Error('XDCAM HD 50 NTSC 僅支援 29.97p、29.97i 或 23.976p 模式');
+  }
+  const fixed = bdMode || xdcamMode || preset;
   const height = fixed?.height || normalizeTargetHeight(targetH);
   const { w, h } = fixed
     ? { w: fixed.width, h: fixed.height }
@@ -111,7 +114,8 @@ function deriveDeliverySpec({ format, preset = null, canvasW, canvasH, targetW, 
   return {
     width: w, height: h, targetH: height,
     ...(!fixed && !audioOnly && targetW ? { targetW: w } : {}),
-    fps: bdMode?.fps || preset?.fps || fps,
+    fps: bdMode?.fps || xdcamMode?.fps || preset?.fps || fps,
+    ...(xdcamMode ? { scan: xdcamMode.scan } : {}),
     videoKbps: format === 'mp3' ? null : kbps,
     timecodeWatermark: !audioOnly && burnTimecode ? { start: timecodeStart } : null,
   };

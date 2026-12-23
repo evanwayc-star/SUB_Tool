@@ -52,14 +52,21 @@ describe('validateSubtitlesBeforeExport', () => {
     expect(errors[0]).toMatch(/字幕超過 3 行/);
   });
 
-  it('should detect exceeding word limit', () => {
+  it('should detect exceeding word limit per line without false-flagging normal two-line cues or hidden tracks', () => {
+    stateModule.State.tracks = [
+      { name: 'CH_對白', visible: true },
+      { name: '隱藏草稿軌', visible: false },
+    ];
     stateModule.State.cues = [
-      { id: '1', start: 0, end: 1, text: '這是一句非常長的字幕超過了三十個字數限制請注意這是一句非常長的字幕', track: 0 }, // 33 chars
-      { id: '2', start: 1, end: 2, text: 'Hello World', track: 0 } // 10 chars (spaces removed)
+      { id: '1', start: 0, end: 1, text: '這是一句非常長的字幕超過了三十個字數限制請注意這是一句非常長的字幕', track: 0 }, // 33 chars on 1 line -> flagged
+      { id: '2', start: 1, end: 2, text: '第一行只有十六個字完全合乎規範喔\n第二行也只有十六個字不該相加誤判', track: 0 }, // 16 + 16 chars -> valid per-line!
+      { id: '3', start: 2, end: 3, text: '隱藏軌就算有超級無敵長超過三十個字數上限的草稿也不應該阻擋匯出流程喔喔喔', track: 1 }, // hidden track -> skipped!
     ];
     
     const errors = validateSubtitlesBeforeExport(30);
     expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('CH_對白');
     expect(errors[0]).toMatch(/字數過多/);
+    delete stateModule.State.tracks;
   });
 });

@@ -1,0 +1,839 @@
+/* ==============================================================================
+   SUB Tool — 64 軌音訊群組、語言碼與監聽降混純規則 (shared/audio-groups.cjs)
+   ==============================================================================
+   renderer 與 Electron main（mpv 監聽、FFmpeg 匯出計畫、佇列摘要）共用的零相依
+   純 CommonJS 領域規則（ADR-0004）。
+   禁止 require 任何模組、禁止 I/O、不觸碰 DOM 或全域狀態。
+============================================================================== */
+
+'use strict';
+
+const MAX_PROJECT_AUDIO_BUSES = 64;
+const PROJECT_BUS_COUNT_PRESETS = Object.freeze([2, 4, 6, 8, 10, 12, 16, 18, 24, 32, 64]);
+
+const INV_SQRT2 = 0.707107; // -3.01 dB
+
+const AUDIO_LANGUAGES = Object.freeze([
+  Object.freeze({ code: '', label: '未指定', shortLabel: '', iso639_2: '', color: '#94a3b8', aliases: Object.freeze([]) }),
+  Object.freeze({ code: 'cmn', label: '國語', shortLabel: '國語', iso639_2: 'zho', color: '#f59e0b', aliases: Object.freeze(['國語', '華語', '普通話', '中文', 'mandarin', 'cmn', 'zho', 'chi', 'zh-tw', 'zh-cn', 'zh', 'ch']) }),
+  Object.freeze({ code: 'yue', label: '粵語', shortLabel: '粵語', iso639_2: 'yue', color: '#f97316', aliases: Object.freeze(['粵語', '廣東話', 'cantonese', 'yue', 'zh-hk', 'hk']) }),
+  Object.freeze({ code: 'nan', label: '臺語', shortLabel: '臺語', iso639_2: 'nan', color: '#eab308', aliases: Object.freeze(['臺語', '台語', '閩南語', 'taiwanese', 'nan', 'tw']) }),
+  Object.freeze({ code: 'eng', label: '英語', shortLabel: '英語', iso639_2: 'eng', color: '#38bdf8', aliases: Object.freeze(['英語', '英文', 'english', 'eng', 'en']) }),
+  Object.freeze({ code: 'jpn', label: '日語', shortLabel: '日語', iso639_2: 'jpn', color: '#f472b6', aliases: Object.freeze(['日語', '日文', 'japanese', 'jpn', 'ja', 'jp']) }),
+  Object.freeze({ code: 'kor', label: '韓語', shortLabel: '韓語', iso639_2: 'kor', color: '#a78bfa', aliases: Object.freeze(['韓語', '韓文', 'korean', 'kor', 'ko', 'kr']) }),
+  Object.freeze({ code: 'fra', label: '法語', shortLabel: '法語', iso639_2: 'fra', color: '#60a5fa', aliases: Object.freeze(['法語', '法文', 'french', 'fra', 'fre', 'fr']) }),
+  Object.freeze({ code: 'deu', label: '德語', shortLabel: '德語', iso639_2: 'deu', color: '#94a3b8', aliases: Object.freeze(['德語', '德文', 'german', 'deu', 'ger', 'de']) }),
+  Object.freeze({ code: 'spa', label: '西語', shortLabel: '西語', iso639_2: 'spa', color: '#fb923c', aliases: Object.freeze(['西語', '西班牙語', 'spanish', 'spa', 'es']) }),
+  Object.freeze({ code: 'tha', label: '泰語', shortLabel: '泰語', iso639_2: 'tha', color: '#34d399', aliases: Object.freeze(['泰語', '泰文', 'thai', 'tha', 'th']) }),
+  Object.freeze({ code: 'vie', label: '越語', shortLabel: '越語', iso639_2: 'vie', color: '#2dd4bf', aliases: Object.freeze(['越語', '越南語', 'vietnamese', 'vie', 'vi']) }),
+  Object.freeze({ code: 'und', label: '原音', shortLabel: '原音', iso639_2: 'und', color: '#cbd5e1', aliases: Object.freeze(['原音', 'original', 'orig', 'und']) }),
+  Object.freeze({ code: 'zxx', label: '通用 (M&E)', shortLabel: 'ME', iso639_2: 'zxx', color: '#22c55e', aliases: Object.freeze(['通用', 'zxx']) }),
+]);
+
+const LANGUAGE_BY_CODE = new Map(AUDIO_LANGUAGES.map(item => [item.code, item]));
+
+const AUDIO_GROUP_ROLES = Object.freeze([
+  Object.freeze({ role: 'mono',  label: 'Mono',               shortLabel: 'Mono',  defaultLayout: 'mono',   allowedLayouts: Object.freeze(['mono']),            kind: 'program',       disposition: '',                 color: '#94a3b8' }),
+  Object.freeze({ role: '2.0FM', label: '2.0FM',              shortLabel: '2.0FM', defaultLayout: 'stereo', allowedLayouts: Object.freeze(['stereo']),          kind: 'fm',            disposition: '',                 color: '#38bdf8' }),
+  Object.freeze({ role: '2.0ME', label: '2.0ME',              shortLabel: '2.0ME', defaultLayout: 'stereo', allowedLayouts: Object.freeze(['stereo']),          kind: 'me',            disposition: '',                 color: '#34d399' }),
+  Object.freeze({ role: '2.1FM', label: '2.1FM',              shortLabel: '2.1FM', defaultLayout: '2.1',    allowedLayouts: Object.freeze(['2.1']),             kind: 'fm',            disposition: '',                 color: '#0ea5e9' }),
+  Object.freeze({ role: '2.1ME', label: '2.1ME',              shortLabel: '2.1ME', defaultLayout: '2.1',    allowedLayouts: Object.freeze(['2.1']),             kind: 'me',            disposition: '',                 color: '#10b981' }),
+  Object.freeze({ role: '5.1FM', label: '5.1FM',              shortLabel: '5.1FM', defaultLayout: '5.1',    allowedLayouts: Object.freeze(['5.1']),             kind: 'fm',            disposition: '',                 color: '#f59e0b' }),
+  Object.freeze({ role: '5.1ME', label: '5.1ME',              shortLabel: '5.1ME', defaultLayout: '5.1',    allowedLayouts: Object.freeze(['5.1']),             kind: 'me',            disposition: '',                 color: '#22c55e' }),
+  Object.freeze({ role: '7.1FM', label: '7.1FM',              shortLabel: '7.1FM', defaultLayout: '7.1',    allowedLayouts: Object.freeze(['7.1']),             kind: 'fm',            disposition: '',                 color: '#a855f7' }),
+  Object.freeze({ role: '7.1ME', label: '7.1ME',              shortLabel: '7.1ME', defaultLayout: '7.1',    allowedLayouts: Object.freeze(['7.1']),             kind: 'me',            disposition: '',                 color: '#14b8a6' }),
+  Object.freeze({ role: 'HI',    label: 'HI (聽力障礙輔助)',   shortLabel: 'HI',    defaultLayout: 'mono',   allowedLayouts: Object.freeze(['mono', 'stereo']),  kind: 'accessibility', disposition: 'hearing_impaired', color: '#f472b6' }),
+  Object.freeze({ role: 'VI-N',  label: 'VI-N (視覺障礙-旁白)', shortLabel: 'VI-N',  defaultLayout: 'mono',   allowedLayouts: Object.freeze(['mono', 'stereo']),  kind: 'accessibility', disposition: 'visual_impaired',  color: '#fb7185' }),
+]);
+
+const ROLE_BY_ID = new Map(AUDIO_GROUP_ROLES.map(item => [item.role, item]));
+
+const AUDIO_STREAM_LAYOUTS = Object.freeze({
+  mono: Object.freeze({
+    layout: 'mono',
+    label: 'Mono',
+    shortLabel: '1.0',
+    inputChannels: 1,
+    outputChannels: 1,
+    ffmpegLayout: 'mono',
+    channelNames: Object.freeze(['FC']),
+    uiChannels: Object.freeze(['單聲道 C']),
+    shortChannels: Object.freeze(['C']),
+    downmix: null,
+  }),
+  stereo: Object.freeze({
+    layout: 'stereo',
+    label: 'Stereo (L, R)',
+    shortLabel: '2.0',
+    inputChannels: 2,
+    outputChannels: 2,
+    ffmpegLayout: 'stereo',
+    channelNames: Object.freeze(['FL', 'FR']),
+    uiChannels: Object.freeze(['左聲道 L', '右聲道 R']),
+    shortChannels: Object.freeze(['L', 'R']),
+    downmix: null,
+  }),
+  stereoLtRt: Object.freeze({
+    layout: 'stereoLtRt',
+    label: 'Stereo (Lt, Rt)',
+    shortLabel: '2.0 LtRt',
+    inputChannels: 2,
+    outputChannels: 2,
+    ffmpegLayout: 'stereo',
+    channelNames: Object.freeze(['FL', 'FR']),
+    uiChannels: Object.freeze(['左聲道 Lt', '右聲道 Rt']),
+    shortChannels: Object.freeze(['Lt', 'Rt']),
+    downmix: null,
+  }),
+  '2.1': Object.freeze({
+    layout: '2.1',
+    label: '2.1 (L, R, LFE)',
+    shortLabel: '2.1',
+    inputChannels: 3,
+    outputChannels: 3,
+    ffmpegLayout: '2.1',
+    channelNames: Object.freeze(['FL', 'FR', 'LFE']),
+    uiChannels: Object.freeze(['左 L', '右 R', '低頻 LFE']),
+    shortChannels: Object.freeze(['L', 'R', 'LFE']),
+    downmix: null,
+  }),
+  '5.1': Object.freeze({
+    layout: '5.1',
+    label: '5.1 (L, R, C, LFE, Ls, Rs)',
+    shortLabel: '5.1',
+    inputChannels: 6,
+    outputChannels: 6,
+    ffmpegLayout: '5.1',
+    channelNames: Object.freeze(['FL', 'FR', 'FC', 'LFE', 'BL', 'BR']),
+    uiChannels: Object.freeze(['左 L', '右 R', '中央 C', '低頻 LFE', '左環繞 Ls', '右環繞 Rs']),
+    shortChannels: Object.freeze(['L', 'R', 'C', 'LFE', 'Ls', 'Rs']),
+    downmix: null,
+  }),
+  '7.1': Object.freeze({
+    layout: '7.1',
+    label: '7.1 (L, R, C, LFE, Lb, Rb, Ls, Rs)',
+    shortLabel: '7.1',
+    inputChannels: 8,
+    outputChannels: 8,
+    ffmpegLayout: '7.1',
+    channelNames: Object.freeze(['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR']),
+    sideFirstChannelNames: Object.freeze(['FL', 'FR', 'FC', 'LFE', 'SL', 'SR', 'BL', 'BR']),
+    uiChannels: Object.freeze(['左 L', '右 R', '中央 C', '低頻 LFE', '後左 Lb', '後右 Rb', '側左 Ls', '側右 Rs']),
+    sideFirstUiChannels: Object.freeze(['左 L', '右 R', '中央 C', '低頻 LFE', '側左 Lss', '側右 Rss', '後左 Lrs', '後右 Rrs']),
+    shortChannels: Object.freeze(['L', 'R', 'C', 'LFE', 'Lb', 'Rb', 'Ls', 'Rs']),
+    sideFirstShortChannels: Object.freeze(['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs']),
+    downmix: null,
+  }),
+  stereoFrom21: Object.freeze({
+    layout: 'stereoFrom21',
+    label: '2.0 降混（2.1 → 2.0）',
+    shortLabel: '2.0（2.1 降混）',
+    inputChannels: 3,
+    outputChannels: 2,
+    inputLayout: '2.1',
+    ffmpegLayout: 'stereo',
+    inputChannelNames: Object.freeze(['FL', 'FR', 'LFE']),
+    channelNames: Object.freeze(['FL', 'FR']),
+    uiChannels: Object.freeze(['左 L (0 dB)', '右 R (0 dB)', '低頻 LFE (−6 dB 均分 L/R)']),
+    shortChannels: Object.freeze(['L', 'R', 'LFE']),
+    downmix: '2.1->2.0',
+  }),
+  stereoFrom51: Object.freeze({
+    layout: 'stereoFrom51',
+    label: '2.0 降混（5.1 → 2.0）',
+    shortLabel: '2.0（5.1 降混）',
+    inputChannels: 6,
+    outputChannels: 2,
+    inputLayout: '5.1',
+    ffmpegLayout: 'stereo',
+    inputChannelNames: Object.freeze(['FL', 'FR', 'FC', 'LFE', 'BL', 'BR']),
+    channelNames: Object.freeze(['FL', 'FR']),
+    uiChannels: Object.freeze([
+      '左 L (0 dB)', '右 R (0 dB)', '中央 C (−3 dB 均分 L/R)',
+      '低頻 LFE (−6 dB 均分 L/R)', '左環繞 Ls (−3 dB)', '右環繞 Rs (−3 dB)',
+    ]),
+    shortChannels: Object.freeze(['L', 'R', 'C', 'LFE', 'Ls', 'Rs']),
+    downmix: '5.1->2.0',
+  }),
+  stereoFrom71: Object.freeze({
+    layout: 'stereoFrom71',
+    label: '2.0 降混（7.1 → 2.0）',
+    shortLabel: '2.0（7.1 降混）',
+    inputChannels: 8,
+    outputChannels: 2,
+    inputLayout: '7.1',
+    ffmpegLayout: 'stereo',
+    inputChannelNames: Object.freeze(['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR']),
+    sideFirstInputChannelNames: Object.freeze(['FL', 'FR', 'FC', 'LFE', 'SL', 'SR', 'BL', 'BR']),
+    channelNames: Object.freeze(['FL', 'FR']),
+    uiChannels: Object.freeze([
+      '左 L (0 dB)', '右 R (0 dB)', '中央 C (−3 dB 均分 L/R)', '低頻 LFE (−6 dB 均分 L/R)',
+      '後左 Lb (−6 dB)', '後右 Rb (−6 dB)', '側左 Ls (−6 dB)', '側右 Rs (−6 dB)',
+    ]),
+    sideFirstUiChannels: Object.freeze([
+      '左 L (0 dB)', '右 R (0 dB)', '中央 C (−3 dB 均分 L/R)', '低頻 LFE (−6 dB 均分 L/R)',
+      '側左 Lss (−6 dB)', '側右 Rss (−6 dB)', '後左 Lrs (−6 dB)', '後右 Rrs (−6 dB)',
+    ]),
+    shortChannels: Object.freeze(['L', 'R', 'C', 'LFE', 'Lb', 'Rb', 'Ls', 'Rs']),
+    sideFirstShortChannels: Object.freeze(['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs']),
+    downmix: '7.1->2.0',
+  }),
+  surround51From71: Object.freeze({
+    layout: 'surround51From71',
+    label: '5.1 降混（7.1 → 5.1）',
+    shortLabel: '5.1（7.1 降混）',
+    inputChannels: 8,
+    outputChannels: 6,
+    inputLayout: '7.1',
+    ffmpegLayout: '5.1',
+    inputChannelNames: Object.freeze(['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR']),
+    sideFirstInputChannelNames: Object.freeze(['FL', 'FR', 'FC', 'LFE', 'SL', 'SR', 'BL', 'BR']),
+    channelNames: Object.freeze(['FL', 'FR', 'FC', 'LFE', 'BL', 'BR']),
+    uiChannels: Object.freeze([
+      '左 L (0 dB)', '右 R (0 dB)', '中央 C (0 dB)', '低頻 LFE (0 dB)',
+      '後左 Lb (−3 dB → Ls)', '後右 Rb (−3 dB → Rs)', '側左 Ls (−3 dB → Ls)', '側右 Rs (−3 dB → Rs)',
+    ]),
+    sideFirstUiChannels: Object.freeze([
+      '左 L (0 dB)', '右 R (0 dB)', '中央 C (0 dB)', '低頻 LFE (0 dB)',
+      '側左 Lss (−3 dB → Ls)', '側右 Rss (−3 dB → Rs)', '後左 Lrs (−3 dB → Ls)', '後右 Rrs (−3 dB → Rs)',
+    ]),
+    shortChannels: Object.freeze(['L', 'R', 'C', 'LFE', 'Lb', 'Rb', 'Ls', 'Rs']),
+    sideFirstShortChannels: Object.freeze(['L', 'R', 'C', 'LFE', 'Lss', 'Rss', 'Lrs', 'Rrs']),
+    downmix: '7.1->5.1',
+  }),
+});
+
+function getStreamLayoutSpec(layout) {
+  return Object.hasOwn(AUDIO_STREAM_LAYOUTS, layout) ? AUDIO_STREAM_LAYOUTS[layout] : null;
+}
+
+function getGroupRoleSpec(role) {
+  return ROLE_BY_ID.get(String(role || '')) || null;
+}
+
+function layoutInputWidth(layout) {
+  return getStreamLayoutSpec(layout)?.inputChannels || 1;
+}
+
+function layoutOutputWidth(layout) {
+  return getStreamLayoutSpec(layout)?.outputChannels || 1;
+}
+
+function isDownmixLayout(layout) {
+  return !!getStreamLayoutSpec(layout)?.downmix;
+}
+
+function channelOrderForLayout(layout, channelOrder = 'smpte') {
+  return ['7.1', 'stereoFrom71', 'surround51From71'].includes(layout) && channelOrder === 'sideFirst'
+    ? 'sideFirst'
+    : 'smpte';
+}
+
+function ffmpegInputChannelNames(layout, channelOrder = 'smpte') {
+  const spec = getStreamLayoutSpec(layout);
+  if (!spec) return ['FC'];
+  const sideFirst = channelOrderForLayout(layout, channelOrder) === 'sideFirst';
+  if (spec.downmix) {
+    return sideFirst && spec.sideFirstInputChannelNames ? spec.sideFirstInputChannelNames : (spec.inputChannelNames || spec.channelNames);
+  }
+  return sideFirst && spec.sideFirstChannelNames ? spec.sideFirstChannelNames : spec.channelNames;
+}
+
+function uiChannelLabels(layout, channelOrder = 'smpte', { short = false } = {}) {
+  const spec = getStreamLayoutSpec(layout);
+  if (!spec) return ['單聲道'];
+  const sideFirst = channelOrderForLayout(layout, channelOrder) === 'sideFirst';
+  if (short) {
+    return sideFirst && spec.sideFirstShortChannels ? spec.sideFirstShortChannels : spec.shortChannels;
+  }
+  return sideFirst && spec.sideFirstUiChannels ? spec.sideFirstUiChannels : spec.uiChannels;
+}
+
+function normalizeAudioLanguage(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return '';
+  if (LANGUAGE_BY_CODE.has(text)) return text;
+  const lower = text.toLowerCase();
+  if (LANGUAGE_BY_CODE.has(lower)) return lower;
+  for (const lang of AUDIO_LANGUAGES) {
+    if (!lang.code) continue;
+    if (lang.label.toLowerCase() === lower || lang.shortLabel.toLowerCase() === lower) return lang.code;
+    if (lang.aliases.includes(lower)) return lang.code;
+  }
+  return text.slice(0, 24);
+}
+
+function audioLanguageInfo(raw) {
+  const code = normalizeAudioLanguage(raw);
+  if (!code) return AUDIO_LANGUAGES[0];
+  const preset = LANGUAGE_BY_CODE.get(code);
+  if (preset) return preset;
+  return { code, label: code, shortLabel: code, iso639_2: /^[a-z]{3}$/i.test(code) ? code.toLowerCase() : '', color: '#94a3b8', aliases: [] };
+}
+
+function audioLanguageLabel(raw) {
+  const info = audioLanguageInfo(raw);
+  if (!info.code) return '';
+  return info.shortLabel || info.label || '';
+}
+
+function audioLanguageContainerCode(raw) {
+  return audioLanguageInfo(raw).iso639_2 || '';
+}
+
+function detectLanguageFromText(text) {
+  const raw = typeof text === 'string' ? text.trim() : '';
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  for (const lang of AUDIO_LANGUAGES) {
+    if (!lang.code || lang.code === 'zxx' || lang.code === 'und') continue;
+    for (const alias of lang.aliases) {
+      if (/^[a-z-]+$/i.test(alias)) {
+        if (alias.length <= 2) {
+          const re = new RegExp(`(?:^|[^a-z])${alias}(?:[^a-z]|$)`, 'i');
+          if (re.test(lower)) return lang.code;
+        } else if (lower.includes(alias)) {
+          return lang.code;
+        }
+      } else if (raw.includes(alias)) {
+        return lang.code;
+      }
+    }
+  }
+  return '';
+}
+
+function normalizeGroupRole(rawRole, layout = 'mono', name = '', disposition = null) {
+  if (rawRole && ROLE_BY_ID.has(String(rawRole))) return String(rawRole);
+  const text = String(name || '');
+  const lower = text.toLowerCase();
+  const isHi = disposition?.hearing_impaired === 1 || disposition === 'hearing_impaired' || /(?:^|[\s_\-.(])hi(?:$|[\s_\-.)])|聽障|聽力障礙/i.test(text);
+  if (isHi) return 'HI';
+  const isVi = disposition?.visual_impaired === 1 || disposition === 'visual_impaired' || /(?:^|[\s_\-.(])(vi-?n|ad)(?:$|[\s_\-.)])|視障|視覺障礙|口述影像|旁白/i.test(text);
+  if (isVi) return 'VI-N';
+  const isMe = /(?:^|[\s_\-.\d])m&?e(?:$|[\s_\-.])/i.test(lower) || /國際音|音樂音效/.test(text);
+  if (layout === '7.1' || layout === 'stereoFrom71' || layout === 'surround51From71') return isMe ? '7.1ME' : '7.1FM';
+  if (layout === '5.1' || layout === 'stereoFrom51') return isMe ? '5.1ME' : '5.1FM';
+  if (layout === '2.1' || layout === 'stereoFrom21') return isMe ? '2.1ME' : '2.1FM';
+  if (layout === 'stereo' || layout === 'stereoLtRt') return isMe ? '2.0ME' : '2.0FM';
+  return 'mono';
+}
+
+function defaultLayoutForRole(role, currentLayout = '') {
+  const spec = getGroupRoleSpec(role);
+  if (!spec) return getStreamLayoutSpec(currentLayout) ? currentLayout : 'mono';
+  if (spec.allowedLayouts.includes(currentLayout)) return currentLayout;
+  return spec.defaultLayout;
+}
+
+function audioGroupDisposition(group) {
+  if (!group) return '';
+  if (group.disposition === 'hearing_impaired' || group.disposition === 'visual_impaired') return group.disposition;
+  const spec = getGroupRoleSpec(group.role);
+  return spec?.disposition || '';
+}
+
+function defaultAudioGroupName({ role = 'mono', layout = 'mono', language = '' } = {}) {
+  const spec = getGroupRoleSpec(role);
+  let base = spec?.shortLabel || getStreamLayoutSpec(layout)?.shortLabel || 'Mono';
+  if (layout === 'stereoFrom51' || layout === 'stereoFrom71' || layout === 'stereoFrom21') {
+    base = base.replace(/^[572]\.1/, '2.0');
+  } else if (layout === 'surround51From71') {
+    base = base.replace(/^7\.1/, '5.1');
+  }
+  const langLabel = audioLanguageLabel(language);
+  if (!langLabel || language === 'zxx') return base;
+  return `${base}-${langLabel}`;
+}
+
+function formatAudioGroupName(group) {
+  const explicit = typeof group?.name === 'string' ? group.name.trim() : '';
+  if (!explicit) return defaultAudioGroupName(group || {});
+  const langLabel = audioLanguageLabel(group?.language);
+  if (langLabel && group?.language !== 'zxx' && !explicit.includes(langLabel)) {
+    return `${explicit}-${langLabel}`;
+  }
+  return explicit;
+}
+
+function inferGroupFromStream(stream, index = 0) {
+  const channels = Math.max(1, Math.floor(Number(stream?.channels) || 1));
+  const layout = channels >= 8 ? '7.1'
+    : channels >= 6 ? '5.1'
+      : channels === 3 ? '2.1'
+        : channels === 2 ? 'stereo'
+          : 'mono';
+  const title = typeof stream?.title === 'string' ? stream.title.trim() : '';
+  const role = normalizeGroupRole(stream?.role, layout, title, stream?.disposition);
+  const effectiveLayout = defaultLayoutForRole(role, layout);
+  const rawLang = stream?.lang || stream?.language || '';
+  const normalizedLang = rawLang && rawLang.toLowerCase() !== 'und'
+    ? normalizeAudioLanguage(rawLang)
+    : detectLanguageFromText(title);
+  const isMe = role.endsWith('ME');
+  const language = normalizedLang || (isMe ? 'zxx' : '');
+  const channelLayoutStr = String(stream?.channelLayout || stream?.channel_layout || '').toLowerCase();
+  const channelOrder = effectiveLayout === '7.1' && /side|lss/.test(channelLayoutStr) ? 'sideFirst' : 'smpte';
+  return {
+    id: `grp-${index + 1}`,
+    role,
+    layout: effectiveLayout,
+    language,
+    channelOrder,
+    name: title || defaultAudioGroupName({ role, layout: effectiveLayout, language }),
+    disposition: audioGroupDisposition({ role, disposition: stream?.disposition }),
+    channels,
+  };
+}
+
+/* ===== 監聽立體聲係數矩陣（WebAudio 與 mpv 兩路共源） ===== */
+
+/**
+ * 單一群組內第 `channelIndex` 個聲道對監聽左右喇叭的增益係數。
+ * @returns {{ gainL: number, gainR: number, isLfe: boolean }}
+ */
+function monitorPositionGains(layout, channelIndex, channelOrder = 'smpte') {
+  const idx = Math.max(0, Math.floor(Number(channelIndex) || 0));
+  switch (layout) {
+    case 'stereo':
+    case 'stereoLtRt':
+      return idx === 0
+        ? { gainL: 1, gainR: 0, isLfe: false }
+        : { gainL: 0, gainR: 1, isLfe: false };
+    case '2.1':
+    case 'stereoFrom21':
+      if (idx === 0) return { gainL: 1, gainR: 0, isLfe: false };
+      if (idx === 1) return { gainL: 0, gainR: 1, isLfe: false };
+      return { gainL: 0.5, gainR: 0.5, isLfe: true };
+    case '5.1':
+    case 'stereoFrom51':
+      if (idx === 0) return { gainL: 1, gainR: 0, isLfe: false };
+      if (idx === 1) return { gainL: 0, gainR: 1, isLfe: false };
+      if (idx === 2) return { gainL: INV_SQRT2, gainR: INV_SQRT2, isLfe: false };
+      if (idx === 3) return { gainL: 0.5, gainR: 0.5, isLfe: true };
+      if (idx === 4) return { gainL: INV_SQRT2, gainR: 0, isLfe: false };
+      return { gainL: 0, gainR: INV_SQRT2, isLfe: false };
+    case '7.1':
+    case 'stereoFrom71':
+    case 'surround51From71':
+      // 無論 SMPTE (BL, BR, SL, SR) 或影院側環繞先 (SL, SR, BL, BR)，
+      // index 4/6 皆為左側環繞、5/7 皆為右側環繞，各 -6 dB 使左右總環繞能量與 5.1 (-3 dB) 一致。
+      void channelOrder;
+      if (idx === 0) return { gainL: 1, gainR: 0, isLfe: false };
+      if (idx === 1) return { gainL: 0, gainR: 1, isLfe: false };
+      if (idx === 2) return { gainL: INV_SQRT2, gainR: INV_SQRT2, isLfe: false };
+      if (idx === 3) return { gainL: 0.5, gainR: 0.5, isLfe: true };
+      if (idx === 4 || idx === 6) return { gainL: 0.5, gainR: 0, isLfe: false };
+      return { gainL: 0, gainR: 0.5, isLfe: false };
+    case 'mono':
+    default:
+      return { gainL: 1, gainR: 1, isLfe: false };
+  }
+}
+
+/**
+ * 判斷專案群組是否屬於「已編組的多群組專案」（有明確 Stereo / 2.1 / 5.1 / 7.1 / HI / VI-N 或命名群組）。
+ * 全為未命名單聲道預設時視為「未編組新素材」，監聽預設全軌可聽方便辨識排列。
+ */
+function hasStructuredAudioGroups(groups) {
+  if (!Array.isArray(groups) || !groups.length) return false;
+  return groups.some(group => {
+    if (!group || !Array.isArray(group.busIds) || !group.busIds.length) return false;
+    if (group.layout && group.layout !== 'mono') return true;
+    if (group.role && group.role !== 'mono') return true;
+    if (group.language) return true;
+    if (typeof group.name === 'string' && group.name.trim() && !/^A\d+\s+Mono$/i.test(group.name.trim())) return true;
+    return false;
+  });
+}
+
+function normalizeMonitorState(raw, groups = []) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const validGroupIds = new Set((Array.isArray(groups) ? groups : []).map(g => String(g?.id || '')).filter(Boolean));
+  const structured = hasStructuredAudioGroups(groups);
+  let mode = src.mode === 'all' || src.mode === 'group' ? src.mode : (structured ? 'group' : 'all');
+  let groupIds = Array.isArray(src.groupIds)
+    ? [...new Set(src.groupIds.map(String).filter(id => validGroupIds.has(id)))]
+    : [];
+  if (mode === 'group') {
+    if (!groupIds.length && groups.length && structured) {
+      groupIds = [String(groups[0].id)];
+    } else if (!structured) {
+      mode = 'all';
+      groupIds = [];
+    }
+  }
+  return {
+    mode,
+    groupIds,
+    lfeEnabled: true,
+    monoCheck: !!src.monoCheck,
+    followSubtitleLanguage: !!src.followSubtitleLanguage,
+  };
+}
+
+/**
+ * 計算專案每一條 bus 在目前監聽狀態下的左右聲道係數 `{ audible, gainL, gainR, groupId, channelLabel, isLfe }`。
+ * 規則（ADR-0004 §3）：
+ * 1. 單軌 Solo 優先於監聽群組與群組 Mute（方便辨認原音軌），且保留該軌原本聲像位置。
+ * 2. 群組 Solo 優先於其他未 Solo 群組。
+ * 3. 無單軌/群組 Solo 時，若 monitor.mode === 'group' 且專案已有結構化群組，只監聽 monitor.groupIds。
+ * 4. 群組音量 `group.volume` 與單軌音量 `bus.volume` 相乘。
+ * 5. `lfeEnabled === false` 靜音 LFE 監聽；`monoCheck === true` 將左右聲道平均折疊為單聲道。
+ */
+function computeProjectMonitorMap(project) {
+  const buses = Array.isArray(project?.buses) ? project.buses : [];
+  const groups = Array.isArray(project?.groups) && project.groups.length
+    ? project.groups
+    : (Array.isArray(project?.exportLayout?.streams) ? project.exportLayout.streams : []);
+  const monitor = normalizeMonitorState(project?.monitor, groups);
+
+  const busOwner = new Map();
+  for (const group of groups) {
+    if (!group || !Array.isArray(group.busIds)) continue;
+    const labels = uiChannelLabels(group.layout || 'mono', group.channelOrder, { short: true });
+    group.busIds.forEach((busId, channelIndex) => {
+      const key = String(busId);
+      if (!busOwner.has(key)) {
+        busOwner.set(key, { group, channelIndex, channelLabel: labels[channelIndex] || `Ch${channelIndex + 1}` });
+      }
+    });
+  }
+
+  const anyBusSolo = buses.some(bus => !!bus?.solo);
+  const anyGroupSolo = !anyBusSolo && groups.some(group => !!group?.solo);
+  const activeMonitorGroupIds = new Set(monitor.mode === 'group' ? monitor.groupIds : []);
+
+  const result = new Map();
+  for (const bus of buses) {
+    const id = String(bus?.id || '');
+    if (!id) continue;
+    const owner = busOwner.get(id) || null;
+    const group = owner?.group || null;
+
+    // 判斷本 bus 在監聽中是否被選通
+    let audible = false;
+    if (anyBusSolo) {
+      audible = !!bus.solo && !bus.muted;
+    } else if (anyGroupSolo) {
+      audible = !!group?.solo && !group.muted && !bus.muted;
+    } else if (monitor.mode === 'group' && activeMonitorGroupIds.size > 0) {
+      audible = !!group && activeMonitorGroupIds.has(String(group.id)) && !group.muted && !bus.muted;
+    } else {
+      audible = !bus.muted && !group?.muted;
+    }
+
+    const busGain = Math.max(0, Number(bus?.volume == null ? 1 : bus.volume) || 0);
+    const groupGain = Math.max(0, Number(group?.volume == null ? 1 : group.volume) || 0);
+    const totalBusGain = busGain * groupGain;
+
+    const pos = owner
+      ? monitorPositionGains(group.layout || 'mono', owner.channelIndex, group.channelOrder)
+      : { gainL: 1, gainR: 1, isLfe: false };
+
+    let gainL = audible ? pos.gainL * totalBusGain : 0;
+    let gainR = audible ? pos.gainR * totalBusGain : 0;
+
+    if (pos.isLfe && !monitor.lfeEnabled) {
+      gainL = 0;
+      gainR = 0;
+    }
+    if (monitor.monoCheck && (gainL > 0 || gainR > 0)) {
+      const mono = (gainL + gainR) * 0.5;
+      gainL = mono;
+      gainR = mono;
+    }
+
+    result.set(id, {
+      audible: audible && totalBusGain > 0 && (gainL > 0 || gainR > 0),
+      busAudible: !bus.muted && !group?.muted && (!anyBusSolo || !!bus.solo) && (!anyGroupSolo || !!group?.solo) && totalBusGain > 0,
+      busGain: totalBusGain,
+      gainL,
+      gainR,
+      isLfe: pos.isLfe,
+      groupId: group ? String(group.id) : null,
+      channelIndex: owner ? owner.channelIndex : 0,
+      channelLabel: owner ? owner.channelLabel : '',
+    });
+  }
+  return result;
+}
+
+/* ===== 素材音訊分組配置（Clip / Source Audio Groups） ===== */
+
+const SOURCE_GROUP_PRESETS = Object.freeze([
+  Object.freeze({ id: 'src-2-fm', count: 2, label: '2.0FM', groups: [
+    { role: '2.0FM', layout: 'stereo', language: '', name: '2.0FM' },
+  ] }),
+  Object.freeze({ id: 'src-2-me', count: 2, label: '2.0ME', groups: [
+    { role: '2.0ME', layout: 'stereo', language: 'zxx', name: '2.0ME' },
+  ] }),
+  Object.freeze({ id: 'src-2-mono', count: 2, label: '2× Mono', groups: [
+    { role: 'mono', layout: 'mono', language: '', name: 'Mono 1' },
+    { role: 'mono', layout: 'mono', language: '', name: 'Mono 2' },
+  ] }),
+  Object.freeze({ id: 'src-3-21', count: 3, label: '2.1FM', groups: [
+    { role: '2.1FM', layout: '2.1', language: '', name: '2.1FM' },
+  ] }),
+  Object.freeze({ id: 'src-3-fm-hi', count: 3, label: '2.0FM + HI', groups: [
+    { role: '2.0FM', layout: 'stereo', language: '', name: '2.0FM' },
+    { role: 'HI', layout: 'mono', language: '', name: 'HI' },
+  ] }),
+  Object.freeze({ id: 'src-3-fm-vin', count: 3, label: '2.0FM + VI-N', groups: [
+    { role: '2.0FM', layout: 'stereo', language: '', name: '2.0FM' },
+    { role: 'VI-N', layout: 'mono', language: '', name: 'VI-N' },
+  ] }),
+  Object.freeze({ id: 'src-4-fm-me', count: 4, label: '2.0FM + 2.0ME', groups: [
+    { role: '2.0FM', layout: 'stereo', language: '', name: '2.0FM' },
+    { role: '2.0ME', layout: 'stereo', language: 'zxx', name: '2.0ME' },
+  ] }),
+  Object.freeze({ id: 'src-4-bi', count: 4, label: '2.0FM-國語 + 2.0FM-粵語', groups: [
+    { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
+    { role: '2.0FM', layout: 'stereo', language: 'yue', name: '2.0FM-粵語' },
+  ] }),
+  Object.freeze({ id: 'src-4-access', count: 4, label: '2.0FM + HI + VI-N', groups: [
+    { role: '2.0FM', layout: 'stereo', language: '', name: '2.0FM' },
+    { role: 'HI', layout: 'mono', language: '', name: 'HI' },
+    { role: 'VI-N', layout: 'mono', language: '', name: 'VI-N' },
+  ] }),
+  Object.freeze({ id: 'src-6-51fm', count: 6, label: '5.1FM', groups: [
+    { role: '5.1FM', layout: '5.1', language: '', name: '5.1FM' },
+  ] }),
+  Object.freeze({ id: 'src-6-51me', count: 6, label: '5.1ME', groups: [
+    { role: '5.1ME', layout: '5.1', language: 'zxx', name: '5.1ME' },
+  ] }),
+  Object.freeze({ id: 'src-6-bi-me', count: 6, label: '2.0FM-國語 + 2.0FM-粵語 + 2.0ME', groups: [
+    { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
+    { role: '2.0FM', layout: 'stereo', language: 'yue', name: '2.0FM-粵語' },
+    { role: '2.0ME', layout: 'stereo', language: 'zxx', name: '2.0ME' },
+  ] }),
+  Object.freeze({ id: 'src-8-51-20', count: 8, label: '5.1FM + 2.0FM', groups: [
+    { role: '5.1FM', layout: '5.1', language: 'cmn', name: '5.1FM-國語' },
+    { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
+  ] }),
+  Object.freeze({ id: 'src-8-20-51', count: 8, label: '2.0FM + 5.1FM', groups: [
+    { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
+    { role: '5.1FM', layout: '5.1', language: 'cmn', name: '5.1FM-國語' },
+  ] }),
+  Object.freeze({ id: 'src-8-51-me', count: 8, label: '5.1FM + 2.0ME', groups: [
+    { role: '5.1FM', layout: '5.1', language: '', name: '5.1FM' },
+    { role: '2.0ME', layout: 'stereo', language: 'zxx', name: '2.0ME' },
+  ] }),
+  Object.freeze({ id: 'src-8-71', count: 8, label: '7.1FM', groups: [
+    { role: '7.1FM', layout: '7.1', language: '', name: '7.1FM' },
+  ] }),
+  Object.freeze({ id: 'src-10-51-20-me', count: 10, label: '5.1FM + 2.0FM + 2.0ME', groups: [
+    { role: '5.1FM', layout: '5.1', language: 'cmn', name: '5.1FM-國語' },
+    { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
+    { role: '2.0ME', layout: 'stereo', language: 'zxx', name: '2.0ME' },
+  ] }),
+  Object.freeze({ id: 'src-10-71-20', count: 10, label: '7.1FM + 2.0FM', groups: [
+    { role: '7.1FM', layout: '7.1', language: 'cmn', name: '7.1FM-國語' },
+    { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
+  ] }),
+  Object.freeze({ id: 'src-12-51-bi', count: 12, label: '5.1FM-國語 + 5.1FM-粵語', groups: [
+    { role: '5.1FM', layout: '5.1', language: 'cmn', name: '5.1FM-國語' },
+    { role: '5.1FM', layout: '5.1', language: 'yue', name: '5.1FM-粵語' },
+  ] }),
+  Object.freeze({ id: 'src-12-51-me', count: 12, label: '5.1FM + 5.1ME', groups: [
+    { role: '5.1FM', layout: '5.1', language: '', name: '5.1FM' },
+    { role: '5.1ME', layout: '5.1', language: 'zxx', name: '5.1ME' },
+  ] }),
+  Object.freeze({ id: 'src-14-51-20-51me', count: 14, label: '5.1FM + 2.0FM + 5.1ME', groups: [
+    { role: '5.1FM', layout: '5.1', language: 'cmn', name: '5.1FM-國語' },
+    { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
+    { role: '5.1ME', layout: '5.1', language: 'zxx', name: '5.1ME' },
+  ] }),
+  Object.freeze({ id: 'src-16-bi', count: 16, label: '國語 5.1+2.0 + 粵語 5.1+2.0', groups: [
+    { role: '5.1FM', layout: '5.1', language: 'cmn', name: '5.1FM-國語' },
+    { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
+    { role: '5.1FM', layout: '5.1', language: 'yue', name: '5.1FM-粵語' },
+    { role: '2.0FM', layout: 'stereo', language: 'yue', name: '2.0FM-粵語' },
+  ] }),
+  Object.freeze({ id: 'src-18-bi-me', count: 18, label: '國語 5.1+2.0 + 粵語 5.1+2.0 + 2.0ME', groups: [
+    { role: '5.1FM', layout: '5.1', language: 'cmn', name: '5.1FM-國語' },
+    { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
+    { role: '5.1FM', layout: '5.1', language: 'yue', name: '5.1FM-粵語' },
+    { role: '2.0FM', layout: 'stereo', language: 'yue', name: '2.0FM-粵語' },
+    { role: '2.0ME', layout: 'stereo', language: 'zxx', name: '2.0ME' },
+  ] }),
+]);
+
+function normalizeSourceGroups(rawGroups, availableChannels = null) {
+  if (!Array.isArray(rawGroups) || !rawGroups.length) return null;
+  const validKeys = Array.isArray(availableChannels)
+    ? new Set(availableChannels.map(ch => `${Number(ch?.sourceStream) || 0}:${Number(ch?.sourceChannel) || 0}`))
+    : null;
+  const usedIds = new Set();
+  const out = [];
+  rawGroups.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    let id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `sg-${idx + 1}`;
+    while (usedIds.has(id)) id = `sg-${out.length + 1}-${usedIds.size + 1}`;
+    usedIds.add(id);
+    const rawLayout = typeof raw.layout === 'string' && getStreamLayoutSpec(raw.layout) && !isDownmixLayout(raw.layout)
+      ? raw.layout
+      : 'mono';
+    const role = normalizeGroupRole(raw.role, rawLayout, raw.name, raw.disposition);
+    const layout = defaultLayoutForRole(role, rawLayout);
+    const language = normalizeAudioLanguage(raw.language);
+    const channelOrder = channelOrderForLayout(layout, raw.channelOrder);
+    const disposition = audioGroupDisposition({ role, disposition: raw.disposition });
+    const name = typeof raw.name === 'string' && raw.name.trim()
+      ? raw.name.trim().slice(0, 120)
+      : defaultAudioGroupName({ role, layout, language });
+    const seenCh = new Set();
+    const channels = (Array.isArray(raw.channels) ? raw.channels : [])
+      .map(ch => ({
+        sourceStream: Math.max(0, Math.floor(Number(ch?.sourceStream) || 0)),
+        sourceChannel: Math.max(0, Math.floor(Number(ch?.sourceChannel) || 0)),
+      }))
+      .filter(ch => {
+        const key = `${ch.sourceStream}:${ch.sourceChannel}`;
+        if (seenCh.has(key)) return false;
+        if (validKeys && !validKeys.has(key)) return false;
+        seenCh.add(key);
+        return true;
+      });
+    if (!channels.length) return;
+    out.push({
+      id,
+      role,
+      layout,
+      ...(language ? { language } : {}),
+      ...(channelOrder === 'sideFirst' ? { channelOrder } : {}),
+      ...(disposition ? { disposition } : {}),
+      name,
+      channels,
+    });
+  });
+  return out.length ? out : null;
+}
+
+/**
+ * 讀取素材目前的音訊分組配置：優先採用使用者自訂的 `sourceMap.groups`，
+ * 否則在母帶含多聲道 packed stream 時自動由 `sourceMap.streams` 推斷。
+ */
+function inferSourceGroupsFromMap(sourceMap) {
+  const routes = Array.isArray(sourceMap?.channels) ? sourceMap.channels : [];
+  if (!routes.length) return [];
+  const saved = normalizeSourceGroups(sourceMap?.groups, routes);
+  if (saved) return saved;
+
+  const byStream = new Map();
+  for (const r of routes) {
+    const s = Math.max(0, Math.floor(Number(r?.sourceStream) || 0));
+    if (!byStream.has(s)) byStream.set(s, []);
+    byStream.get(s).push({ sourceStream: s, sourceChannel: Math.max(0, Math.floor(Number(r?.sourceChannel) || 0)) });
+  }
+  const entries = [...byStream.entries()].sort((a, b) => a[0] - b[0]);
+  const hasPackedMulti = entries.some(([, list]) => list.length > 1);
+  if (!hasPackedMulti) return [];
+
+  const metaList = Array.isArray(sourceMap?.streams) ? sourceMap.streams : [];
+  return entries.map(([streamIdx, list], idx) => {
+    const meta = metaList[streamIdx] || { channels: list.length };
+    const inferred = inferGroupFromStream({ ...meta, channels: list.length }, idx);
+    return {
+      id: `sg-${idx + 1}`,
+      role: inferred.role,
+      layout: inferred.layout,
+      ...(inferred.language ? { language: inferred.language } : {}),
+      ...(inferred.channelOrder === 'sideFirst' ? { channelOrder: 'sideFirst' } : {}),
+      ...(inferred.disposition ? { disposition: inferred.disposition } : {}),
+      name: inferred.name,
+      channels: list,
+    };
+  });
+}
+
+function buildSourceGroupsFromPreset(preset, routes) {
+  if (!preset || !Array.isArray(preset.groups) || !Array.isArray(routes) || !routes.length) return [];
+  let cursor = 0;
+  const groups = [];
+  preset.groups.forEach((spec, idx) => {
+    const width = layoutInputWidth(spec.layout);
+    const slice = routes.slice(cursor, cursor + width);
+    cursor += width;
+    if (!slice.length) return;
+    const role = normalizeGroupRole(spec.role, spec.layout, spec.name);
+    const layout = defaultLayoutForRole(role, spec.layout);
+    const language = normalizeAudioLanguage(spec.language);
+    const disposition = audioGroupDisposition({ role });
+    groups.push({
+      id: `sg-${idx + 1}`,
+      role,
+      layout,
+      ...(language ? { language } : {}),
+      ...(disposition ? { disposition } : {}),
+      name: spec.name || defaultAudioGroupName({ role, layout, language }),
+      channels: slice.map(r => ({
+        sourceStream: Math.max(0, Math.floor(Number(r?.sourceStream) || 0)),
+        sourceChannel: Math.max(0, Math.floor(Number(r?.sourceChannel) || 0)),
+      })),
+    });
+  });
+  return groups;
+}
+
+function sourceChannelGroupLabel(sourceMap, sourceStream, sourceChannel) {
+  const groups = inferSourceGroupsFromMap(sourceMap);
+  if (!groups.length) return null;
+  const s = Math.max(0, Math.floor(Number(sourceStream) || 0));
+  const c = Math.max(0, Math.floor(Number(sourceChannel) || 0));
+  for (const group of groups) {
+    const pos = (group.channels || []).findIndex(ch => ch.sourceStream === s && ch.sourceChannel === c);
+    if (pos >= 0) {
+      const speakers = uiChannelLabels(group.layout || 'mono', group.channelOrder, { short: true });
+      const speakerLabel = speakers[pos] || `Ch${pos + 1}`;
+      const groupName = formatAudioGroupName(group);
+      return {
+        groupId: group.id,
+        groupName,
+        role: group.role || 'mono',
+        language: group.language || '',
+        channelIndex: pos,
+        speakerLabel,
+        fullLabel: `${groupName} · ${speakerLabel}`,
+      };
+    }
+  }
+  return null;
+}
+
+module.exports = {
+  MAX_PROJECT_AUDIO_BUSES,
+  PROJECT_BUS_COUNT_PRESETS,
+  INV_SQRT2,
+  AUDIO_LANGUAGES,
+  AUDIO_GROUP_ROLES,
+  AUDIO_STREAM_LAYOUTS,
+  SOURCE_GROUP_PRESETS,
+  getStreamLayoutSpec,
+  getGroupRoleSpec,
+  layoutInputWidth,
+  layoutOutputWidth,
+  isDownmixLayout,
+  channelOrderForLayout,
+  ffmpegInputChannelNames,
+  uiChannelLabels,
+  normalizeAudioLanguage,
+  audioLanguageInfo,
+  audioLanguageLabel,
+  audioLanguageContainerCode,
+  detectLanguageFromText,
+  normalizeGroupRole,
+  defaultLayoutForRole,
+  audioGroupDisposition,
+  defaultAudioGroupName,
+  formatAudioGroupName,
+  inferGroupFromStream,
+  monitorPositionGains,
+  hasStructuredAudioGroups,
+  normalizeMonitorState,
+  computeProjectMonitorMap,
+  normalizeSourceGroups,
+  inferSourceGroupsFromMap,
+  buildSourceGroupsFromPreset,
+  sourceChannelGroupLabel,
+};

@@ -10,14 +10,14 @@
 
 1. 安裝最新 Windows Setup，拖入影音母素材並以 `Ctrl+S` 建立 `.subtool` 專案（交接須保留母素材）。
 2. 選字幕軌以 `I`／`O` 打點（或 `Shift+Y` 逐行上字幕），`←`／`→` 逐格確認首格出、終格消。[快速流程](docs/使用說明.md#3-五分鐘完成第一條字幕)
-3. 按「匯出字幕」輸出 SRT／ASS／Encore／TXT／XLSX，或以桌面版「匯出影片」設定多規格燒錄與音軌交付。[交付設定](docs/使用說明.md#影片與音訊交付)
+3. 匯入 SRT／VTT／ASS／Encore／TXT 或按「匯出字幕」輸出 SRT／ASS／Encore／TXT／XLSX，亦可以桌面版「匯出影片」設定多語 64 軌音訊、XDCAM HD 50（MXF）等多規格燒錄與交付。[交付設定](docs/使用說明.md#影片與音訊交付)
 
 亦內建離線／雲端**語音辨識**、逐行稿**文本匹配**、`Ctrl+E` **播放點單格 OCR** 與片段／區間**畫面文字辨識**。[語音辨識與文本匹配](docs/使用說明.md#8-語音辨識與文本匹配) · [播放點單格 OCR](docs/使用說明.md#播放點單格-ocr) · [辨識一段影片](docs/使用說明.md#辨識一段影片)
 
 ## 平台與開發
 
 | 平台 | 如何執行 |
-|---|---|
+| --- | --- |
 | Windows 桌面版 | Setup 內含 ffmpeg、ffprobe 與 mpv，支援長片、多聲道及正式影音交付。 |
 | 網頁版 | 適用於瀏覽器可解碼的素材，可編輯時間軸與匯出字幕。開發環境執行 `npm run dev`。 |
 | Apple Silicon | arm64 DMG／ZIP 供本機 unsigned 測試。[Mac 建置與驗收](docs/開發與驗證.md#apple-silicon-本機測試版) |
@@ -34,7 +34,7 @@ npm run electron
 ## 文件導覽
 
 | 工作 | 從這裡讀 |
-|---|---|
+| --- | --- |
 | 操作與交付 | [使用說明](docs/使用說明.md) · [快捷鍵](docs/使用說明.md#11-常用快捷鍵) · [波形與 Proxy](docs/使用說明.md#proxy取消與換專案) |
 | 逐句聽打與校稿 | [播放倍率](docs/使用說明.md#播放倍率) · [語音辨識](docs/使用說明.md#語音辨識) · [字幕檢查與字庫](docs/使用說明.md#字幕檢查) |
 | 擷取影片畫面文字 | [本機框選一格](docs/使用說明.md#播放點單格-ocr) · [按片段或範圍辨識](docs/使用說明.md#辨識一段影片) |
@@ -42,7 +42,7 @@ npm run electron
 | 查指令、驗收、打包、發版 | [開發與驗證](docs/開發與驗證.md) |
 | 修改 renderer、主行程或跨行程規則 | [架構與鐵律](docs/技術架構說明.md) · [Electron 維護](docs/Electron_維護手冊.md) · [shared 加入條件](shared/README.md) |
 | 修改 FPS、seek、逐格、倒帶或時碼 | [FPS／時碼一致性](docs/FPS_時碼一致性.md) |
-| 查用語、設計理由、版本證據 | [領域詞彙](CONTEXT.md) · [架構決策](docs/adr/) · [版本紀錄](docs/版本變更紀錄.md) |
+| 查用語、設計理由、版本證據 | [領域詞彙](CONTEXT.md) · [版本紀錄](docs/版本變更紀錄.md) |
 | 查技術評估與來源 | [效能與穩定性檢視](docs/research/2026-11-27-效能與穩定性檢視.md) · [語音與畫面文字辨識規劃](docs/research/2026-11-27-語音與畫面文字辨識優化規劃.md) · [語音辨識引擎](docs/research/語音辨識引擎改善評估.md) · [人聲波形模型](docs/research/人聲波形模型研究.md) |
 
 授權：ISC。

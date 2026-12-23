@@ -1099,7 +1099,7 @@ const Media = {
     const fallbackCount=Math.max(0,Math.floor(Number(details.fallbackCount)||0));
     // Inherit before sourceRegistered publishes the new asset to routing editors.
     // The intent is runtime-only; the asset's serialized map holds the result.
-    AudioPipeline.registerSource(asset,asset.descriptors,fallbackCount,{copyFromSourceId:details._routingSourceId});
+    AudioPipeline.registerSource(asset,asset.descriptors,fallbackCount,{copyFromSourceId:details._routingSourceId,streams:details.probedStreams});
     this.recomputeTimelineDuration();
     return asset;
   },
@@ -1363,10 +1363,10 @@ const Media = {
         for(let i=0;i<chs.length;i++){
           const el=els[i]; if(!el) continue;
           const node=AudioEngine.createMediaElementSource(el);
-          const g=AudioEngine.createGain(); node.connect(g); AudioEngine.connectToMaster(g);
+          const out=AudioEngine.createTrackMonitorOutput(); node.connect(out.gain);
           const sourceClip=this._liveClipForSource(clip);
           if(!sourceClip) return;
-          const tr=this.bindTrackRouting({id:'el'+i,name:chs[i].label||('音軌 '+(i+1)),kind:'element',source:'video',el,gain:g,muted:!!sourceClip.muted,solo:false,volume:1,file:chs[i].file},sourceClip,descriptors[i],i);
+          const tr=this.bindTrackRouting({id:'el'+i,name:chs[i].label||('音軌 '+(i+1)),kind:'element',source:'video',el,gain:out.gain,gainL:out.gainL,gainR:out.gainR,muted:!!sourceClip.muted,solo:false,volume:1,file:chs[i].file},sourceClip,descriptors[i],i);
           this.attachMeter(tr,node); incoming.push(tr);
         }
         this._commitOriginalAudioTracks(liveClip,incoming,{replace:true});
@@ -1549,13 +1549,13 @@ const Media = {
       if(!owns()) return false;
       const el=els[i]; if(!el) continue;
       const node=AudioEngine.createMediaElementSource(el);
-      const gain=AudioEngine.createGain(); node.connect(gain); AudioEngine.connectToMaster(gain);
+      const out=AudioEngine.createTrackMonitorOutput(); node.connect(out.gain);
       const descriptor=descriptors[i]||{sourceStream:0,sourceChannel:i};
       const prior=oldByDescriptor.get(descriptor.sourceStream+':'+descriptor.sourceChannel)||fallback;
       const track=this.bindTrackRouting({
         id:'ext'+(_extTrackIdCounter++),
         name:channels[i].label||('音軌 '+(i+1)),
-        kind:'element', source, el, gain,
+        kind:'element', source, el, gain:out.gain, gainL:out.gainL, gainR:out.gainR,
         muted:prior?!!prior.muted:false,
         solo:prior?!!prior.solo:false,
         volume:prior&&prior.volume!=null?prior.volume:1,
@@ -1833,6 +1833,7 @@ const Media = {
         height:restoredSource?.height,
         ...audioLimiterSnapshot(restoredSource),
         descriptors:probedDescriptors.length?probedDescriptors:restoredSource?.descriptors,
+        probedStreams:Array.isArray(info?.audio)&&info.audio.length?info.audio:undefined,
         fallbackCount:chCount
       });
       this.updateExternalAudioSourceDuration(asset,sourceDuration);
@@ -2007,10 +2008,10 @@ const Media = {
         for(let i=0;i<chs.length;i++){
           const el=els[i]; if(!el) continue;
           const node=AudioEngine.createMediaElementSource(el);
-          const g=AudioEngine.createGain(); node.connect(g); AudioEngine.connectToMaster(g);
+          const out=AudioEngine.createTrackMonitorOutput(); node.connect(out.gain);
           const sourceClip=this._liveClipForSource(primary);
           if(!sourceClip) return;
-          const tr=this.bindTrackRouting({id:'el'+i,name:chs[i].label||('音軌 '+(i+1)),kind:'element',source:'video',el,gain:g,muted:!!sourceClip.muted,solo:false,volume:1,file:chs[i].file},sourceClip,descriptors[i],i);
+          const tr=this.bindTrackRouting({id:'el'+i,name:chs[i].label||('音軌 '+(i+1)),kind:'element',source:'video',el,gain:out.gain,gainL:out.gainL,gainR:out.gainR,muted:!!sourceClip.muted,solo:false,volume:1,file:chs[i].file},sourceClip,descriptors[i],i);
           this.attachMeter(tr,node); incoming.push(tr);
           if(this.pendingChannels[i]) this.pendingChannels[i].ready=true;
         }
@@ -2172,10 +2173,10 @@ const Media = {
           const mono=AudioEngine.createBuffer(1,buffer.length,buffer.sampleRate);
           mono.getChannelData(0).set(buffer.getChannelData(channel));
           AudioEngine.inheritSourceAudioClock(buffer,mono);
-          const gain=AudioEngine.createGain();AudioEngine.connectToMaster(gain);
+          const out=AudioEngine.createTrackMonitorOutput();
           const track=this.bindTrackRouting({id:`ex${stream}-${channel}`,name:`音軌 ${stream+1} · 聲道 ${channel+1}`,
-            kind:'buffer',source:'video',buffer:mono,gain,muted:false,solo:false,volume:1,file},sourceClip,{sourceStream:stream,sourceChannel:channel});
-          this.attachMeter(track,gain);incoming.push(track);
+            kind:'buffer',source:'video',buffer:mono,gain:out.gain,gainL:out.gainL,gainR:out.gainR,muted:false,solo:false,volume:1,file},sourceClip,{sourceStream:stream,sourceChannel:channel});
+          this.attachMeter(track,out.gain);incoming.push(track);
         }
       }
       if(!owns()) throw Object.assign(new Error('音訊來源已變更'),{name:'AbortError'});
@@ -2371,21 +2372,18 @@ const Media = {
       catch(e){ console.warn('MediaElementSource',e); return null; }
     } else { try{ this.videoSrcNode.disconnect(); }catch(e){} }
     const splitter=AudioEngine.createChannelSplitter(2);
-    const gL=AudioEngine.createGain(), gR=AudioEngine.createGain();
-    const merger=AudioEngine.createChannelMerger(2);
+    const outL=AudioEngine.createTrackMonitorOutput(), outR=AudioEngine.createTrackMonitorOutput();
     this.videoSrcNode.connect(splitter);
-    splitter.connect(gL,0); splitter.connect(gR,1);
-    gL.connect(merger,0,0); gR.connect(merger,0,1);
-    AudioEngine.connectToMaster(merger);
+    splitter.connect(outL.gain,0); splitter.connect(outR.gain,1);
     const mkAn=()=>AudioEngine.createAnalyser();
     const anL=mkAn(), anR=mkAn();
     splitter.connect(anL,0); splitter.connect(anR,1);
-    const mk=(id,nm,g,an,index)=>this.bindTrackRouting(
-      {id,name:nm,kind:'native',source:sourceName,_nativeChannel:index,gain:g,muted:!!clip?.muted,solo:false,volume:1,
+    const mk=(id,nm,out,an,index)=>this.bindTrackRouting(
+      {id,name:nm,kind:'native',source:sourceName,_nativeChannel:index,gain:out.gain,gainL:out.gainL,gainR:out.gainR,muted:!!clip?.muted,solo:false,volume:1,
         analyser:an,_mbuf:new Float32Array(an.fftSize),level:0,peak:0,peakT:0},
       clip,null,index
     );
-    return [mk('native-L','L 聲道',gL,anL,0), mk('native-R','R 聲道',gR,anR,1)];
+    return [mk('native-L','L 聲道',outL,anL,0), mk('native-R','R 聲道',outR,anR,1)];
   },
   /* 無 mpv 平台（如 macOS）直讀多聲道／多音軌母片時，先以獨立 <audio> 元素選取各 stream 並分頻，
      讓 5.1 全聲道與第 2+ 條音軌在背景 .m4a 快取完成前即可依「聲道設定」即時監聽。 */
@@ -2440,12 +2438,12 @@ const Media = {
     const splitter=AudioEngine.createChannelSplitter(n);
     node.connect(splitter);
     return labels.map((lbl,i)=>{
-      const g=AudioEngine.createGain();
+      const out=AudioEngine.createTrackMonitorOutput();
       const an=AudioEngine.createAnalyser();
-      splitter.connect(an,i); splitter.connect(g,i); AudioEngine.connectToMaster(g);
+      splitter.connect(an,i); splitter.connect(out.gain,i);
       return this.bindTrackRouting(
         {id:'ext'+(_extTrackIdCounter++),name:lbl,kind:'element',source:sourceName,
-          el,gain:g,muted:!!clip?.muted,solo:false,volume:1,
+          el,gain:out.gain,gainL:out.gainL,gainR:out.gainR,muted:!!clip?.muted,solo:false,volume:1,
           analyser:an,_mbuf:new Float32Array(an.fftSize),level:0,peak:0,peakT:0},
         clip,Array.isArray(descriptors)?descriptors[i]:null,i
       );
@@ -3682,7 +3680,7 @@ const Media = {
     const c = Seq.add({ ...meta, ...overrides, ...audioLimiterSnapshot(geo), audioSourceId: geo?.audioSourceId || makeAudioSourceId(), audioDetached:!!geo?.audioDetached, locked:!!geo?.locked });
     if(geo) preserveRestoredSourceDuration(c,geo,dur);
     c.audioSrc = 'clip:' + c.id; // 此來源的音軌識別（切割片段將共用）
-    AudioPipeline.registerSource(c,probeAudioChannelDescriptors(info?.audio));
+    AudioPipeline.registerSource(c,probeAudioChannelDescriptors(info?.audio),0,{streams:info?.audio});
     if(geo){ Seq.restoreMetadata(c,{...c,...geo,in:geo.in??0,out:Math.min(geo.out??c.dur,c.dur),offset:geo.offset??c.offset}); ensureVideoTrackCount((c.vtrack||0)+1); Seq.sort(); Seq.recomputeDuration(); }
     else { Seq.sort(); Seq.recomputeDuration(); }
     emit('media:timeline');
@@ -3730,7 +3728,7 @@ const Media = {
       liveClip=this._liveClipForSource(c);
       if(!liveClip) return;
       if(liveClip.web?.url) getPlayerAdapter().registerSourceClock(liveClip.web.url,info?.video);
-      AudioPipeline.registerSource(liveClip,probeAudioChannelDescriptors(info?.audio));
+      AudioPipeline.registerSource(liveClip,probeAudioChannelDescriptors(info?.audio),0,{streams:info?.audio});
       const completed=await this._clipIngest(liveClip,info,assetOperation);
       // A failed/cancelled ingest resolves without installing runtime audio.
       // Only real completion (including a source with no audio) can suppress
@@ -3815,11 +3813,11 @@ const Media = {
       for(let i = 0; i < chs.length; i++){
         const el = els[i]; if(!el) continue;
         const node = AudioEngine.createMediaElementSource(el);
-        const g = AudioEngine.createGain(); node.connect(g); AudioEngine.connectToMaster(g);
+        const out = AudioEngine.createTrackMonitorOutput(); node.connect(out.gain);
         sourceClip=this._liveClipForSource(c);
         if(!sourceClip) return;
         const tr = this.bindTrackRouting({ id: 'cl-' + sourceClip.id + '-' + i, name: sourceClip.name + '·' + (chs[i].label || ('軌 ' + (i + 1))),
-          kind: 'element', source: sourceId, el, gain: g, muted: false, solo: false, volume: 1, file: chs[i].file },sourceClip,descriptors[i],i);
+          kind: 'element', source: sourceId, el, gain: out.gain, gainL: out.gainL, gainR: out.gainR, muted: false, solo: false, volume: 1, file: chs[i].file },sourceClip,descriptors[i],i);
         this.attachMeter(tr, node); incoming.push(tr);
       }
       this._commitOriginalAudioTracks(sourceClip,incoming);
@@ -4845,14 +4843,14 @@ const Media = {
     const routedChannels=channels.length?channels:(State.audioProject?.sourceMaps?.[sourceId]?.channels||[])
       .map(channel=>({source,audioSourceId:sourceId,sourceStream:channel.sourceStream,sourceChannel:channel.sourceChannel,
         muted:!!active?.muted,_srcHidden:this.activeSource!==null&&this.activeSource!==source}));
-    const silent=this.sourceMuted(source)||(routedChannels.length>0&&!routedChannels.some(track=>interpretation.trackState(track).audible));
-    video.muted = this._reverseShuttleMuted||mix||silent ? true : (State.muted || !!active?.audioDetached || !!active?.reverse);
+    const silent=this.sourceMuted(source)||(routedChannels.length>0&&!routedChannels.some(track=>interpretation.monitorTrackState(track).audible));
+    if(video) video.muted = this._reverseShuttleMuted||mix||silent ? true : (State.muted || !!active?.audioDetached || !!active?.reverse);
     const provisional=this._previewMix;
     if(provisional)provisional.gain.gain.value=0;
     if(!this.mpvMode&&(active?.web?.previewKind==='proxy'||active?.web?.previewKind==='stream')){
       // A rendered mono mix cannot isolate one of its original channels.
       // Only use it while every source channel has the same effective gain.
-      const gains=routedChannels.map(track=>interpretation.trackState(track)).map(state=>state.audible?state.gain:0);
+      const gains=routedChannels.map(track=>interpretation.monitorTrackState(track)).map(state=>state.audible?state.gain:0);
       const gain=gains[0]||0;
       const allowed=provisional && provisional.sourceId===sourceId && !mix && !channels.length
         && gain>0 && gains.every(value=>value===gain);
@@ -4871,8 +4869,14 @@ const Media = {
         adapter.mute(true).catch(()=>{});
       }else{
         const gains=routedChannels.map(track=>{
-          const state=interpretation.trackState(track);
-          return {sourceStream:track.sourceStream,sourceChannel:track.sourceChannel,gain:state.audible?state.gain:0};
+          const state=interpretation.monitorTrackState(track);
+          const gain=state.audible?state.gain:0;
+          const gainL=state.audible?state.gainL:0;
+          const gainR=state.audible?state.gainR:0;
+          const stereo=Math.abs(gainL-gain)>1e-6||Math.abs(gainR-gain)>1e-6;
+          return stereo
+            ? {sourceStream:track.sourceStream,sourceChannel:track.sourceChannel,gain,gainL,gainR}
+            : {sourceStream:track.sourceStream,sourceChannel:track.sourceChannel,gain};
         });
         adapter.syncAudioMix(gains,State.muted||silent).catch(error=>{
           console.warn('native audio mix:',error);
@@ -4977,8 +4981,8 @@ const Media = {
     AudioEngine.pruneReverseSources();
     const interpretation=this.projectAudioInterpretation();
     for(const tr of this.tracks){
-      const state=interpretation.trackState(tr);
-      if(tr.gain) tr.gain.gain.value=state.audible?state.gain:0;
+      const state=interpretation.monitorTrackState(tr);
+      AudioEngine.applyTrackMonitorGains(tr,state);
     }
     AudioEngine.setMasterGain(State.muted?0:1);
     this._syncCarrierMute(interpretation);

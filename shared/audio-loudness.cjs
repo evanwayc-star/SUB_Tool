@@ -10,6 +10,21 @@
 
 const LIMITER_DB_RANGE = Object.freeze({ min: -50, max: -1 });
 
+// 標準 2.1 → 2.0 降混規範（L/R 0 dB、LFE 各 −6 dB 均分左右）
+const DOWNMIX_21_TO_20_SPEC = Object.freeze({
+  standard: 'ITU-R BS.775-3 (2.1 → 2.0 + LFE 均分)',
+  coefficients: Object.freeze({
+    FL: 1,
+    FR: 1,
+    LFE: 0.5,
+  }),
+  truePeakCeilingDb: -1.0,
+  truePeakOversampleHz: 192000,
+  limiterAttackMs: 5,
+  limiterReleaseMs: 100,
+  limiterAscLevel: 0.5,
+});
+
 // 標準 5.1 → 2.0 (Lo/Ro + LFE 均分) 降混規範：
 //   Lo = 1.0*L + 0.707107*C + 0.5*LFE + 0.707107*Ls
 //   Ro = 1.0*R + 0.707107*C + 0.5*LFE + 0.707107*Rs
@@ -33,16 +48,56 @@ const DOWNMIX_51_TO_20_SPEC = Object.freeze({
   limiterAscLevel: 0.5,
 });
 
-function buildDownmix51To20Filter({ duration = null, applyLimiter = true } = {}) {
-  const c = DOWNMIX_51_TO_20_SPEC.coefficients;
-  const limitLinear = dbToLinear(DOWNMIX_51_TO_20_SPEC.truePeakCeilingDb);
-  const parts = [
-    `pan=stereo|FL=${c.FL.toFixed(1)}*FL+${c.FC.toFixed(6)}*FC+${c.LFE.toFixed(6)}*LFE+${c.BL.toFixed(6)}*BL|FR=${c.FR.toFixed(1)}*FR+${c.FC.toFixed(6)}*FC+${c.LFE.toFixed(6)}*LFE+${c.BR.toFixed(6)}*BR`,
-  ];
+// 標準 7.1 → 2.0 (Lo/Ro + LFE 均分 + 側/後環繞合計 −3 dB) 降混規範：
+//   Lo = 1.0*L + 0.707107*C + 0.5*LFE + 0.5*SL + 0.5*BL
+//   Ro = 1.0*R + 0.707107*C + 0.5*LFE + 0.5*SR + 0.5*BR
+const DOWNMIX_71_TO_20_SPEC = Object.freeze({
+  standard: 'ITU-R BS.775-3 / BS.2051 (7.1 → 2.0 + LFE 均分)',
+  coefficients: Object.freeze({
+    FL: 1,
+    FR: 1,
+    FC: 0.707107,
+    LFE: 0.5,
+    BL: 0.5,
+    BR: 0.5,
+    SL: 0.5,
+    SR: 0.5,
+  }),
+  truePeakCeilingDb: -1.0,
+  truePeakOversampleHz: 192000,
+  limiterAttackMs: 5,
+  limiterReleaseMs: 100,
+  limiterAscLevel: 0.5,
+});
+
+// 標準 7.1 → 5.1 降混規範：
+//   L/R/C/LFE 0 dB 直通；Ls = 0.707107*SL + 0.707107*BL；Rs = 0.707107*SR + 0.707107*BR
+const DOWNMIX_71_TO_51_SPEC = Object.freeze({
+  standard: 'ITU-R BS.2051 / Dolby (7.1 → 5.1)',
+  coefficients: Object.freeze({
+    FL: 1,
+    FR: 1,
+    FC: 1,
+    LFE: 1,
+    BL: 0.707107,
+    BR: 0.707107,
+    SL: 0.707107,
+    SR: 0.707107,
+  }),
+  truePeakCeilingDb: -1.0,
+  truePeakOversampleHz: 192000,
+  limiterAttackMs: 5,
+  limiterReleaseMs: 100,
+  limiterAscLevel: 0.5,
+});
+
+function _finishDownmixFilter(panExpr, spec, outputLayout, { duration = null, applyLimiter = true } = {}) {
+  const limitLinear = dbToLinear(spec.truePeakCeilingDb);
+  const parts = [panExpr];
   if (applyLimiter) {
     parts.push(
-      `aresample=${DOWNMIX_51_TO_20_SPEC.truePeakOversampleHz}`,
-      `alimiter=limit=${limitLinear.toFixed(6)}:attack=${DOWNMIX_51_TO_20_SPEC.limiterAttackMs}:release=${DOWNMIX_51_TO_20_SPEC.limiterReleaseMs}:asc=1:asc_level=${DOWNMIX_51_TO_20_SPEC.limiterAscLevel}:level=false:latency=true`,
+      `aresample=${spec.truePeakOversampleHz}`,
+      `alimiter=limit=${limitLinear.toFixed(6)}:attack=${spec.limiterAttackMs}:release=${spec.limiterReleaseMs}:asc=1:asc_level=${spec.limiterAscLevel}:level=false:latency=true`,
       'aresample=48000',
     );
   }
@@ -51,8 +106,40 @@ function buildDownmix51To20Filter({ duration = null, applyLimiter = true } = {})
     const fixed = dur.toFixed(6);
     parts.push(`apad=whole_dur=${fixed}`, `atrim=0:${fixed}`, 'asetpts=PTS-STARTPTS');
   }
-  parts.push('aformat=sample_fmts=fltp:channel_layouts=stereo');
+  parts.push(`aformat=sample_fmts=fltp:channel_layouts=${outputLayout}`);
   return parts.join(',');
+}
+
+function buildDownmix21To20Filter(options = {}) {
+  const c = DOWNMIX_21_TO_20_SPEC.coefficients;
+  const pan = `pan=stereo|FL=${c.FL.toFixed(1)}*FL+${c.LFE.toFixed(6)}*LFE|FR=${c.FR.toFixed(1)}*FR+${c.LFE.toFixed(6)}*LFE`;
+  return _finishDownmixFilter(pan, DOWNMIX_21_TO_20_SPEC, 'stereo', options);
+}
+
+function buildDownmix51To20Filter(options = {}) {
+  const c = DOWNMIX_51_TO_20_SPEC.coefficients;
+  const pan = `pan=stereo|FL=${c.FL.toFixed(1)}*FL+${c.FC.toFixed(6)}*FC+${c.LFE.toFixed(6)}*LFE+${c.BL.toFixed(6)}*BL|FR=${c.FR.toFixed(1)}*FR+${c.FC.toFixed(6)}*FC+${c.LFE.toFixed(6)}*LFE+${c.BR.toFixed(6)}*BR`;
+  return _finishDownmixFilter(pan, DOWNMIX_51_TO_20_SPEC, 'stereo', options);
+}
+
+function buildDownmix71To20Filter(options = {}) {
+  const c = DOWNMIX_71_TO_20_SPEC.coefficients;
+  const pan = `pan=stereo|FL=${c.FL.toFixed(1)}*FL+${c.FC.toFixed(6)}*FC+${c.LFE.toFixed(6)}*LFE+${c.SL.toFixed(6)}*SL+${c.BL.toFixed(6)}*BL|FR=${c.FR.toFixed(1)}*FR+${c.FC.toFixed(6)}*FC+${c.LFE.toFixed(6)}*LFE+${c.SR.toFixed(6)}*SR+${c.BR.toFixed(6)}*BR`;
+  return _finishDownmixFilter(pan, DOWNMIX_71_TO_20_SPEC, 'stereo', options);
+}
+
+function buildDownmix71To51Filter(options = {}) {
+  const c = DOWNMIX_71_TO_51_SPEC.coefficients;
+  const pan = `pan=5.1|FL=${c.FL.toFixed(1)}*FL|FR=${c.FR.toFixed(1)}*FR|FC=${c.FC.toFixed(1)}*FC|LFE=${c.LFE.toFixed(1)}*LFE|BL=${c.SL.toFixed(6)}*SL+${c.BL.toFixed(6)}*BL|BR=${c.SR.toFixed(6)}*SR+${c.BR.toFixed(6)}*BR`;
+  return _finishDownmixFilter(pan, DOWNMIX_71_TO_51_SPEC, '5.1', options);
+}
+
+function buildDownmixFilter(kind, options = {}) {
+  if (kind === '2.1->2.0' || kind === 'stereoFrom21') return buildDownmix21To20Filter(options);
+  if (kind === '5.1->2.0' || kind === 'stereoFrom51') return buildDownmix51To20Filter(options);
+  if (kind === '7.1->2.0' || kind === 'stereoFrom71') return buildDownmix71To20Filter(options);
+  if (kind === '7.1->5.1' || kind === 'surround51From71') return buildDownmix71To51Filter(options);
+  return '';
 }
 
 // 可保存的來源效果；播放快取與工作進度永遠不屬於此快照。
@@ -470,8 +557,15 @@ module.exports = {
   audioMotherPath,
   audioLimiterFilter,
   LIMITER_DB_RANGE,
+  DOWNMIX_21_TO_20_SPEC,
   DOWNMIX_51_TO_20_SPEC,
+  DOWNMIX_71_TO_20_SPEC,
+  DOWNMIX_71_TO_51_SPEC,
+  buildDownmix21To20Filter,
   buildDownmix51To20Filter,
+  buildDownmix71To20Filter,
+  buildDownmix71To51Filter,
+  buildDownmixFilter,
   HARD_LIMITER_PRESETS,
   dbToLinear,
   linearToDb,

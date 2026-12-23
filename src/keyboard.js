@@ -66,7 +66,15 @@ const _keysPressed = new Set();
 const _wheelDetent = createWheelDetentAccumulator();
 let _suppressedAuxButton = null;
 const ACTION_CONTROL = 'button, a[href], summary, [role="button"], [role="menuitem"], input[type="button"], input[type="submit"], input[type="reset"]';
+const NON_TEXT_CONTROL = ACTION_CONTROL + ', input[type="checkbox"], input[type="radio"], input[type="range"], input[type="color"]';
 const SCROLLABLE_PANEL_SELECTOR = '#sublist, .float-panel, .track-style, .menu-dropdown, #ctxmenu';
+
+function releaseControlFocus(control) {
+  if (!control || isTextEntry(control)) return;
+  const scope = control.closest?.('[role="dialog"], dialog, [data-enter-scope], .float-panel');
+  if (scope?.hasAttribute('tabindex')) scope.focus({ preventScroll: true });
+  else control.blur();
+}
 
 function consumeKey(event) {
   event.preventDefault();
@@ -115,6 +123,7 @@ if (typeof window !== 'undefined') {
     }
     if (key === 'Escape') {
       if (modal?.matches('dialog[data-confirmation-dialog]')) event.stopPropagation(); // native dialog cancel
+      else if (!modal && target?.matches?.('select, ' + NON_TEXT_CONTROL)) releaseControlFocus(target);
       return;
     }
     if (key !== 'Enter' && key !== ' ') return;
@@ -138,12 +147,17 @@ if (typeof window !== 'undefined') {
       return;
     }
     if (isTextEntry(target)) return;
-    if (key === 'Enter' && plain) { consumeKey(event); return; }
-    if (target.closest?.(ACTION_CONTROL)) {
-      // Run the workspace binding once and suppress the browser's keyboard click, even for unbound Space.
-      handleWorkspaceKey(event);
+    if (key === 'Enter' && plain) {
+      if (target?.matches?.('select, ' + NON_TEXT_CONTROL)) releaseControlFocus(target);
       consumeKey(event);
-    } else if (target.matches?.('input, select')) {
+      return;
+    }
+    const control = target.closest?.(ACTION_CONTROL) || (target.matches?.('select, input') ? target : null);
+    if (control) {
+      // 唯讀備註欄位保留焦點（讓使用者按空白鍵預覽後仍可直接按 F2 編輯）；
+      // 其他工作區非文字控制項一律釋放焦點，只執行一次工作區綁定。
+      if (!control.matches?.('.nt-time, .nt-text')) releaseControlFocus(control);
+      handleWorkspaceKey(event);
       consumeKey(event);
     }
   }, true);
@@ -156,16 +170,14 @@ if (typeof window !== 'undefined') {
   }, true);
   window.addEventListener('click', event => {
     if (event.detail <= 0) return;
-    const control = event.target.closest?.(ACTION_CONTROL + ', input[type="checkbox"], input[type="radio"]');
+    const control = event.target.closest?.(NON_TEXT_CONTROL);
     if (!control || control !== document.activeElement || isTextEntry(event.target)) return;
-    const scope = control.closest('[role="dialog"], dialog, [data-enter-scope], .float-panel');
-    if (scope?.hasAttribute('tabindex')) scope.focus({preventScroll:true});
-    else control.blur();
+    releaseControlFocus(control);
   }, true);
   window.addEventListener('pointerup', () => {
     const ae = document.activeElement;
-    if (ae?.matches?.('input[type="range"]') && !ae.closest('[role="dialog"], dialog, .modal')) {
-      ae.blur();
+    if (ae?.matches?.(NON_TEXT_CONTROL)) {
+      releaseControlFocus(ae);
     }
   }, true);
   window.addEventListener('blur', () => { _keysPressed.clear(); _wheelDetent.reset(); _suppressedAuxButton = null; });
@@ -227,7 +239,7 @@ function handleWorkspaceMouseButton(e) {
 function handleWorkspaceMidi(decoded) {
   if (!decoded?.midi || activeModal()) return;
   const active = document.activeElement;
-  if (active && (active.matches?.('input, select, textarea') || isTextEntry(active))) return;
+  if (active && (isTextEntry(active) || active.tagName === 'TEXTAREA')) return;
 
   const action = matchMidiAction(State.keymap, decoded.midi);
   if (!action) return;
@@ -247,19 +259,21 @@ function handleWorkspaceKey(e) {
     void openProcessMonitorDialog({ openModal, closeModal, showToast });
     return;
   }
-  if (e.target.matches?.('input, select, textarea') || isTextEntry(e.target)) return;
+  if (isTextEntry(e.target) || e.target.tagName === 'TEXTAREA') return;
+  const nonTextFocused = e.target.matches?.('select, ' + NON_TEXT_CONTROL) && !e.target.matches?.('.nt-time, .nt-text') ? e.target : null;
   // 影片段已選取：Del 刪除、Backspace 關閉前方空白、Esc 取消。
   // 上下鍵統一交給「媒體片段邊界」快捷鍵，讓已選取影片時也能跳到音訊片段邊界。
   if (State.selectedClipId != null) {
     const k = e.key;
-    if (k === 'Backspace') { e.preventDefault(); closeClipGapLeft({ shiftKey: e.shiftKey }); return; } // 移到前一段結尾／序列開頭（依連鎖移動設定，Shift 臨時反轉）
-    if (k === 'Delete') { e.preventDefault(); deleteSelectedClip(); return; }
-    if (k === 'Escape') { e.preventDefault(); clearClipSelection(); return; }
+    if (k === 'Backspace') { if (nonTextFocused) releaseControlFocus(nonTextFocused); e.preventDefault(); closeClipGapLeft({ shiftKey: e.shiftKey }); return; } // 移到前一段結尾／序列開頭（依連鎖移動設定，Shift 臨時反轉）
+    if (k === 'Delete') { if (nonTextFocused) releaseControlFocus(nonTextFocused); e.preventDefault(); deleteSelectedClip(); return; }
+    if (k === 'Escape') { if (nonTextFocused) releaseControlFocus(nonTextFocused); e.preventDefault(); clearClipSelection(); return; }
   }
   // 外部音訊素材與影片段同樣可直接刪除；選取狀態由 timeline 的音訊 block 維護。
   if (State.selectedAudioClipId != null) {
     const k = e.key;
     if (k === 'Delete' || k === 'Backspace') {
+      if (nonTextFocused) releaseControlFocus(nonTextFocused);
       e.preventDefault();
       const id = State.selectedAudioClipId;
       if (Media.removeExternalAudio?.(id)) {
@@ -270,6 +284,7 @@ function handleWorkspaceKey(e) {
       return;
     }
     if (k === 'Escape') {
+      if (nonTextFocused) releaseControlFocus(nonTextFocused);
       e.preventDefault(); deselect('audio');
       const status = $('stSel'); if (status) status.textContent = '';
       drawTimeline(); return;
@@ -279,6 +294,7 @@ function handleWorkspaceKey(e) {
   const action = matchAction(State.keymap, e);
   if (!action) return;
 
+  if (nonTextFocused) releaseControlFocus(nonTextFocused);
   if (dispatchWorkspaceAction(action, e)) {
     e.preventDefault();
   }

@@ -1163,7 +1163,8 @@ export function toggleOverwriteMode({ force } = {}) {
   State.overwriteMode = !State.overwriteMode;
   document.querySelectorAll('.ow-toggle-btn').forEach(btn => {
     btn.textContent = State.overwriteMode ? '可覆蓋' : '不覆蓋';
-    btn.classList.toggle('primary', State.overwriteMode);
+    btn.classList.remove('primary');
+    btn.classList.toggle('on', State.overwriteMode);
   });
   document.querySelectorAll('.ow-keep-btn').forEach(btn => {
     btn.classList.toggle('inactive-mode', !State.overwriteMode);

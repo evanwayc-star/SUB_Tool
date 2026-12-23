@@ -31,7 +31,13 @@ import {
   pasteClipboardStyle,
 } from './subtitle-style-engine.js';
 import { showCueMenu } from './menus.js';
-import { analyzeSubtitles, consecutiveIdenticalGroups } from './subtitle-audit.js';
+import {
+  analyzeSubtitles,
+  consecutiveIdenticalGroups,
+  DOUBLE_SPACE_PATTERNS,
+  BRACKET_SYMBOL_PATTERNS,
+  BRACKET_SPACE_PATTERNS,
+} from './subtitle-audit.js';
 import { getActiveTimelineSceneCutTimes, hasDetectedSceneCuts, auditShotChanges, normalizeShotChangeQcRules } from './scene-cuts.js';
 
 // Domain imports
@@ -346,7 +352,7 @@ function renderCheckPanel(){
   const summary=$('checkSummary');
   if(summary){
     const trackName=State.tracks[State.listTrack]?.name||'目前字幕軌';
-    const label=list.length?`${trackName} · ${list.length} 句。點選編號可前往字幕。`:`${trackName}尚無字幕，請先匯入或新增字幕。`;
+    const label=list.length?`${trackName} - 共 ${list.length} 句`:`${trackName}尚無字幕，請先匯入或新增字幕。`;
     if(summary.textContent!==label)summary.textContent=label;
   }
   const lenEl=$('cpLenInput');
@@ -361,9 +367,20 @@ function renderCheckPanel(){
     checkContains: _checkContains,
     dictionaryMatcher: getSubtitleDictionaryMatcher(),
   });
-  const { overlapNums, multiNums, twoNums, blankNums, bNums, iNums, uNums, fontNums, posNums, trimNums, overLenNums, containsNums, dictionaryIssues, noTimeNums, consecutiveIdenticalRanges=[] } = report;
+  const {
+    overlapNums, multiNums, twoNums, blankNums, bNums, iNums, uNums, fontNums, posNums, trimNums,
+    doubleSpaceNums = [], bracketSymbolNums = [], bracketSpaceNums = [],
+    overLenNums, containsNums, dictionaryIssues, noTimeNums, consecutiveIdenticalRanges=[],
+  } = report;
   
   const mkNums=nums=>nums.length?nums.map(n=>`<button type="button" class="cp-num" data-idx="${n}" aria-label="前往第 ${n} 句字幕">${n}</button>`).join(' '):'無';
+  const formatPatternReadable=pat=>[...pat].map(ch=>ch===' '?'[半形空白]':ch==='\u3000'?'[全形空白]':ch).join('');
+  const mkPatternNums=(nums,patterns)=>nums.length?nums.map(n=>{
+    const txt=list[n-1]?.text||'';
+    const hits=patterns.filter(pat=>txt.includes(pat)).map(formatPatternReadable);
+    const detail=hits.length?` title="${escapeHTML('命中：'+hits.join('、'))}"`:'';
+    return `<button type="button" class="cp-num" data-idx="${n}" aria-label="前往第 ${n} 句字幕"${detail}>${n}</button>`;
+  }).join(' '):'無';
   const identicalGroups=new Map();
   report.consecutiveIdenticalGroups.forEach((group,index)=>{
     for(const number of group)identicalGroups.set(number,{number:index+1,color:IDENTICAL_GROUP_COLORS[index%3]});
@@ -382,6 +399,9 @@ function renderCheckPanel(){
   setCheckResult('cpOverlap',mkNums(overlapNums));
   setCheckResult('cpMulti',mkNums(multiNums));
   setCheckResult('cpTrim',mkNums(trimNums));
+  setCheckResult('cpDoubleSpace',mkPatternNums(doubleSpaceNums,DOUBLE_SPACE_PATTERNS));
+  setCheckResult('cpBracketSymbol',mkPatternNums(bracketSymbolNums,BRACKET_SYMBOL_PATTERNS));
+  setCheckResult('cpBracketSpace',mkPatternNums(bracketSpaceNums,BRACKET_SPACE_PATTERNS));
   setCheckResult('cpTwo',mkNums(twoNums));
   setCheckResult('cpBlank',mkNums(blankNums));
   setCheckResult('cpConsecutiveIdentical',mkConsecutiveIdenticalNums(consecutiveIdenticalRanges));
@@ -445,18 +465,39 @@ function renderCheckPanel(){
   if(trimButton)trimButton.disabled=locked||!trimNums.length;
   const alignShotButton=panel.querySelector('[data-act="align-shot-changes"]');
   if(alignShotButton)alignShotButton.disabled=locked||!shotChangeIssues.length;
+  const dictionaryNums=dictionaryIssues.map(item=>item.num);
+  const consecutiveIdenticalAllNums=[...new Set(report.consecutiveIdenticalNums||[])];
   const selectAllGroups={
     cpNoTime:{label:'無時間碼',nums:noTimeNums},
+    cpOverlap:{label:'時間碼重疊',nums:overlapNums},
     cpMulti:{label:'字幕 3 行以上',nums:multiNums},
+    cpDoubleSpace:{label:'雙重空白符號',nums:doubleSpaceNums},
+    cpBracketSymbol:{label:'括號符號',nums:bracketSymbolNums},
+    cpBracketSpace:{label:'括號+空白',nums:bracketSpaceNums},
+    cpOverLen:{label:'超過字數上限',nums:_checkLenLimit?overLenNums:[]},
     cpContains:{label:'包含文字',nums:_checkContains.length?containsNums:[]},
+    cpDictionary:{label:'含字庫文字',nums:dictionaryNums},
     cpBlank:{label:'空白字幕',nums:blankNums},
     cpTwo:{label:'字幕 2 行',nums:twoNums},
+    cpConsecutiveIdentical:{label:'連續相同',nums:consecutiveIdenticalAllNums},
     cpSrtB:{label:'粗體 <b>',nums:bNums},
     cpSrtI:{label:'斜體 <i>',nums:iNums},
     cpSrtU:{label:'底線 <u>',nums:uNums},
     cpSrtFont:{label:'顏色 <font>',nums:fontNums},
     cpSrtPos:{label:'定位 {\\an}',nums:posNums},
   };
+  const checkBadge=$('checkPanelBadge');
+  if(checkBadge){
+    const issueSet=new Set([
+      ...noTimeNums,...overlapNums,...multiNums,...trimNums,
+      ...doubleSpaceNums,...bracketSymbolNums,...bracketSpaceNums,
+      ...(_checkLenLimit?overLenNums:[]),...dictionaryNums,
+      ...shotChangeIssues.map(item=>item.num),
+    ]);
+    const issueTotal=issueSet.size;
+    checkBadge.hidden=issueTotal===0;
+    checkBadge.textContent=issueTotal>99?'99+':String(issueTotal);
+  }
   for(const [key,group] of Object.entries(selectAllGroups)){
     const btn=panel.querySelector(`.cp-select-all[data-select-check="${key}"]`);
     if(!btn) continue;
@@ -567,7 +608,7 @@ function renderSubList(){
   viewport.setCues(list);
   refreshIdenticalGroupMarkers();
   if(!list.includes(expandedStyleCue)) expandedStyleCue=null;
-  $('subCount').textContent=list.length+' 句' + (allList.length !== list.length ? ` / ${allList.length} 句` : '');
+  $('subCount').textContent=`共 ${list.length} 句` + (allList.length !== list.length ? ` / ${allList.length} 句` : '');
   const jumpEl=$('subJumpInput');
   if(jumpEl){
     jumpEl.max=String(Math.max(1,allList.length));
@@ -581,7 +622,7 @@ function renderSubList(){
       ? `改選上方「所有樣式」，即可顯示此軌的 ${allList.length} 句字幕。`
       : State.tracks[State.listTrack]?.locked
         ? '此字幕軌已鎖定。請先在時間軸解鎖，再新增字幕。'
-        : '匯入字幕檔，或點上方「⬇＋」在播放點新增字幕。';
+        : '匯入字幕檔，或點上方新增空白按鈕在播放點新增字幕。';
     sublist.innerHTML=`<div class="empty"><strong>${title}</strong><p>${nextStep}</p></div>`;
   }
   renderCheckPanel();

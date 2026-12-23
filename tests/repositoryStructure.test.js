@@ -22,7 +22,6 @@ const ROOT_FILES = [
   '.gitattributes',
   '.gitignore',
   'AGENTS.md',
-  'CLAUDE.md',
   'CONTEXT.md',
   'README.md',
   'eslint.config.mjs',
@@ -37,7 +36,6 @@ const ROOT_FILES = [
 ].sort();
 
 const TOP_LEVEL_DIRECTORIES = [
-  '.claude',
   '.github',
   'docs',
   'electron',

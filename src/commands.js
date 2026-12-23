@@ -147,7 +147,8 @@ function createCommands() {
       State.clipRippleMove = !State.clipRippleMove;
       const btn = $('clipRippleBtn');
       if (btn) {
-        btn.classList.toggle('primary', State.clipRippleMove);
+        btn.classList.remove('primary');
+        btn.classList.toggle('on', State.clipRippleMove);
         btn.setAttribute('aria-pressed', String(State.clipRippleMove));
         const lbl = btn.querySelector('.lbl');
         if (lbl) lbl.textContent = State.clipRippleMove ? '連鎖移動' : '僅移選取';

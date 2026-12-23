@@ -3,7 +3,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/subtitle-model.js', () => ({ detectOverlaps: () => new Set() }));
 
-import { analyzeSubtitles } from '../src/subtitle-audit.js';
+import {
+  analyzeSubtitles,
+  DOUBLE_SPACE_PATTERNS,
+  BRACKET_SYMBOL_PATTERNS,
+  BRACKET_SPACE_PATTERNS,
+} from '../src/subtitle-audit.js';
 import { createSubtitleDictionaryMatcher } from '../src/subtitle-text-check.js';
 
 describe('字庫檢查', () => {
@@ -121,5 +126,62 @@ describe('連續相同字幕診斷', () => {
     expect(report.consecutiveIdenticalGroups).toEqual([[1, 2], [3, 4], [6, 7]]);
     expect(report.consecutiveIdenticalNums).toEqual([1, 2, 3, 4, 6, 7]);
     expect(report.consecutiveIdenticalRanges).toEqual([[1, 2], [3, 4], [6, 7]]);
+  });
+});
+
+describe('雙重空白符號／括號符號／括號+空白檢查', () => {
+  it('第 1 類雙重空白符號精確命中 4 種組合，單一空白不誤報', () => {
+    expect(DOUBLE_SPACE_PATTERNS).toEqual(['  ', '　　', ' 　', '　 ']);
+    const cues = [
+      { text: '正常句子' },
+      { text: '單半形 空白' },
+      { text: '單全形　空白' },
+      { text: '甲  乙' },
+      { text: '甲　　乙' },
+      { text: '甲 　乙' },
+      { text: '甲　 乙' },
+    ];
+    expect(analyzeSubtitles(cues).doubleSpaceNums).toEqual([4, 5, 6, 7]);
+  });
+
+  it('第 2 類括號符號精確命中 6 種半形與全形括號及雙引號', () => {
+    expect(BRACKET_SYMBOL_PATTERNS).toEqual(['(', ')', '（', '）', '"', '＂']);
+    const cues = [
+      { text: '無括號「引號」【標題】' },
+      { text: '左半形(註' },
+      { text: '右半形)註' },
+      { text: '左全形（註' },
+      { text: '右全形）註' },
+      { text: '半形"雙引號' },
+      { text: '全形＂雙引號' },
+    ];
+    expect(analyzeSubtitles(cues).bracketSymbolNums).toEqual([2, 3, 4, 5, 6, 7]);
+  });
+
+  it('第 3 類括號+空白精確命中全部 20 種組合，不含相鄰空白與未列組合不誤報', () => {
+    const expectedPatterns = [
+      ' (', '( ', '　(', '(　',
+      ' )', ') ', '　)', ')　',
+      ' （', '（ ', '　（', '（　',
+      ' ）', '） ', '　）', '）　',
+      ' "', '" ', '　＂', '＂　',
+    ];
+    expect(BRACKET_SPACE_PATTERNS).toEqual(expectedPatterns);
+
+    const positiveCues = expectedPatterns.map((pat, i) => ({ text: `前${pat}後${i}` }));
+    const negativeCues = [
+      { text: '緊鄰(括號)無空白' },
+      { text: '緊鄰（括號）無空白' },
+      { text: '緊鄰"引號"無空白' },
+      { text: '緊鄰＂引號＂無空白' },
+      { text: '全形配半引　"不列' },
+      { text: '半引配全形"　不列' },
+      { text: '半形配全引 ＂不列' },
+      { text: '全引配半形＂ 不列' },
+    ];
+    const report = analyzeSubtitles([...positiveCues, ...negativeCues]);
+    expect(report.bracketSpaceNums).toEqual(
+      expectedPatterns.map((_, i) => i + 1),
+    );
   });
 });

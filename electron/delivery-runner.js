@@ -69,6 +69,7 @@ function createDeliveryRunner(options = {}) {
     const audioOnly = isAudioDeliveryFormat(format);
     const isPro = format === 'prores';
     const preset = getDeliveryFormatPreset(format);
+    const isXdcam = preset?.kind === 'mxf';
     const isDisc = preset?.kind === 'disc';
     const isAirline = preset?.transport === 'airline';
     const outputFiles = [path.normalize(outPath)];
@@ -180,7 +181,7 @@ function createDeliveryRunner(options = {}) {
       }));
       checkCancelled();
       const plan = buildDeliveryArgv({
-        format, clips, videoTracks, width, height, fps, duration, videoKbps,
+        format, clips, videoTracks, width, height, fps, scan: payload.scan, duration, videoKbps,
         mp3Kbps: payload.mp3Kbps,
         targetW: payload.targetW, targetH: payload.targetH, canvasW: payload.canvasW, canvasH: payload.canvasH,
         audioPlan: rawAudioPlan, timecodeWatermark: rawTimecodeWatermark, assFileName: assName, assTiming: payload.assTiming, outPath,
@@ -199,8 +200,8 @@ function createDeliveryRunner(options = {}) {
         timecodeFontFile: timecodeFontName,
       });
       const { args, label, duration: plannedDuration, kbps, audioBitrates } = plan;
-      const verification = preset ? null : {
-        format, fps, duration: plannedDuration,
+      const verification = (preset && !isXdcam) ? null : {
+        format, fps: plan.xdcamFps || fps, duration: plannedDuration,
         channels: audioOnly ? [plan.audioChannels] : plan.streamChannels,
       };
       const graph = args.indexOf('-filter_complex');
@@ -262,7 +263,7 @@ function createDeliveryRunner(options = {}) {
       active.controller = null;
       active.p = null;
       let audioActualBitrates = null;
-      if (!isPro && !isDisc) {
+      if (!isPro && !isXdcam && !isDisc) {
         try { audioActualBitrates = await probe.audioBitrates(outPath, { signal: abort.signal }); }
         catch (error) { /* 保留 null；成品成功由 execution 裁定。 */ }
       }
@@ -275,7 +276,7 @@ function createDeliveryRunner(options = {}) {
           gpu: /nvenc|qsv|amf|videotoolbox|vaapi/i.test(usedEncoder),
           elapsedMs: now() - startedAt,
           videoKbps: isPro ? null : kbps,
-          audioBitrates: isPro ? null : audioBitrates,
+          audioBitrates: (isPro || isXdcam) ? null : audioBitrates,
           audioActualBitrates,
         },
       });

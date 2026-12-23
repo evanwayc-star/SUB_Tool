@@ -403,6 +403,38 @@ it('操作工作區滑桿（seekbar / zoomBar）後放開指標即釋放焦點�
   expect(Media.play).toHaveBeenCalledTimes(1);
 });
 
+it('操作工作區下拉選單與按鈕不鎖定焦點，空白鍵與上下鍵可即時播放並釋放焦點', async () => {
+  const filterSel = document.getElementById('subStyleFilter');
+  const playBtn = document.getElementById('playBtn');
+  expect(filterSel).toBeTruthy();
+  expect(playBtn).toBeTruthy();
+
+  // 按下並放開工作區按鈕後，pointerup 即刻釋放焦點
+  playBtn.focus();
+  expect(document.activeElement).toBe(playBtn);
+  window.dispatchEvent(new Event('pointerup', { bubbles: true }));
+  expect(document.activeElement).not.toBe(playBtn);
+
+  // 下拉選單即使未變更選項而留著焦點，按 Space 或 Escape 也立即釋放並執行播放
+  filterSel.focus();
+  expect(document.activeElement).toBe(filterSel);
+  const spaceEv = key(filterSel, ' ');
+  await Promise.resolve();
+  expect(spaceEv.defaultPrevented).toBe(true);
+  expect(document.activeElement).not.toBe(filterSel);
+  expect(Media.play).toHaveBeenCalledTimes(1);
+
+  filterSel.focus();
+  key(filterSel, 'Escape');
+  expect(document.activeElement).not.toBe(filterSel);
+
+  // 全站四個視窗均不保留 focus-visible 焦點外框
+  for (const rel of ['src/styles.css', 'electron/queue.html', 'electron/compare.html', 'electron/queue-confirmation.html']) {
+    const content = fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
+    expect(content, rel).not.toMatch(/focus-visible[^}]*outline\s*:\s*2px\s+solid/);
+  }
+});
+
 it('選取並聚焦字幕列表列時，上下鍵、Ctrl+上下鍵、Shift+上下鍵與 Ctrl+Shift+上下鍵皆正常觸發，且不干擾文字編輯游標', async () => {
   const { renderSubList } = await import('../src/subtitles.js');
   State.fps = 25;

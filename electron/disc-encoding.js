@@ -22,9 +22,14 @@ function discAudioStreams(format, audioPlan) {
     throw fail('INVALID_DISC_AUDIO', `此光碟格式需要 1–${spec.maxStreams} 組音訊`);
   }
   return streams.map(stream => {
-    const channels = stream.layout === 'mono' ? 1 : stream.layout === '5.1' ? 6
-      : ['stereo', 'stereoLtRt', 'stereoFrom51'].includes(stream.layout) ? 2 : 0;
-    if (!channels) throw fail('INVALID_DISC_AUDIO', '光碟音訊僅支援 Mono、Stereo、LtRt、5.1 或 5.1→2.0 降混編組');
+    if (stream.layout === '7.1') {
+      throw fail('INVALID_DISC_AUDIO', '光碟音訊 (AC-3) 最高支援 5.1，請將 7.1 降混為 5.1 或 2.0');
+    }
+    const channels = stream.layout === 'mono' ? 1
+      : stream.layout === '2.1' ? 3
+        : (stream.layout === '5.1' || stream.layout === 'surround51From71') ? 6
+          : ['stereo', 'stereoLtRt', 'stereoFrom21', 'stereoFrom51', 'stereoFrom71'].includes(stream.layout) ? 2 : 0;
+    if (!channels) throw fail('INVALID_DISC_AUDIO', '光碟音訊僅支援 Mono、Stereo、LtRt、2.1、5.1 或降混編組（最高 5.1）');
     return { channels, layout: stream.layout };
   });
 }

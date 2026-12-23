@@ -169,6 +169,7 @@ it('重繪後保留相同的檢查編號及焦點，按鈕可定位到新軌的�
   Object.assign(state.State,{fps:25,listTrack:0,tracks:[{name:'軌一'},{name:'軌二'}],cues});
   renderSubList();
   const button=document.querySelector('#cpConsecutiveIdentical .cp-num');
+  expect(document.getElementById('checkSummary').textContent).toBe('軌一 - 共 2 句');
   button.focus();
   renderCheckPanel();
   expect(document.activeElement).toBe(button);
@@ -274,17 +275,14 @@ it('長軌檢查保持編號、文字編輯及未選列不動，只更新命中�
   }
 });
 
-it('包含文字預設值包含連續空白與半形／全形括號引號組合，且比對保留關鍵字頭尾空白', async () => {
-  const fs = await import('node:fs');
-  const path = await import('node:path');
-  const html = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf8');
+it('包含文字預設為空白供使用者自訂輸入，且比對保留關鍵字頭尾空白', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const doc = new DOMParser().parseFromString(html, 'text/html');
-  const expected = '  ||　　|| 　||　 ||(||（||( ||（　||)||）|| )||　）||"||＂|| "||　＂||" ||＂　';
-  expect(doc.getElementById('cpContainsInput')?.value).toBe(expected);
+  expect(doc.getElementById('cpContainsInput')?.value).toBe('');
 
   const panel = document.getElementById('checkPanel');
   const sublist = document.getElementById('sublist');
-  panel.insertAdjacentHTML('beforeend', '<input id="cpContainsInput"><div id="cpContains"><span class="cp-nums"></span></div>');
+  panel.insertAdjacentHTML('beforeend', '<input id="cpContainsInput" value=""><div id="cpContains"><span class="cp-nums"></span></div>');
   const contains = document.getElementById('cpContainsInput');
   const results = panel.querySelector('#cpContains .cp-nums');
   try {
@@ -298,19 +296,21 @@ it('包含文字預設值包含連續空白與半形／全形括號引號組合�
       ],
     });
     sublist.innerHTML = state.State.cues.map(c => `<div class="sub-row" data-id="${c.id}"><div class="txt">${c.text}</div></div>`).join('');
+    renderCheckPanel();
+    expect(results.textContent).toBe('未設定');
     contains.value = '( ';
     renderCheckPanel();
     expect([...results.querySelectorAll('.cp-num')].map(n => n.textContent)).toEqual(['2']);
-    contains.value = expected;
+    contains.value = '緊鄰||你好';
     renderCheckPanel();
-    expect([...results.querySelectorAll('.cp-num')].map(n => n.textContent)).toEqual(['2', '3', '4']);
+    expect([...results.querySelectorAll('.cp-num')].map(n => n.textContent)).toEqual(['3', '4']);
   } finally {
     contains.remove();
     results.parentElement.remove();
   }
 });
 
-it('十項檢查項目均提供全選按鈕，SRT 標籤檢查可收合并顯示命中摘要', async () => {
+it('檢查項目均提供全選按鈕（含雙重空白符號、括號符號、括號+空白），SRT 標籤檢查可收合并顯示命中摘要', async () => {
   const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const parsed = new DOMParser().parseFromString(html, 'text/html');
   const realPanel = parsed.getElementById('checkPanel');
@@ -319,7 +319,8 @@ it('十項檢查項目均提供全選按鈕，SRT 標籤檢查可收合并顯示
   expect(srtSection?.hasAttribute('open')).toBe(false);
 
   const expectedKeys = [
-    'cpNoTime', 'cpMulti', 'cpContains', 'cpBlank', 'cpTwo',
+    'cpNoTime', 'cpMulti', 'cpDoubleSpace', 'cpBracketSymbol', 'cpBracketSpace',
+    'cpContains', 'cpBlank', 'cpTwo',
     'cpSrtB', 'cpSrtI', 'cpSrtU', 'cpSrtFont', 'cpSrtPos',
   ];
   for (const key of expectedKeys) {
@@ -345,6 +346,8 @@ it('十項檢查項目均提供全選按鈕，SRT 標籤檢查可收合并顯示
         { id: 'c5', text: '無時間句', start: 0, end: 0, track: 0, timed: false },
         { id: 'c6', text: '<b>粗體</b> 與 (括號)', start: 4, end: 5, track: 0, timed: true },
         { id: 'c7', text: '<i>斜體</i> <u>底線</u> <font color="#fff">色</font> {\\an8}頂', start: 5, end: 6, track: 0, timed: true },
+        { id: 'c8', text: '單純（緊鄰）無空白', start: 6, end: 7, track: 0, timed: true },
+        { id: 'c9', text: '全形雙空白　　和　＂引號', start: 7, end: 8, track: 0, timed: true },
       ],
     });
     renderSubList();
@@ -373,9 +376,26 @@ it('十項檢查項目均提供全選按鈕，SRT 標籤檢查可收合并顯示
     panel.querySelector('[data-select-check="cpTwo"]').click();
     expect(state.State.selectedIds).toEqual(['c3']);
 
-    // 包含文字全選（預設含連續空白、括號、引號）：一次選取 c2、c6、c7
+    // 新增第 1 類「雙重空白符號」全選：c2（三半形空白）、c9（全形雙空白）
+    panel.querySelector('[data-select-check="cpDoubleSpace"]').click();
+    expect(state.State.selectedIds).toEqual(['c2', 'c9']);
+
+    // 新增第 2 類「括號符號」全選：c6（()）、c7（"）、c8（（））、c9（＂）
+    panel.querySelector('[data-select-check="cpBracketSymbol"]').click();
+    expect(state.State.selectedIds).toEqual(['c6', 'c7', 'c8', 'c9']);
+
+    // 新增第 3 類「括號+空白」全選：c6（' ('）、c9（'　＂'）；c8 緊鄰無空白不應命中
+    panel.querySelector('[data-select-check="cpBracketSpace"]').click();
+    expect(state.State.selectedIds).toEqual(['c6', 'c9']);
+
+    // 包含文字預設為空白：未輸入時顯示「未設定」且全選停用；手動輸入後可全選
+    expect(panel.querySelector('#cpContains .cp-nums').textContent).toBe('未設定');
+    expect(panel.querySelector('[data-select-check="cpContains"]').disabled).toBe(true);
+    panel.querySelector('#cpContainsInput').value = '粗體||無時間';
+    renderCheckPanel();
+    expect(panel.querySelector('[data-select-check="cpContains"]').disabled).toBe(false);
     panel.querySelector('[data-select-check="cpContains"]').click();
-    expect(state.State.selectedIds).toEqual(['c2', 'c6', 'c7']);
+    expect(state.State.selectedIds).toEqual(['c5', 'c6']);
 
     // SRT 五項各自全選
     panel.querySelector('[data-select-check="cpSrtB"]').click();
@@ -394,6 +414,18 @@ it('十項檢查項目均提供全選按鈕，SRT 標籤檢查可收合并顯示
     state.State.cues[4].end = 1;
     renderCheckPanel();
     expect(panel.querySelector('[data-select-check="cpNoTime"]').disabled).toBe(true);
+
+    // 尚未載入字幕（空軌）時，包含文字（空白）與三類新增符號檢查列皆維持可見，不因 empty-track 被隱藏
+    state.State.cues = [];
+    panel.querySelector('#cpContainsInput').value = '';
+    renderCheckPanel();
+    for (const id of ['cpDoubleSpace', 'cpBracketSymbol', 'cpBracketSpace', 'cpContains']) {
+      expect(getComputedStyle(document.getElementById(id)).display).not.toBe('none');
+    }
+    expect(panel.querySelector('#cpDoubleSpace .cp-nums').textContent).toBe('無');
+    expect(panel.querySelector('#cpBracketSymbol .cp-nums').textContent).toBe('無');
+    expect(panel.querySelector('#cpBracketSpace .cp-nums').textContent).toBe('無');
+    expect(panel.querySelector('#cpContains .cp-nums').textContent).toBe('未設定');
   } finally {
     document.body.innerHTML = origBody;
   }

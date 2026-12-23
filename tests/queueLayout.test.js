@@ -1089,6 +1089,25 @@ describe('匯出佇列監控緊湊工作區', () => {
     }
   });
 
+  it('XDCAM HD 50 NTSC 工作卡片與編輯器正確呈現 1080p／1080i、50000 kbps 與 MXF OP1a 規格', async () => {
+    const { document } = await openQueueWindow([
+      {
+        id: 'xdcam-i', status: 'queued',
+        payload: {
+          format: 'xdcam-hd50', width: 1920, height: 1080, fps: 29.97, scan: 'interlaced',
+          videoKbps: 50000, outPath: 'C:/out/master_1080i.mxf',
+          audioSummary: '5.1-FM (5.1) + 2.0-FM (2.0) [離散Mono]',
+        },
+      },
+    ]);
+    const row = document.querySelector('[data-job-id="xdcam-i"]');
+    expect(row.querySelector('.job-chip--spec').textContent).toBe('XDCAM HD 50 NTSC (MXF) / 1920 x 1080i px / 29.97 fps / 50000 kbps');
+    row.querySelector('[data-action="edit"]').click();
+    expect(row.querySelector('[data-f="res"]').selectedOptions[0].textContent).toBe('1920×1080i');
+    expect(row.querySelector('[data-f="res"]').disabled).toBe(true);
+    expect(row.querySelector('[data-preset-spec]').textContent).toContain('固定 1920 × 1080i (16:9) / 29.97 fps / 50000 kbps · MXF OP1a');
+  });
+
   it('ISO 切回 H264-MP4 後提供有效的初始碼率', async () => {
     const { document, queueAPI } = await openQueueWindow([{ id: 'disc', status: 'queued', payload: {
       format: 'dvd-iso', outPath: 'C:\\out\\disc.iso', targetH: 480, videoKbps: null,

@@ -373,11 +373,11 @@ describe('匯出交付清單', () => {
     }));
   });
 
-  it('依需求列出十種交付格式，MP3 緊接 WAV，兩種 DMPES 碼率獨立', async () => {
+  it('依需求列出十一種交付格式，MP3 緊接 WAV，含 XDCAM HD 50 NTSC，兩種 DMPES 碼率獨立', async () => {
     await showExportVideoDialog();
     await vi.waitFor(() => expect(document.querySelector('.ev-format')).not.toBeNull());
     expect([...document.querySelector('.ev-format').options].map(option => option.textContent)).toEqual([
-      'ProRes422HQ-MOV', 'H264-MP4', 'WAV', 'MP3', 'DVD-ISO (4.5G)', 'BD-ISO (24G)', 'MOD-FHD',
+      'ProRes422HQ-MOV', 'H264-MP4', 'WAV', 'MP3', 'XDCAM HD 50 NTSC (MXF)', 'DVD-ISO (4.5G)', 'BD-ISO (24G)', 'MOD-FHD',
       '航空-DMPES-H264-1.5M (立體聲)', '航空-DMPES-H264-4M (立體聲)', '航空-exW-H264-500K (立體聲)',
     ]);
   });
@@ -412,7 +412,7 @@ describe('匯出交付清單', () => {
     expect(detail.textContent).toContain(capacity);
     expect(detail.textContent).toContain('無選單、放入即播放');
     expect(detail.textContent).toContain('字幕依交付設定燒錄');
-    expect(document.body.textContent).toContain(`最多 ${streamLimit} 條 Mono / Stereo / Lt/Rt / 5.1`);
+    expect(document.body.textContent).toContain(`最多 ${streamLimit} 條 Mono / Stereo / Lt/Rt / 2.1 / 5.1`);
     expect(State.fps).toBe(25);
   });
 
@@ -814,5 +814,152 @@ describe('匯出交付清單', () => {
     expect(job.audioPlan.streams).toEqual([
       expect.objectContaining({ layout: 'stereoFrom51', name: '2.0-FM', busIds: ids }),
     ]);
+  });
+
+  it('XDCAM HD 50 NTSC (MXF) 鎖定 1920×1080 與 50000 kbps，支援 29.97p／29.97i／23.976p 切換並保留多組音訊交付', async () => {
+    ensureAudioBusCount(8);
+    const ids = State.audioProject.buses.map(b => b.id);
+    State.audioProject.exportLayout = {
+      streams: [
+        { id: 's51', name: '5.1-FM', layout: '5.1', busIds: ids.slice(0, 6) },
+        { id: 's20', name: '2.0-FM', layout: 'stereo', busIds: ids.slice(6, 8) },
+      ],
+    };
+
+    await showExportVideoDialog();
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    const format = document.querySelector('.ev-format');
+    format.value = 'xdcam-hd50';
+    format.dispatchEvent(new Event('change', { bubbles: true }));
+
+    // 預設進入 29.97p (30p) 漸進式，鎖定 1920×1080 與 50000 kbps
+    expect(document.querySelector('.ev-res').selectedOptions[0].textContent).toBe('1920×1080p');
+    expect(document.querySelector('.ev-res').disabled).toBe(true);
+    expect(document.querySelector('.ev-kbps').value).toBe('50000');
+    expect(document.querySelector('.ev-kbps').disabled).toBe(true);
+    const fpsSel = document.querySelector('.ev-fps');
+    expect(fpsSel.disabled).toBe(false);
+    expect([...fpsSel.options].map(o => o.value)).toEqual(['29.97p', '29.97i', '23.976p']);
+    expect(fpsSel.value).toBe('29.97p');
+    expect(document.querySelector('.ev-name').value).toBe('ST_交付測試_XDCAM-HD50_1080p_29.97fps_51FM+20FM.mxf');
+    expect(document.querySelector('.delivery-audio-info').textContent).toContain('離散單聲道');
+    expect(document.body.textContent).toContain('MXF OP1a');
+
+    // 切換為 29.97i 上圖場優先，畫面尺寸與檔名同步切為 1080i
+    fpsSel.value = '29.97i';
+    fpsSel.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(document.querySelector('.ev-res').selectedOptions[0].textContent).toBe('1920×1080i');
+    expect(document.querySelector('.ev-name').value).toBe('ST_交付測試_XDCAM-HD50_1080i_29.97fps_51FM+20FM.mxf');
+
+    // 進音軌設定再折返後仍維持 29.97i
+    document.querySelector('.ev-audio-btn').click();
+    expect(spies.openDeliveryOutputSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ streams: expect.arrayContaining([expect.objectContaining({ layout: '5.1' })]) }),
+      expect.any(Function),
+      { deliveryFormat: 'xdcam-hd50' },
+    );
+    spies.openDeliveryOutputSettings.mock.calls.at(-1)[1]({ saved: false });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(document.querySelector('.ev-fps').value).toBe('29.97i');
+    expect(document.querySelector('.ev-res').selectedOptions[0].textContent).toBe('1920×1080i');
+
+    // 切換為 23.976p 並送出，確認 payload 帶入正確 format / fps / scan / 8ch audioPlan
+    const fpsAfter = document.querySelector('.ev-fps');
+    fpsAfter.value = '23.976p';
+    fpsAfter.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(document.querySelector('.ev-name').value).toBe('ST_交付測試_XDCAM-HD50_1080p_23.976fps_51FM+20FM.mxf');
+
+    const dir = document.querySelector('.ev-outdir');
+    dir.value = 'D:/交付';
+    dir.dispatchEvent(new Event('input', { bubbles: true }));
+    window.subtool.exportVideo.mockResolvedValue('xdcam-job-1');
+
+    await spies.openModal.mock.calls.at(-1)[2].find(b => b.id === 'evSubmitBtn').act();
+    expect(window.subtool.exportVideo).toHaveBeenCalledTimes(1);
+    const job = window.subtool.exportVideo.mock.calls[0][0];
+    expect(job).toMatchObject({
+      format: 'xdcam-hd50',
+      width: 1920,
+      height: 1080,
+      fps: 23.976,
+      scan: 'progressive',
+      videoKbps: 50000,
+    });
+    expect(job.audioPlan.streams).toHaveLength(2);
+  });
+
+  it('多語字幕與音訊未配對時顯示警示，一鍵配對保留 M&E，並支援依字幕分組批次建列、複製、套用資料夾與子視窗 Esc 返回', async () => {
+    ensureAudioBusCount(14);
+    const ids = State.audioProject.buses.map(b => b.id);
+    State.tracks = [
+      { name: 'CH_國語_對白01', visible: true, locked: false },
+      { name: 'CH_國語_字卡01', visible: true, locked: false },
+      { name: 'CH_英語_對白01', visible: false, locked: false },
+      { name: 'CH_英語_字卡01', visible: false, locked: false },
+    ];
+    State.cues = [
+      { id: 'q1', track: 0, start: 1, end: 2, text: '國語對白', timed: true },
+      { id: 'q2', track: 2, start: 1, end: 2, text: '英音中字', timed: true },
+    ];
+    State.audioProject.exportLayout = {
+      streams: [
+        { id: 'cmn51', name: '5.1FM-國語', role: '5.1FM', language: 'cmn', layout: '5.1', busIds: ids.slice(0, 6) },
+        { id: 'eng51', name: '5.1FM-英語', role: '5.1FM', language: 'eng', layout: '5.1', busIds: ids.slice(6, 12) },
+        { id: 'me20', name: '2.0ME', role: '2.0ME', language: 'zxx', layout: 'stereo', busIds: ids.slice(12, 14) },
+      ],
+    };
+
+    await showExportVideoDialog();
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    // 首列改選 CH_英語，此時音訊包含國語與英語（尚無 mismatch），先將首列音訊設成僅國語 + M&E 觸發 mismatch 警示
+    const subSel = document.querySelector('.ev-sub-sel');
+    subSel.value = 'group:CH_國語';
+    subSel.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('.ev-pair-audio-btn').click();
+    // 切換字幕為 CH_英語，因音訊目前是國語 + ME，立即顯示語言未配對警示
+    const subSel2 = document.querySelector('.ev-sub-sel');
+    subSel2.value = 'group:CH_英語';
+    subSel2.dispatchEvent(new Event('change', { bubbles: true }));
+    expect(document.querySelector('.delivery-lang-mismatch')?.textContent).toContain('語言未配對');
+
+    // 點擊「配對英語音軌」後自動帶入 5.1FM-英語 並保留 2.0ME，警示消失
+    document.querySelector('.ev-pair-audio-btn').click();
+    expect(document.querySelector('.delivery-lang-mismatch')).toBeNull();
+    expect(document.querySelector('.delivery-audio-info').textContent).toContain('5.1-英語 + 2.0 (8 軌)');
+
+    // 開啟自訂多選字幕子視窗後按 Esc (onDismiss)，不遺失既有草稿並安全回到交付清單
+    const subSel3 = document.querySelector('.ev-sub-sel');
+    subSel3.value = '__pick_multi__';
+    subSel3.dispatchEvent(new Event('change', { bubbles: true }));
+    const pickCall = spies.openModal.mock.calls.at(-1);
+    expect(pickCall[0]).toContain('選擇要燒錄的字幕軌');
+    expect(pickCall[3]?.closeOnBackdrop).toBe(false);
+    pickCall[3].onDismiss();
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(document.querySelectorAll('.delivery-card')).toHaveLength(1);
+    expect(document.querySelector('.delivery-audio-info').textContent).toContain('5.1-英語 + 2.0 (8 軌)');
+
+    // 點擊「依字幕分組建立 2 語列」新增兩列多語交付，再測試「套用全部」資料夾與總容量顯示
+    const dir0 = document.querySelector('.ev-outdir');
+    dir0.value = 'D:/多語交付';
+    dir0.dispatchEvent(new Event('input', { bubbles: true }));
+    document.getElementById('evBatchLangBtn').click();
+    expect(document.querySelectorAll('.delivery-card')).toHaveLength(3);
+    expect(document.getElementById('evTotalSize')?.textContent).toContain('合計預估約');
+
+    // 修改第 1 列資料夾並按「套用全部」同步至所有列
+    const firstDir = document.querySelector('.ev-outdir[data-idx="0"]');
+    firstDir.value = 'E:/統一輸出';
+    firstDir.dispatchEvent(new Event('change', { bubbles: true }));
+    document.querySelector('.ev-dir-all-btn[data-idx="0"]').click();
+    expect([...document.querySelectorAll('.ev-outdir')].map(el => el.value)).toEqual([
+      'E:/統一輸出', 'E:/統一輸出', 'E:/統一輸出',
+    ]);
+
+    // 複製列按鈕可在指定列後方複製一列
+    document.querySelector('.ev-dup[data-idx="0"]').click();
+    expect(document.querySelectorAll('.delivery-card')).toHaveLength(4);
   });
 });

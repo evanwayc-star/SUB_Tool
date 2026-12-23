@@ -1,5 +1,5 @@
 /* ==============================================================================
-   SUB Tool — 字幕格式 解析 / 序列化（SRT / ASS / Encore / TXT / formats.js）
+   SUB Tool — 字幕格式 解析 / 序列化（SRT / VTT / ASS / Encore / TXT / formats.js）
    ==============================================================================
    【維護鐵律】本檔案已納入全專案終極防禦網。
    所有修改必須遵循專案的單向資料流與職責分離原則，嚴禁在此實作越權的 DOM 操作。
@@ -90,7 +90,7 @@ class AssDocumentBuilder {
     const shadowTags = shadow > 0
       ? `\\shad${shadow}\\4c&H000000&\\4a&H26&`
       : '\\shad0';
-    const tags = `{\\q2\\an${backgroundMiddleAlignment(st)}\\pos(${x},${centerY})${rotate}`+
+    const tags = `{\\an${backgroundMiddleAlignment(st)}\\q2\\pos(${x},${centerY})${rotate}`+
       `\\1a&HFF&\\fscy100.00\\xbord${metrics.padX.toFixed(1)}`+
       `\\ybord${yBorder.toFixed(1)}${shadowTags}}`;
     return head + mergeAssOverrideBlocks(cueAssTags(backgroundShapingDiff(cueStyle), st), tags) + assEscapeText(line);
@@ -117,7 +117,9 @@ class AssDocumentBuilder {
       : cue.style;
       
     const tags = cueAssTags(textDiff, layout ? { ...st, bgBox:false } : st);
-    const head = `Dialogue: ${100-(cue.track||0)},${secToASS(cue.start, this.fps)},${secToASS(cue.end, this.fps)},${textStyleName},atg${(cue.track||0)+1},0,0,0,,`;
+    const baseLayer = (100 - (cue.track || 0)) * 2;
+    const textLayer = layout ? baseLayer + 1 : baseLayer;
+    const head = `Dialogue: ${textLayer},${secToASS(cue.start, this.fps)},${secToASS(cue.end, this.fps)},${textStyleName},atg${(cue.track||0)+1},0,0,0,,`;
 
     if (st.vertical) {
       const text = verticalAssCols(st, cue.text || '', this.vww, this.vwh)
@@ -134,7 +136,7 @@ class AssDocumentBuilder {
     const textLayout=assHorizontalTextLayout(st,lines,this.vww,this.vwh);
 
     if (layout) {
-      const backgroundHead = `Dialogue: ${100-(cue.track||0)},${secToASS(cue.start, this.fps)},${secToASS(cue.end, this.fps)},${styName},atg${(cue.track||0)+1},0,0,0,,`;
+      const backgroundHead = `Dialogue: ${baseLayer},${secToASS(cue.start, this.fps)},${secToASS(cue.end, this.fps)},${styName},atg${(cue.track||0)+1},0,0,0,,`;
       const background = this._backgroundText(layout, st, backgroundHead,
         String(cue.text || '').replace(/\r/g, '').split('\n'), cue.style);
       if(background) this.events.push({ type: 'background', text: background });
@@ -143,16 +145,16 @@ class AssDocumentBuilder {
       const origin=textLayout?.origin || {x,y};
       const blockOrigin = st.angle ? `\\org(${origin.x},${origin.y})` : '';
       const text = (textLayout?.lines || layout.textLines).map((l, i) => {
-        return `${head}${mergeAssOverrideBlocks(`{\\an${l.hAlign}\\pos(${l.x},${l.cy})${blockOrigin}}`, tags)}${lines[i]}`;
+        return `${head}${mergeAssOverrideBlocks(`{\\an${l.hAlign}\\q2\\pos(${l.x},${l.cy})${blockOrigin}}`, tags)}${lines[i]}`;
       }).join('\n');
       this.events.push({ type: 'text', text });
     } else if(textLayout) {
       const origin=textLayout.origin;
       const rotation=st.angle ? `\\org(${origin.x},${origin.y})` : '';
       this.events.push({type:'text',text:textLayout.lines.map((line,index)=>
-        `${head}${mergeAssOverrideBlocks(`{\\an${line.hAlign}\\pos(${line.x},${line.cy})${rotation}}`, tags)}${lines[index]}`).join('\n')});
+        `${head}${mergeAssOverrideBlocks(`{\\an${line.hAlign}\\q2\\pos(${line.x},${line.cy})${rotation}}`, tags)}${lines[index]}`).join('\n')});
     } else {
-      const text = head + mergeAssOverrideBlocks(anOv, cueAssPos(st, this.vww, this.vwh), tags) + assJoinLines(lines, st);
+      const text = head + mergeAssOverrideBlocks(anOv, cueAssPos(st, this.vww, this.vwh), '{\\q2}', tags) + assJoinLines(lines, st);
       this.events.push({ type: 'text', text });
     }
   }
@@ -174,6 +176,7 @@ Collisions: Normal
 PlayResX: ${this.vww}
 PlayResY: ${this.vwh}
 ScaledBorderAndShadow: yes
+YCbCr Matrix: None
 ${metadata}
 
 [V4+ Styles]
@@ -623,11 +626,69 @@ function parsedSubtitles(cues,issues){
   return cues;
 }
 
+function vttToSec(value){
+  const m=String(value??'').trim().match(/^(?:(\d+):)?([0-5]\d):([0-5]\d)[,.](\d+)$/);
+  if(!m)return NaN;
+  const hrs=m[1]!=null?Number(m[1]):0;
+  return hrs*3600+Number(m[2])*60+Number(m[3])+Number('0.'+m[4]);
+}
+
+function decodeVttEntities(text){
+  return String(text??'')
+    .replace(/&(nbsp|#160|#xa0);/gi,' ')
+    .replace(/&(lrm|rlm|#8206|#8207|#x200e|#x200f);/gi,'')
+    .replace(/&quot;/gi,'"')
+    .replace(/&(?:apos|#39|#x27);/gi,"'")
+    .replace(/&lt;/gi,'<')
+    .replace(/&gt;/gi,'>')
+    .replace(/&#(\d+);/g,(full,dec)=>{
+      const cp=Number(dec);
+      return Number.isInteger(cp)&&cp>0&&cp<=0x10ffff?String.fromCodePoint(cp):full;
+    })
+    .replace(/&#x([0-9a-f]+);/gi,(full,hex)=>{
+      const cp=parseInt(hex,16);
+      return Number.isInteger(cp)&&cp>0&&cp<=0x10ffff?String.fromCodePoint(cp):full;
+    })
+    .replace(/&amp;/gi,'&');
+}
+
+function cleanVttCuePayload(raw, settingsTokens=[]){
+  const cueStyle=Object.create(null);
+  for(const tok of settingsTokens){
+    if(/^vertical:(?:rl|lr)$/i.test(tok)) cueStyle.vertical=true;
+  }
+  let body=String(raw??'').trim();
+  // 若整句完整包覆於 <b>...</b> 或 <i>...</i>，轉為 cue.style 並剝除標記避免燒入字面 HTML
+  let unwrapped=true;
+  while(unwrapped){
+    unwrapped=false;
+    const boldWrap=body.match(/^<b(?:\.[^>\s]+)*\s*>([\s\S]+)<\/b>$/i);
+    if(boldWrap && !/<\/b>/i.test(boldWrap[1])){
+      cueStyle.bold=true;
+      body=boldWrap[1].trim();
+      unwrapped=true;
+    }
+    const italicWrap=body.match(/^<i(?:\.[^>\s]+)*\s*>([\s\S]+)<\/i>$/i);
+    if(italicWrap && !/<\/i>/i.test(italicWrap[1])){
+      cueStyle.italic=true;
+      body=italicWrap[1].trim();
+      unwrapped=true;
+    }
+  }
+  const stripped=String(raw??'')
+    .replace(/<(?:(?:\d+:)?[0-5]\d:[0-5]\d[,.]\d+)>/g,'')
+    .replace(/<\/?(?:b|i|u|c|v|lang|ruby|rt)(?:\.[^>\s]+)*(?:\s[^>]*)?>/gi,'');
+  const text=decodeLegacyLineBreaks(decodeVttEntities(stripped)).trim();
+  return { text, style:Object.keys(cueStyle).length?cueStyle:null };
+}
+
 function subtitleTimingIssue(a,b,kind,{fps=25,df=false}={}){
   const valid=value=>{
     const match=String(value??'').trim().match(kind==='encore'
       ? /^(\d+):([0-5]\d):([0-5]\d)[:;](\d{2})$/
-      : /^(\d+):([0-5]\d):([0-5]\d)[,.](\d+)$/);
+      : kind==='vtt'
+        ? /^(?:(\d+):)?([0-5]\d):([0-5]\d)[,.](\d+)$/
+        : /^(\d+):([0-5]\d):([0-5]\d)[,.](\d+)$/);
     if(!match)return false;
     if(kind!=='encore')return true;
     const base=Math.round(getExactFps(fps));
@@ -636,7 +697,7 @@ function subtitleTimingIssue(a,b,kind,{fps=25,df=false}={}){
     return Number(match[4])<=base&&!(df&&base===30&&Number(match[2])%10!==0&&Number(match[3])===0&&Number(match[4])<2);
   };
   if(!valid(a)||!valid(b))return {code:'invalid-timecode',message:'時間碼格式或數值無效，原文已保留為未定時字幕。'};
-  const parse=kind==='encore'?value=>encoreToSec(value,fps,df):kind==='srt'?srtToSec:assToSec;
+  const parse=kind==='encore'?value=>encoreToSec(value,fps,df):kind==='vtt'?vttToSec:kind==='srt'?srtToSec:assToSec;
   const start=parse(a),end=parse(b);
   if(!Number.isFinite(start)||!Number.isFinite(end))return {code:'invalid-timecode',message:'時間碼數值超出支援範圍，原文已保留為未定時字幕。'};
   if(end<=start)return {code:'invalid-range',message:'結束時間須晚於開始時間，原文已保留為未定時字幕。'};
@@ -686,6 +747,60 @@ const SubFormats = {
   toSRT(cues){
     return cues.filter(c=>c.timed!==false).map((c,i)=>
       `${i+1}\n${secToSRT(c.start)} --> ${secToSRT(c.end)}\n${c.text||''}`).join('\n\n').replace(/\r?\n/g, '\r\n')+'\r\n\r\n';
+  },
+  /* ---- WebVTT ---- */
+  parseVTT(text){
+    const out=[],issues=[],blocks=[];
+    let block=null,lastTime=0;
+    String(text??'').replace(/^\uFEFF/,'').replace(/\r/g,'').split('\n').forEach((line,index)=>{
+      if(!line.trim()){block=null;return;}
+      if(!block){block={line:index+1,lines:[]};blocks.push(block);}
+      block.lines.push(line);
+    });
+    const retain=(lines,line)=>{
+      const {text:cleaned}=cleanVttCuePayload(lines.join('\n'));
+      out.push({start:lastTime,end:lastTime,text:cleaned,timed:false});
+      issues.push({line,cue:out.length,code:'missing-timecode',message:'缺少完整的起訖時間碼，原文已保留為未定時字幕。',source:lines.join('\n')});
+    };
+    for(let bi=0;bi<blocks.length;bi++){
+      let {line,lines}=blocks[bi];
+      const firstTrimmed=lines[0]?.trim()||'';
+      if(bi===0 && /^WEBVTT(?:$|[ \t])/i.test(firstTrimmed)){
+        const arrowIdx=lines.findIndex(value=>value.includes('-->'));
+        if(arrowIdx<0) continue;
+        // 容錯：若 WEBVTT 檔頭與第一條字幕間漏掉空白行，僅略過檔頭行並保留第一條字幕
+        const cueStart=arrowIdx>1 && !/^(?:X-TIMESTAMP-MAP|Kind|Language)\b/i.test(lines[arrowIdx-1].trim())
+          ? arrowIdx-1 : arrowIdx;
+        line+=cueStart;
+        lines=lines.slice(cueStart);
+      }
+      const head=lines[0]?.trim()||'';
+      if(/^NOTE(?:$|[ \t])/i.test(head) || /^STYLE(?:$|[ \t])/i.test(head) || /^REGION(?:$|[ \t])/i.test(head)){
+        continue;
+      }
+      const i=lines.findIndex(value=>value.includes('-->'));
+      if(i<0){retain(lines,line);continue;}
+      const prefix=lines.slice(0,i);
+      // WebVTT 允許任意單行 cue identifier（不限純數字）
+      if(prefix.length) prefix.pop();
+      if(prefix.length) retain(prefix,line);
+      const tline=lines[i],parts=tline.split('-->'),[a,rawEnd]=parts;
+      const endTokens=(rawEnd||'').trim().split(/[ \t]+/).filter(Boolean);
+      const b=endTokens[0]||'';
+      const settingsTokens=endTokens.slice(1);
+      const issue=parts.length!==2
+        ?{code:'invalid-timecode',message:'時間碼行須恰有一個 -->，原文已保留為未定時字幕。'}
+        :subtitleTimingIssue(a,b,'vtt');
+      const start=issue?lastTime:vttToSec(a),end=issue?lastTime:vttToSec(b);
+      const {text:txt,style:cueStyle}=cleanVttCuePayload(lines.slice(i+1).join('\n'),settingsTokens);
+      out.push({start,end,text:txt,...(cueStyle?{style:cueStyle}:{}),...(issue?{timed:false}:{})});
+      if(!issue)lastTime=end;
+      if(issue)issues.push({line:line+i,cue:out.length,...issue,source:tline});
+      if(!txt)issues.push({line:line+i,cue:out.length,code:'empty-text',message:'字幕文字為空，仍保留此列。',source:tline});
+      const nested=lines.findIndex((value,index)=>index>i&&value.includes('-->'));
+      if(nested>=0)issues.push({line:line+nested,cue:out.length,code:'missing-separator',message:'字幕區塊之間缺少空白行；後續內容已完整保留於同一列，請拆分檢查。',source:lines[nested]});
+    }
+    return parsedSubtitles(out,issues);
   },
   /* ---- ASS ---- */
   parseASS(text){

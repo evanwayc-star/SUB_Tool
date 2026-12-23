@@ -444,15 +444,16 @@ function audioSummary(payload) {
     return typeof saved === 'string' && saved.length > 0 && saved.length <= 8192 ? saved : undefined;
   }
   const order = plan.projectBusOrder;
-  if (!Array.isArray(order) || !order.length || order.length > 32
+  if (!Array.isArray(order) || !order.length || order.length > 64
     || order.some(id => typeof id !== 'string' || !id) || new Set(order).size !== order.length) return undefined;
   const buses = plan.buses;
-  if (!Array.isArray(buses) || !buses.length || buses.length > 32) return undefined;
+  if (!Array.isArray(buses) || !buses.length || buses.length > 64) return undefined;
   const ids = buses.map(bus => bus?.id);
   if (new Set(ids).size !== ids.length || ids.some(id => !order.includes(id))) return undefined;
   const mapping = (selected, labels) => selected.map((id, index) => `${labels?.[index] || `Ch ${index + 1}`} ← A${order.indexOf(id) + 1}`).join('、');
+  const downmixLayouts = new Set(['stereoFrom21', 'stereoFrom51', 'stereoFrom71', 'surround51From71']);
   const wavUsesStreamDownmix = payload.format === 'wav'
-    && Array.isArray(plan.streams) && plan.streams.some(stream => stream?.layout === 'stereoFrom51');
+    && Array.isArray(plan.streams) && plan.streams.some(stream => downmixLayouts.has(stream?.layout));
   if (payload.format === 'wav' && !wavUsesStreamDownmix) {
     const title = ids.length === 1 ? 'Mono' : ids.length === 2 ? 'Stereo' : `${ids.length} 聲道`;
     return `${title} WAV · ${mapping(ids, ids.length === 2 ? ['左', '右'] : null)}`;
@@ -461,32 +462,42 @@ function audioSummary(payload) {
     mono: { title: 'Mono', labels: ['Ch 1'] },
     stereo: { title: 'Stereo', labels: ['左', '右'] },
     stereoLtRt: { title: 'LtRt', labels: ['Lt', 'Rt'] },
+    '2.1': { title: '2.1', labels: ['L', 'R', 'LFE'] },
     '5.1': { title: '5.1', labels: ['L', 'R', 'C', 'LFE', 'Ls', 'Rs'] },
+    '7.1': { title: '7.1', labels: ['L', 'R', 'C', 'LFE', 'Lb', 'Rb', 'Ls', 'Rs'] },
+    stereoFrom21: { title: '2.0（2.1 降混）', labels: ['L', 'R', 'LFE'] },
     stereoFrom51: { title: '2.0（5.1 降混）', labels: ['L', 'R', 'C', 'LFE', 'Ls', 'Rs'] },
+    stereoFrom71: { title: '2.0（7.1 降混）', labels: ['L', 'R', 'C', 'LFE', 'Lb', 'Rb', 'Ls', 'Rs'] },
+    surround51From71: { title: '5.1（7.1 降混）', labels: ['L', 'R', 'C', 'LFE', 'Lb', 'Rb', 'Ls', 'Rs'] },
   };
-  if (!Array.isArray(plan.streams) || !plan.streams.length || plan.streams.length > 32) return undefined;
+  if (!Array.isArray(plan.streams) || !plan.streams.length || plan.streams.length > 64) return undefined;
   if (payload.format === 'mp3' && plan.streams.length !== 1) return undefined;
-  const assigned = new Set();
   const parts = [];
   for (const stream of plan.streams) {
     const layout = typeof stream?.layout === 'string' && Object.hasOwn(layouts, stream.layout) ? layouts[stream.layout] : null;
     const selected = stream?.busIds;
     if (!layout || !Array.isArray(selected) || selected.length !== layout.labels.length
-      || selected.some(id => !ids.includes(id) || assigned.has(id)) || new Set(selected).size !== selected.length) return undefined;
-    selected.forEach(id => assigned.add(id));
+      || selected.some(id => !ids.includes(id)) || new Set(selected).size !== selected.length) return undefined;
     if (payload.format === 'mp3') {
       const title = stream.layout === 'mono' ? 'Mono'
-        : stream.layout === '5.1' ? 'Stereo（5.1 混音）'
-          : stream.layout === 'stereoFrom51' ? 'Stereo（5.1 降混）' : layout.title;
+        : ['2.1', '5.1', '7.1'].includes(stream.layout) ? `Stereo（${stream.layout} 混音）`
+          : stream.layout === 'stereoFrom51' ? 'Stereo（5.1 降混）'
+            : stream.layout === 'stereoFrom71' ? 'Stereo（7.1 降混）'
+              : stream.layout === 'stereoFrom21' ? 'Stereo（2.1 降混）' : layout.title;
       return `${title} MP3 · ${mapping(selected, layout.labels)}`;
     }
     if (payload.format === 'wav') {
-      const title = stream.layout === 'stereoFrom51' ? 'Stereo WAV（5.1 降混）' : `${layout.title} WAV`;
+      const title = stream.layout === 'stereoFrom51' ? 'Stereo WAV（5.1 降混）'
+        : stream.layout === 'stereoFrom71' ? 'Stereo WAV（7.1 降混）'
+          : stream.layout === 'stereoFrom21' ? 'Stereo WAV（2.1 降混）'
+            : stream.layout === 'surround51From71' ? '5.1 WAV（7.1 降混）'
+              : `${layout.title} WAV`;
       parts.push(`${title} · ${mapping(selected, layout.labels)}`);
       continue;
     }
     const name = typeof stream.name === 'string' ? stream.name.trim().slice(0, 120) : '';
-    parts.push(`${layout.title}${name ? `（${name}）` : ''} · ${mapping(selected, layout.labels)}`);
+    const discreteTag = ((payload.format === 'prores' && plan.proresAudioMode === 'discrete') || payload.format === 'xdcam-hd50') ? ' [離散Mono]' : '';
+    parts.push(`${layout.title}${name ? `（${name}）` : ''}${discreteTag} · ${mapping(selected, layout.labels)}`);
   }
   return parts.join(' / ');
 }

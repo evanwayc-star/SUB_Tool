@@ -96,8 +96,9 @@ function renderTrackStyle(){
   const { trk, cue, cues }=t;
   const idx=cue ? State.cues.filter(c=>(c.track||0)===State.listTrack).indexOf(cue)+1 : 0;
   const multi=cues.length>1;
-  const labelStr = editingPreset ? `✎ 編輯常用樣式：${State.presetEdit.name}`
+  const labelStr = editingPreset ? `編輯常用樣式：${State.presetEdit.name}`
                            : locked ? '字幕樣式｜軌道已鎖定'
+                           : multi ? `已選 ${cues.length} 句樣式（基準：第 ${idx} 句）`
                            : cue ? `第 ${idx} 句樣式` : '字幕樣式｜請先選取字幕';
   $('tsTitle').textContent = labelStr;
   $('tsTitle').title = multi ? `改動會同時套用到選取的這 ${cues.length} 句（面板顯示的是第 ${idx} 句的值）`

@@ -33,12 +33,13 @@ it.skipIf(!existsSync(ffmpeg) || !existsSync(ffprobe))('MP3 解碼保留 Mono、
     execFileSync(ffmpeg, ['-nostdin', '-v', 'error', '-f', 'lavfi', '-i', `aevalsrc=${tones}:s=48000:d=1:c=5.1`,
       '-metadata', 'title=original mother title', '-c:a', 'pcm_s24le', source], options);
     const buses = ids.map((id, sourceChannel) => ({ id, inputs: [{ file: source, sourceStream: 0, sourceChannel, trimEnd: 1 }] }));
-    const sum = 1 + 0.707 + 0.707 + 0.5;
     for (const [streams, gains, mp3Kbps] of [
       ...[96, 128, 160, 192, 224, 256, 320].map(rate =>
         [[{ layout: 'mono', busIds: [ids[2]] }], [[0, 0, 1, 0, 0, 0]], rate]),
       [[{ layout: 'mono', busIds: [ids[5]] }, { layout: 'mono', busIds: [ids[3]] }], [[0, 0, 0, 0, 0, 1], [0, 0, 0, 1, 0, 0]]],
-      [[{ layout: '5.1', busIds: ids }], [[1, 0, .707, .5, .707, 0], [0, 1, .707, .5, 0, .707]].map(side => side.map(gain => gain / sum))],
+      // ADR-0004 §3：5.1 → 2.0 統一採用 ITU-R BS.775-3 (Lo/Ro + LFE 均分) 係數與 -1.0 dBTP 真峰值限制器，
+      // 測試音合成峰值低於門檻時維持 1:1 精確權重（L/R 0 dB、C/Ls/Rs -3 dB、LFE -6 dB）。
+      [[{ layout: '5.1', busIds: ids }], [[1, 0, 0.707107, 0.5, 0.707107, 0], [0, 1, 0.707107, 0.5, 0, 0.707107]]],
     ]) {
       const outPath = path.join(dir, 'output.mp3');
       const plan = buildDeliveryArgv({ format: 'mp3', mp3Kbps, audioPlan: { buses, streams }, duration: 1, outPath });

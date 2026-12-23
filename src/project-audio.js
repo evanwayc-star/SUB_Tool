@@ -5,12 +5,18 @@
    預覽、電平表與交付若各自解讀一次，Solo／Mute／gain 很容易在其中一路漂移。
 
    這個模組是三路共用的純資料邊界：不 import State、Media 或 DOM。呼叫端只交入
-   audioProject、目前的媒體聲道與外部素材；所有可聽性與交付 audioPlan 都由這裡
-   推導。播放用的逐聲道檔只提供控制狀態，交付永遠重新讀母素材 path。
+   audioProject、目前的媒體聲道與外部素材；所有可聽性、監聽立體聲降混係數與
+   交付 audioPlan 都由這裡推導。播放用的逐聲道檔只提供控制狀態，交付永遠重新讀母素材 path。
 ============================================================================== */
 
 import { audioLimiterSnapshot, audioMotherPath } from '../shared/audio-loudness.cjs';
 import { fixedFrameTime } from '../shared/clip-visual.cjs';
+import {
+  computeProjectMonitorMap,
+  channelOrderForLayout,
+  audioGroupDisposition,
+  normalizeAudioLanguage,
+} from '../shared/audio-groups.cjs';
 
 const nonNeg = value => Math.max(0, Number(value) || 0);
 const gainValue = (value, fallback = 1) => {
@@ -118,6 +124,7 @@ class ProjectAudioInterpretation {
       .map(asset => [asset.audioSourceId, asset]));
     this.busById = new Map((this.project?.buses || []).map(bus => [String(bus.id), bus]));
     this.anyBusSolo = (this.project?.buses || []).some(bus => !!bus?.solo);
+    this.monitorMap = computeProjectMonitorMap(this.project);
   }
 
   sourceTrackState(track, { respectHidden = true } = {}){
@@ -129,10 +136,33 @@ class ProjectAudioInterpretation {
   }
 
   busState(busId){
-    const bus = this.busById.get(String(busId));
+    const id = String(busId);
+    const info = this.monitorMap.get(id);
+    if (info) {
+      return { audible: info.busAudible, gain: info.busAudible ? info.busGain : 0 };
+    }
+    const bus = this.busById.get(id);
     if (!bus || bus.muted || (this.anyBusSolo && !bus.solo)) return { audible: false, gain: 0 };
     const gain = gainValue(bus.volume);
     return { audible: gain > 0, gain };
+  }
+
+  busMonitorState(busId){
+    const id = String(busId);
+    const info = this.monitorMap.get(id);
+    if (info) return info;
+    const bus = this.busState(id);
+    return {
+      audible: bus.audible,
+      busAudible: bus.audible,
+      busGain: bus.gain,
+      gainL: bus.gain,
+      gainR: bus.gain,
+      isLfe: false,
+      groupId: null,
+      channelIndex: 0,
+      channelLabel: '',
+    };
   }
 
   routeForTrack(track){
@@ -147,6 +177,33 @@ class ProjectAudioInterpretation {
     const external = this.externalBySourceId.get(sourceId);
     if (!external) return 1;
     return external.enabled === false ? 0 : gainValue(external.gain);
+  }
+
+  /* 監聽左右聲道增益（包含群組切換器、真立體聲像、2.1/5.1/7.1→2.0 降混、LFE 開關與 Mono Check）。
+     單一來源聲道對同一側喇叭取最大有效增益，避免複製路由在監聽重複疊加。 */
+  projectMonitorRouteState(track){
+    const sourceId = track?.audioSourceId;
+    const placementGain = this.placementGain(sourceId);
+    if (!this.project || !sourceId || !this.project.sourceMaps?.[sourceId]) {
+      return { audible: placementGain > 0, gain: placementGain, gainL: placementGain, gainR: placementGain };
+    }
+    const route = this.routeForTrack(track);
+    if (!route || route.enabled === false || placementGain <= 0) {
+      return { audible: false, gain: 0, gainL: 0, gainR: 0 };
+    }
+    const routeGain = gainValue(route.gain);
+    let gainL = 0, gainR = 0, gain = 0;
+    for (const busId of (Array.isArray(route.busIds) ? route.busIds : [])) {
+      const m = this.busMonitorState(busId);
+      if (!m.audible) continue;
+      gainL = Math.max(gainL, routeGain * m.gainL);
+      gainR = Math.max(gainR, routeGain * m.gainR);
+      gain = Math.max(gain, routeGain * m.busGain);
+    }
+    gainL *= placementGain;
+    gainR *= placementGain;
+    gain *= placementGain;
+    return { audible: gainL > 0 || gainR > 0, gain, gainL, gainR };
   }
 
   /* 立體聲監聽會把同一聲道送往多個 bus；取最大有效增益，避免瀏覽器預覽
@@ -172,8 +229,17 @@ class ProjectAudioInterpretation {
   _trackState(track, options){
     const source = this.sourceTrackState(track, options);
     const route = this.projectRouteState(track);
+    const monitor = this.projectMonitorRouteState(track);
     const gain = source.gain * route.gain;
-    return { audible: source.audible && route.audible && gain > 0, gain };
+    const gainL = source.gain * monitor.gainL;
+    const gainR = source.gain * monitor.gainR;
+    return {
+      audible: source.audible && route.audible && gain > 0,
+      gain,
+      monitorAudible: source.audible && monitor.audible && (gainL > 0 || gainR > 0),
+      gainL,
+      gainR,
+    };
   }
 
   /* 播放快取只能替代同一來源；另一個外部素材不會接管影片的聲音。
@@ -184,10 +250,26 @@ class ProjectAudioInterpretation {
   }
 
   trackState(track, options){
-    const state=this._trackState(track,options);
-    if(options?.respectHidden !== false && track?.kind === 'native'
-      && this.sourceReplaced(track.source || 'video')) return {audible:false,gain:0};
-    return state;
+    const state = this._trackState(track, options);
+    if (options?.respectHidden !== false && track?.kind === 'native'
+      && this.sourceReplaced(track.source || 'video')) {
+      return { audible: false, gain: 0 };
+    }
+    return { audible: state.audible, gain: state.gain };
+  }
+
+  monitorTrackState(track, options){
+    const state = this._trackState(track, options);
+    if (options?.respectHidden !== false && track?.kind === 'native'
+      && this.sourceReplaced(track.source || 'video')) {
+      return { audible: false, gain: 0, gainL: 0, gainR: 0 };
+    }
+    return {
+      audible: !!state.monitorAudible,
+      gain: state.monitorAudible ? state.gain : 0,
+      gainL: state.monitorAudible ? state.gainL : 0,
+      gainR: state.monitorAudible ? state.gainR : 0,
+    };
   }
 
   routedTracksForBus(busId, { requireAnalyser = true } = {}){
@@ -312,12 +394,21 @@ class ProjectAudioInterpretation {
       unresolvedSources: [...unresolvedSources.entries()]
         .map(([audioSourceId, name]) => ({ audioSourceId, name })),
       streams: (Array.isArray(project.exportLayout.streams) ? project.exportLayout.streams : [])
-        .map(stream => ({
-          id: stream.id,
-          layout: stream.layout,
-          busIds: Array.isArray(stream.busIds) ? [...stream.busIds] : [],
-          ...(typeof stream.name === 'string' && stream.name.trim() ? { name: stream.name.trim() } : {}),
-        })),
+        .map(stream => {
+          const lang = normalizeAudioLanguage(stream.language);
+          const channelOrder = channelOrderForLayout(stream.layout, stream.channelOrder);
+          const disposition = audioGroupDisposition(stream);
+          return {
+            id: stream.id,
+            layout: stream.layout,
+            busIds: Array.isArray(stream.busIds) ? [...stream.busIds] : [],
+            ...(typeof stream.name === 'string' && stream.name.trim() ? { name: stream.name.trim() } : {}),
+            ...(typeof stream.role === 'string' && stream.role.trim() ? { role: stream.role.trim() } : {}),
+            ...(lang ? { language: lang } : {}),
+            ...(channelOrder === 'sideFirst' ? { channelOrder } : {}),
+            ...(disposition ? { disposition } : {}),
+          };
+        }),
     };
   }
 }

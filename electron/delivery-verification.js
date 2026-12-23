@@ -69,26 +69,32 @@ async function verifyDeliveryMedia(filePath, { format, duration, fps, channels }
   signal?.throwIfAborted();
   if (!executable) throw invalid('找不到 ffprobe');
   const { stdout } = await probe(executable, ['-v', 'error', '-of', 'json',
-    '-show_entries', 'format=format_name,duration:stream=codec_type,codec_name,channels,bits_per_sample,sample_rate,pix_fmt,duration,nb_frames',
+    '-show_entries', 'format=format_name,duration:stream=codec_type,codec_name,profile,field_order,channels,bits_per_sample,sample_rate,pix_fmt,duration,duration_ts,nb_frames',
     filePath], { windowsHide: true, signal, timeout: 60000, maxBuffer: 2 * 1024 * 1024 });
   const descriptor = JSON.parse(stdout);
   const movie = format === 'prores' || format === 'h264';
-  const container = movie ? 'mov' : format;
+  const isXdcam = format === 'xdcam-hd50';
+  const hasVideo = movie || isXdcam;
+  const container = movie ? 'mov' : isXdcam ? 'mxf' : format;
   if (!descriptor.format?.format_name?.split(',').includes(container)) throw invalid('容器格式與交付設定不同');
   const videos = descriptor.streams?.filter(stream => stream.codec_type === 'video') || [];
   const audio = descriptor.streams?.filter(stream => stream.codec_type === 'audio') || [];
-  if (videos.length !== Number(movie) || (movie && videos[0].codec_name !== (format === 'prores' ? 'prores' : 'h264'))
-    || (format === 'prores' && videos[0].pix_fmt !== 'yuv422p10le')) throw invalid('影片格式與交付設定不同');
-  const audioCodec = { wav: 'pcm_s24le', prores: 'pcm_s24le', h264: 'aac', mp3: 'mp3' }[format];
+  const expectedVideoCodec = format === 'prores' ? 'prores' : isXdcam ? 'mpeg2video' : 'h264';
+  if (videos.length !== Number(hasVideo) || (hasVideo && videos[0].codec_name !== expectedVideoCodec)
+    || (format === 'prores' && videos[0].pix_fmt !== 'yuv422p10le')
+    || (isXdcam && (videos[0].pix_fmt !== 'yuv422p' || videos[0].profile !== '4:2:2')))
+    throw invalid('影片格式與交付設定不同');
+  const audioCodec = { wav: 'pcm_s24le', prores: 'pcm_s24le', 'xdcam-hd50': 'pcm_s24le', h264: 'aac', mp3: 'mp3' }[format];
   if (audio.length !== channels.length || audio.some((stream, i) =>
     stream.channels !== channels[i] || stream.codec_name !== audioCodec || Number(stream.sample_rate) !== 48000))
     throw invalid('音軌數、聲道、取樣率或編碼與交付設定不同');
   // Integer-frame output may extend past a non-grid audio tail by one frame;
   // MP3 headers include encoder priming and a final padded packet.
   const rate = exactDeliveryFrameRate(deliveryFrameRateRatio(fps));
-  if (movie && Number(videos[0].nb_frames) !== deliveryFrameCount(duration, fps))
+  const actualFrames = hasVideo ? Number(videos[0].nb_frames || videos[0].duration_ts) : 0;
+  if (hasVideo && actualFrames !== deliveryFrameCount(duration, fps))
     throw invalid('影片畫格數與交付格網不同');
-  const tolerance = movie ? 1 / rate + .002 : format === 'mp3' ? .05 : .001;
+  const tolerance = hasVideo ? 1 / rate + .002 : format === 'mp3' ? .05 : .001;
   const actualDuration = Number(descriptor.format.duration);
   if (!Number.isFinite(actualDuration) || Math.abs(actualDuration - duration) > tolerance) throw invalid('成品片長與交付範圍不同');
   if (movie || format === 'wav') {

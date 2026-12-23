@@ -30,23 +30,41 @@ const { fixedFrameTime } = require('../shared/clip-visual.cjs');
 const { deliveryFrameRateRatio, exactDeliveryFrameRate, deliveryFrameCount } = require('../shared/delivery-frame-rate.cjs');
 const { normalizeDeliveryChapters } = require('../shared/delivery-chapters.cjs');
 const { deliveryResolution } = require('../shared/delivery-resolution.cjs');
-const { aacKbps, normalizeMp3Kbps, getDeliveryFormatPreset, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem, bdVideoMode, isAudioDeliveryFormat } = require('../shared/delivery-formats.cjs');
-const { buildLimiterFilter, normalizeAudioLimiterSpec, audioLimiterFilter, buildDownmix51To20Filter, HARD_LIMITER_PRESETS } = require('../shared/audio-loudness.cjs');
+const { aacKbps, normalizeMp3Kbps, getDeliveryFormatPreset, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem, bdVideoMode, xdcamVideoMode, isAudioDeliveryFormat } = require('../shared/delivery-formats.cjs');
+const { buildLimiterFilter, normalizeAudioLimiterSpec, audioLimiterFilter, buildDownmixFilter, HARD_LIMITER_PRESETS } = require('../shared/audio-loudness.cjs');
+const {
+  MAX_PROJECT_AUDIO_BUSES,
+  audioLanguageContainerCode,
+  audioGroupDisposition,
+  ffmpegInputChannelNames,
+  uiChannelLabels,
+  isDownmixLayout,
+} = require('../shared/audio-groups.cjs');
 const { airlineEncoding } = require('./airline-encoding');
 const { discEncoding } = require('./disc-encoding');
 const { sourceVideoClockSeek, sourceAudioClockFilter, sourceVideoTimestampFilter, sourceFrameSelectionFilter, timestampOffset } = require('./media-source-clock');
 const MOD_AUDIO_BALANCE = HARD_LIMITER_PRESETS.find(preset => preset.id === 'limit_minus_12db');
 
 const _EXPORT_LAYOUTS = Object.freeze({
-
-
-  mono:       { channels: 1, channelLayout: 'mono',       channelNames: ['FC'],                             title: 'Mono' },
-  stereo:     { channels: 2, channelLayout: 'stereo',     channelNames: ['FL', 'FR'],                       title: 'Stereo' },
-  stereoLtRt: { channels: 2, channelLayout: 'stereo',     channelNames: ['FL', 'FR'],                       title: 'Stereo Lt/Rt' },
+  mono:       { channels: 1, channelLayout: 'mono',   channelNames: ['FC'],                                               title: 'Mono' },
+  stereo:     { channels: 2, channelLayout: 'stereo', channelNames: ['FL', 'FR'],                                         title: 'Stereo' },
+  stereoLtRt: { channels: 2, channelLayout: 'stereo', channelNames: ['FL', 'FR'],                                         title: 'Stereo Lt/Rt' },
+  '2.1':      { channels: 3, channelLayout: '2.1',    channelNames: ['FL', 'FR', 'LFE'],                                  title: '2.1 (L, R, LFE)' },
   // 注意：5.1 聲道在 FFmpeg 必須使用標準的 '5.1' 配置 (搭配 BL, BR) 而非 '5.1(side)' (搭配 SL, SR)。
   // 若使用 '5.1(side)'，AAC 編碼器會被迫啟用 PCE (Program Config Element) 標記非標準聲道位置，
   // 導致極多主流播放器與剪輯軟體（如 Premiere Pro）無法解碼而變成靜音。
-  '5.1':        { channels: 6, channelLayout: '5.1',        channelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR'], title: '5.1 (L, R, C, LFE, Ls, Rs)' },
+  '5.1':      { channels: 6, channelLayout: '5.1',    channelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR'],                title: '5.1 (L, R, C, LFE, Ls, Rs)' },
+  '7.1':      { channels: 8, channelLayout: '7.1',    channelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR'],    title: '7.1 (L, R, C, LFE, Lb, Rb, Ls, Rs)' },
+  stereoFrom21: {
+    channels: 2,
+    inputChannels: 3,
+    channelLayout: 'stereo',
+    inputChannelLayout: '2.1',
+    inputChannelNames: ['FL', 'FR', 'LFE'],
+    channelNames: ['FL', 'FR'],
+    downmix: '2.1->2.0',
+    title: '2.0-FM (2.1 Downmix)',
+  },
   // 5.1 降混 2.0：吃入 6 條單聲道專案 bus（L, R, C, LFE, Ls, Rs），依 ITU-R BS.775-3 Lo/Ro
   // 混成 2 聲道 Stereo 並套用 4× 超取樣 -1.0 dBTP True-Peak 限制器防止爆音。
   stereoFrom51: {
@@ -56,8 +74,29 @@ const _EXPORT_LAYOUTS = Object.freeze({
     inputChannelLayout: '5.1',
     inputChannelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR'],
     channelNames: ['FL', 'FR'],
+    downmix: '5.1->2.0',
     downmix51To20: true,
     title: '2.0-FM (5.1 Downmix)',
+  },
+  stereoFrom71: {
+    channels: 2,
+    inputChannels: 8,
+    channelLayout: 'stereo',
+    inputChannelLayout: '7.1',
+    inputChannelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR'],
+    channelNames: ['FL', 'FR'],
+    downmix: '7.1->2.0',
+    title: '2.0-FM (7.1 Downmix)',
+  },
+  surround51From71: {
+    channels: 6,
+    inputChannels: 8,
+    channelLayout: '5.1',
+    inputChannelLayout: '7.1',
+    inputChannelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR'],
+    channelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR'],
+    downmix: '7.1->5.1',
+    title: '5.1-FM (7.1 Downmix)',
   },
 });
 /* WAV 的多聲道檔本質上仍是一條 interleaved stream；保留 bus 順序並以 WAVEFORMATEXTENSIBLE
@@ -184,9 +223,9 @@ function _normalizeAudioPlan(raw, { requireStreams = true } = {}) {
   const rawStreams = Array.isArray(raw.streams) ? raw.streams : [];
   if (requireStreams && !rawStreams.length) _exportPlanError('至少需要一條輸出音訊 stream。');
   const streamIds = new Set();
-  const assignedBusIds = new Set();
-  /* 純 WAV 交付只取 buses 的順序，不應因影片輸出編組尚在編輯（例如 5.1 還少一條 bus）
-     而失敗；影片匯出才驗證 streams 的 layout / bus 數。 */
+  /* 純 WAV 交付若無降混／共用串流，只取 buses 順序；影片與衍生降混交付則驗證 streams。
+     交付層允許不同輸出 stream 共用同一組專案 bus（例如同一份 A1–A6 同時輸出 5.1FM 與 2.0FM 降混），
+     但單一 stream 內部不可重複使用同一條 bus。 */
   const streams = (requireStreams ? rawStreams : []).map((stream, si) => {
     const id = typeof stream?.id === 'string' && stream.id ? stream.id : `stream-${si + 1}`;
     if (streamIds.has(id)) _exportPlanError(`輸出 stream id 重複：${id}`);
@@ -200,19 +239,37 @@ function _normalizeAudioPlan(raw, { requireStreams = true } = {}) {
     if (new Set(busIds).size !== busIds.length) _exportPlanError(`${spec.title} 不能重複使用同一條專案音軌。`);
     for (const busId of busIds) {
       if (!ids.has(busId)) _exportPlanError(`輸出 stream 引用了不存在的專案音軌：${String(busId)}`);
-      if (assignedBusIds.has(busId)) _exportPlanError(`專案音軌不能同時指派到多條輸出 stream：${String(busId)}`);
-      assignedBusIds.add(busId);
     }
-    return { id, name: _streamMetadataName(stream?.name), layout, busIds, spec };
+    const role = typeof stream?.role === 'string' && stream.role ? stream.role : '';
+    const language = typeof stream?.language === 'string' && stream.language ? stream.language.trim() : '';
+    const channelOrder = stream?.channelOrder === 'sideFirst' ? 'sideFirst' : 'smpte';
+    const disposition = audioGroupDisposition({ role, disposition: stream?.disposition });
+    return {
+      id,
+      name: _streamMetadataName(stream?.name),
+      layout,
+      busIds,
+      spec,
+      ...(role ? { role } : {}),
+      ...(language ? { language } : {}),
+      ...(channelOrder === 'sideFirst' ? { channelOrder } : {}),
+      ...(disposition ? { disposition } : {}),
+    };
   });
-  // Read-only display evidence must survive admission and the runner's second
-  // normalization. It does not participate in channel selection or argv.
   const order = raw.projectBusOrder;
-  const validOrder = Array.isArray(order) && order.length > 0 && order.length <= 32
+  const validOrder = Array.isArray(order) && order.length > 0 && order.length <= MAX_PROJECT_AUDIO_BUSES
     && order.every(id => typeof id === 'string' && id.length > 0)
     && new Set(order).size === order.length && buses.every(bus => order.includes(bus.id));
-  return { buses, streams, ...(raw.loudness ? { loudness: raw.loudness } : {}),
-    ...(validOrder ? { projectBusOrder: order.slice() } : {}) };
+  const proresAudioMode = raw.proresAudioMode === 'discrete' ? 'discrete' : 'packed';
+  const wavPackagingMode = raw.wavPackagingMode === 'perGroup' ? 'perGroup' : 'single';
+  return {
+    buses,
+    streams,
+    ...(raw.loudness ? { loudness: raw.loudness } : {}),
+    ...(proresAudioMode === 'discrete' ? { proresAudioMode } : {}),
+    ...(wavPackagingMode === 'perGroup' ? { wavPackagingMode } : {}),
+    ...(validOrder ? { projectBusOrder: order.slice() } : {}),
+  };
 }
 function _planDuration(plan) {
   let end = 0;
@@ -301,30 +358,50 @@ function _buildPlannedAudio(plan, inputs, fc, inputIndex, duration, reusableMast
     }
     busLabels.set(bus.id, busLabel);
   });
+  // 當同一條專案 bus 被多條交付 stream 共用（例如 A1–A6 同時輸出 5.1FM 與衍生 2.0FM），
+  // FFmpeg filtergraph 的單一輸出 pad 不可被多次消費，必須以 asplit=N 複製出獨立副本。
+  const busUseCount = new Map();
+  for (const stream of plan.streams || []) {
+    for (const id of stream.busIds || []) {
+      busUseCount.set(id, (busUseCount.get(id) || 0) + 1);
+    }
+  }
+  const busPools = new Map();
+  for (const [id, baseLabel] of busLabels.entries()) {
+    const count = busUseCount.get(id) || 0;
+    if (count > 1) {
+      const stem = baseLabel.slice(1, -1);
+      const splits = Array.from({ length: count }, (_, idx) => `[${stem}_s${idx}]`);
+      fc.push(`${baseLabel}asplit=${count}${splits.join('')}`);
+      busPools.set(id, splits);
+    } else {
+      busPools.set(id, [baseLabel]);
+    }
+  }
+  const takeBusLabel = (id, si, ci) => {
+    const pool = busPools.get(id);
+    if (pool && pool.length) return pool.shift();
+    const fallback = `[apS${si}M${ci}]`;
+    fc.push(`anullsrc=r=48000:cl=mono,atrim=0:${_filterNumber(duration)},asetpts=PTS-STARTPTS${fallback}`);
+    return fallback;
+  };
+
   const streamLabels = [];
   plan.streams.forEach((stream, si) => {
-    const inputLabels = stream.busIds.map((id, ci) => {
-      let l = busLabels.get(id);
-      if (!l) {
-        // [v5.4.9 修復] 若該輸出 stream 參照到的專案音軌(bus)被使用者在設定對話框中調降刪除了，
-        // 為了避免 ffmpeg 生成 undefined 標籤導致 undefinedjoin= 崩潰，這裡以等長的無聲(anullsrc)軌道替補。
-        l = `[apS${si}M${ci}]`;
-        fc.push(`anullsrc=r=48000:cl=mono,atrim=0:${_filterNumber(duration)},asetpts=PTS-STARTPTS${l}`);
-      }
-      return l;
-    });
+    const inputLabels = stream.busIds.map((id, ci) => takeBusLabel(id, si, ci));
     const loudnessOpts = plan.loudness || stream.loudness;
+    const inputChannelNames = ffmpegInputChannelNames(stream.layout, stream.channelOrder);
     let label;
-    if (stream.spec.downmix51To20) {
+    if (stream.spec.downmix) {
       const rawLabel = `[apS${si}Raw]`;
       label = `[apS${si}]`;
-      fc.push(_joinFilter(inputLabels, stream.spec.inputChannelLayout, stream.spec.inputChannelNames, rawLabel));
-      fc.push(`${rawLabel}${buildDownmix51To20Filter({ duration, applyLimiter: !loudnessOpts?.enabled })}${label}`);
+      fc.push(_joinFilter(inputLabels, stream.spec.inputChannelLayout, inputChannelNames, rawLabel));
+      fc.push(`${rawLabel}${buildDownmixFilter(stream.spec.downmix, { duration, applyLimiter: !loudnessOpts?.enabled })}${label}`);
     } else if (stream.spec.channels === 1) {
       label = inputLabels[0];
     } else {
       label = `[apS${si}]`;
-      fc.push(_joinFilter(inputLabels, stream.spec.channelLayout, stream.spec.channelNames, label));
+      fc.push(_joinFilter(inputLabels, stream.spec.channelLayout, inputChannelNames, label));
     }
     if (loudnessOpts?.enabled) {
       const normLabel = `[apS${si}Norm]`;
@@ -336,17 +413,57 @@ function _buildPlannedAudio(plan, inputs, fc, inputIndex, duration, reusableMast
   });
   return { inputIndex: ii, busLabels, streamLabels };
 }
+function _expandDiscreteMonoStreams(streamLabels, fc) {
+  const expanded = [];
+  streamLabels.forEach(({ label, stream }, si) => {
+    const baseTitle = stream.name || stream.spec.title;
+    const chCount = stream.spec.channels;
+    if (chCount <= 1) {
+      expanded.push({
+        label,
+        stream: { ...stream, name: baseTitle, spec: _EXPORT_LAYOUTS.mono },
+      });
+      return;
+    }
+    const outputLayout = stream.spec.downmix ? stream.spec.channelLayout : stream.layout;
+    const order = stream.spec.downmix ? 'smpte' : stream.channelOrder;
+    const shortLabels = uiChannelLabels(outputLayout, order, { short: true });
+    const outLabels = Array.from({ length: chCount }, (_, ch) => `[apS${si}D${ch}]`);
+    fc.push(`${label}channelsplit=channel_layout=${stream.spec.channelLayout}${outLabels.join('')}`);
+    // FFmpeg 7.1 的 channelsplit 依序輸出 [FL, FR, FC, LFE, BL, BR, SL, SR]；
+    // 側環繞先 (sideFirst) 須依 [0,1,2,3,6,7,4,5] 重排對應 Lss/Rss/Lrs/Rrs。
+    const emitOrder = (!stream.spec.downmix && order === 'sideFirst' && stream.spec.channelLayout === '7.1')
+      ? [0, 1, 2, 3, 6, 7, 4, 5]
+      : Array.from({ length: chCount }, (_, ch) => ch);
+    emitOrder.forEach((splitIdx, outIdx) => {
+      const spk = shortLabels[outIdx] || `Ch${outIdx + 1}`;
+      expanded.push({
+        label: outLabels[splitIdx],
+        stream: {
+          ...stream,
+          name: `${baseTitle} ${spk}`,
+          spec: _EXPORT_LAYOUTS.mono,
+        },
+      });
+    });
+  });
+  return expanded;
+}
 function _buildWavOutput(busLabels, plan, fc) {
   const labels = plan.buses.map(bus => busLabels.get(bus.id));
   let label;
   let channels = labels.length;
   if (labels.length === 1) label = labels[0];
   else {
-    if (labels.length > _WAV_CHANNEL_ORDER.length)
-      _exportPlanError(`WAV 單檔目前最多可輸出 ${_WAV_CHANNEL_ORDER.length} 條獨立 mono 音軌。`);
-    const names = _WAV_CHANNEL_ORDER.slice(0, labels.length);
+    if (labels.length > MAX_PROJECT_AUDIO_BUSES)
+      _exportPlanError(`WAV 單檔目前最多可輸出 ${MAX_PROJECT_AUDIO_BUSES} 條獨立 mono 音軌。`);
     label = '[wavOut]';
-    fc.push(_joinFilter(labels, names.join('+'), names, label));
+    if (labels.length <= _WAV_CHANNEL_ORDER.length) {
+      const names = _WAV_CHANNEL_ORDER.slice(0, labels.length);
+      fc.push(_joinFilter(labels, names.join('+'), names, label));
+    } else {
+      fc.push(`${labels.join('')}amerge=inputs=${labels.length}${label}`);
+    }
   }
   if (plan.loudness?.enabled && label) {
     const normWav = '[wavNorm]';
@@ -358,21 +475,25 @@ function _buildWavOutput(busLabels, plan, fc) {
 }
 function _buildWavFromStreams(streamLabels, plan, fc) {
   const channels = streamLabels.reduce((sum, item) => sum + item.stream.spec.channels, 0);
-  if (channels > _WAV_CHANNEL_ORDER.length)
-    _exportPlanError(`WAV 單檔目前最多可輸出 ${_WAV_CHANNEL_ORDER.length} 條獨立 mono 音軌。`);
+  if (channels > MAX_PROJECT_AUDIO_BUSES)
+    _exportPlanError(`WAV 單檔目前最多可輸出 ${MAX_PROJECT_AUDIO_BUSES} 條獨立 mono 音軌。`);
   if (streamLabels.length === 1) {
     return { label: streamLabels[0].label, channels };
   }
-  const names = _WAV_CHANNEL_ORDER.slice(0, channels);
-  const mappings = [];
-  let outIdx = 0;
-  streamLabels.forEach((item, streamIdx) => {
-    for (let ch = 0; ch < item.stream.spec.channels; ch++) {
-      mappings.push(`${streamIdx}.${ch}-${names[outIdx++]}`);
-    }
-  });
   let label = '[wavOut]';
-  fc.push(`${streamLabels.map(item => item.label).join('')}join=inputs=${streamLabels.length}:channel_layout=${names.join('+')}:map=${mappings.join('|')}${label}`);
+  if (channels <= _WAV_CHANNEL_ORDER.length) {
+    const names = _WAV_CHANNEL_ORDER.slice(0, channels);
+    const mappings = [];
+    let outIdx = 0;
+    streamLabels.forEach((item, streamIdx) => {
+      for (let ch = 0; ch < item.stream.spec.channels; ch++) {
+        mappings.push(`${streamIdx}.${ch}-${names[outIdx++]}`);
+      }
+    });
+    fc.push(`${streamLabels.map(item => item.label).join('')}join=inputs=${streamLabels.length}:channel_layout=${names.join('+')}:map=${mappings.join('|')}${label}`);
+  } else {
+    fc.push(`${streamLabels.map(item => item.label).join('')}amerge=inputs=${streamLabels.length}${label}`);
+  }
   if (plan.loudness?.enabled) {
     const normWav = '[wavNorm]';
     const filterRes = buildLimiterFilter(plan.loudness);
@@ -520,21 +641,31 @@ function prepareDeliveryPayload(spec = {}) {
   const normalizedAudio = normalizeDeliveryPresetAudio(spec.format, spec.audioPlan);
   const problem = deliveryPresetAudioProblem(spec.format, normalizedAudio);
   if (problem) throw new Error(problem);
-  const wavUsesStreamDownmix = spec.format === 'wav'
+  const wavUsesStreams = spec.format === 'wav'
     && Array.isArray(normalizedAudio?.streams)
-    && normalizedAudio.streams.some(s => s?.layout === 'stereoFrom51');
-  const normalizedPlan = _normalizeAudioPlan(normalizedAudio, { requireStreams: spec.format !== 'wav' || wavUsesStreamDownmix });
+    && normalizedAudio.streams.length > 0
+    && (normalizedAudio.streams.some(s => isDownmixLayout(s?.layout))
+      || (() => {
+        const seen = new Set();
+        return normalizedAudio.streams.some(s => (s?.busIds || []).some(id => seen.has(id) ? true : (seen.add(id), false)));
+      })());
+  const normalizedPlan = _normalizeAudioPlan(normalizedAudio, { requireStreams: spec.format !== 'wav' || wavUsesStreams });
   const bdMode = spec.format === 'bd-iso' ? bdVideoMode(spec.fps) : null;
   if (spec.format === 'bd-iso' && (!bdMode || (spec.projectFps != null && bdMode.fps + 0.001 < Number(spec.projectFps)))) {
     throw new Error('BD 輸出影格率必須是支援的光碟格式，且不得低於專案 FPS');
   }
-  const fixedMode = bdMode || preset;
+  const xdcamMode = spec.format === 'xdcam-hd50' ? xdcamVideoMode(spec.fps ?? preset?.fps ?? 29.97, spec.scan) : null;
+  if (spec.format === 'xdcam-hd50' && !xdcamMode) {
+    throw new Error('XDCAM HD 50 NTSC 僅支援 29.97p、29.97i 或 23.976p 模式');
+  }
+  const fixedMode = bdMode || xdcamMode || preset;
   const customSize = !fixedMode && !audioOnly && spec.targetW != null
     ? deliveryResolution({ targetW: spec.targetW, targetH: spec.targetH }) : null;
   const prepared = { ...spec, audioPlan: normalizedPlan,
     ...(spec.format === 'mp3' ? { mp3Kbps: normalizeMp3Kbps(spec.mp3Kbps) } : {}),
     ...(customSize ? { width: customSize.w, height: customSize.h } : {}),
     ...(preset ? { width: fixedMode.width, height: fixedMode.height, fps: fixedMode.fps,
+      ...(xdcamMode ? { scan: xdcamMode.scan } : {}),
       videoKbps: preset.videoKbps } : {}) };
   if (!customSize) delete prepared.targetW;
   // The persisted job keeps SMPTE ';'. FFmpeg's '.' spelling belongs only in argv.
@@ -568,6 +699,7 @@ function buildDeliveryArgv(spec = {}, env = {}) {
 
   const isAirline = preset?.transport === 'airline';
   const isDisc = preset?.kind === 'disc';
+  const isXdcam = preset?.kind === 'mxf';
   const isPro = format === 'prores';
   // 佇列顯示與 runFF 必須共用同一個實際交付時長：音訊 plan 的尾端若較長，
   // ffmpeg 會以它延長成品。
@@ -575,23 +707,31 @@ function buildDeliveryArgv(spec = {}, env = {}) {
   // 編碼與容量只從本次已正規化的交付推導，caller 不得預先用另一份時長／格式配對。
   const airline = isAirline ? airlineEncoding(format) : null;
   const disc = isDisc ? discEncoding(format, { duration: D, audioPlan, fps }) : null;
-  const isInterlaced = (disc || preset)?.scan === 'interlaced';
+  const xdcamMode = isXdcam ? xdcamVideoMode(fps, spec.scan) : null;
+  const isInterlaced = (disc || xdcamMode || preset)?.scan === 'interlaced';
   const timecodeWatermark = audioOnly ? null : _normaliseExportTimecodeWatermark(rawTimecodeWatermark, fps);
 
   if (audioOnly) {
     if (!audioPlan) _exportPlanError(`${format.toUpperCase()} 匯出需要專案音軌路由資料。`);
     const inputs = [], fc = [];
-    const surroundMp3 = format === 'mp3' && audioPlan.streams[0].layout === '5.1';
-    const wavUsesStreamDownmix = format === 'wav' && audioPlan.streams.some(s => s.spec?.downmix51To20);
-    const deferLoudnessToFinal = surroundMp3 || (wavUsesStreamDownmix && audioPlan.streams.length > 1);
+    const mp3RawLayout = format === 'mp3' ? audioPlan.streams[0]?.layout : '';
+    const mp3DownmixKind = mp3RawLayout === '2.1' ? '2.1->2.0'
+      : mp3RawLayout === '5.1' ? '5.1->2.0'
+        : mp3RawLayout === '7.1' ? '7.1->2.0' : '';
+    const wavUsesStreams = format === 'wav' && audioPlan.streams.length > 0
+      && (audioPlan.streams.some(s => !!s.spec?.downmix)
+        || (() => {
+          const seen = new Set();
+          return audioPlan.streams.some(s => (s.busIds || []).some(id => seen.has(id) ? true : (seen.add(id), false)));
+        })());
+    const deferLoudnessToFinal = !!mp3DownmixKind || (wavUsesStreams && audioPlan.streams.length > 1);
     const planned = _buildPlannedAudio(deferLoudnessToFinal ? { ...audioPlan, loudness: null } : audioPlan,
       inputs, fc, 0, D, null, env.audioVideoStartOffset, env.sourceClock);
     if (format === 'mp3') {
       const { stream, label } = planned.streamLabels[0];
       let output = label;
-      if (surroundMp3) {
-        // 正規化每側權重以保留餘裕；中心與 LFE 進入雙側，環繞聲保持方向。
-        let filter = 'pan=stereo|FL<FL+0.707*FC+0.707*BL+0.5*LFE|FR<FR+0.707*FC+0.707*BR+0.5*LFE';
+      if (mp3DownmixKind) {
+        let filter = buildDownmixFilter(mp3DownmixKind, { duration: D, applyLimiter: !audioPlan.loudness?.enabled });
         if (audioPlan.loudness?.enabled) filter += ',' + buildLimiterFilter(audioPlan.loudness).filter;
         output = '[mp3Stereo]';
         fc.push(label + filter + output);
@@ -605,7 +745,7 @@ function buildDeliveryArgv(spec = {}, env = {}) {
         duration: D, plannedEncoder: 'libmp3lame', isGpu: false, kbps: null, audioBitrates: [`${bitrate}k`], audioChannels: channels,
       };
     }
-    const wav = wavUsesStreamDownmix
+    const wav = wavUsesStreams
       ? _buildWavFromStreams(planned.streamLabels, audioPlan, fc)
       : _buildWavOutput(planned.busLabels, audioPlan, fc);
     return {
@@ -690,9 +830,9 @@ function buildDeliveryArgv(spec = {}, env = {}) {
   const reverseFeeds = [];
 
   // 2) 黑底 + 逐視訊軌整條時間軸 → 由下而上 overlay（各軌可有 縮放/位置/透明度＝子母畫面 PiP）
-  const canvasFormat = isPro ? 'yuv422p10le' : 'yuv420p';
-  const layerFormat = isPro ? 'yuva422p10le' : 'yuva420p';
-  const overlayFormat = isPro ? 'yuv422p10' : 'auto';
+  const canvasFormat = isPro ? 'yuv422p10le' : isXdcam ? 'yuv422p' : 'yuv420p';
+  const layerFormat = isPro ? 'yuva422p10le' : isXdcam ? 'yuva422p' : 'yuva420p';
+  const overlayFormat = isPro ? 'yuv422p10' : isXdcam ? 'yuv422' : 'auto';
   const vtracks = (videoTracks && videoTracks.length) ? videoTracks : [{ vt: 0 }];
   const onlyClip = list.length === 1 ? list[0] : null;
   const onlyTrack = onlyClip && vtracks.find(track => (track.vt || 0) === (onlyClip.vtrack || 0));
@@ -827,7 +967,7 @@ function buildDeliveryArgv(spec = {}, env = {}) {
             ? clock.width / clock.height : 0;
           const w = box ? Math.max(2, Math.round(box.w)) : Math.min(cw, Math.round(ch * sourceRatio));
           const h = box ? Math.max(2, Math.round(box.h)) : sourceRatio ? Math.min(ch, Math.round(cw / sourceRatio)) : 0;
-          const frameBytes = (2 * w * h + 2 * Math.ceil(w / 2) * (isPro ? h : Math.ceil(h / 2))) * (isPro ? 2 : 1);
+          const frameBytes = (2 * w * h + 2 * Math.ceil(w / 2) * (isPro || isXdcam ? h : Math.ceil(h / 2))) * (isPro ? 2 : 1);
           const maxBytes = env.reverseBufferBytes || 64 * 1024 * 1024;
           if (env.bufferedReverse && c.type !== 'image' && frameBytes && samples * frameBytes > maxBytes) {
             const fd = 3 + reverseFeeds.length;
@@ -981,7 +1121,7 @@ function buildDeliveryArgv(spec = {}, env = {}) {
   }
   if (isInterlaced) {
     // 半開交付範圍可剩單一末場；補 clone 完成最後一格，末端 trim 仍限制交付格數。
-    fc.push(`${vfinal}format=yuv420p,tpad=stop_mode=clone:stop=1,tinterlace=mode=interleave_top,setfield=tff[vmod]`);
+    fc.push(`${vfinal}format=${isXdcam ? 'yuv422p' : 'yuv420p'},tpad=stop_mode=clone:stop=1,tinterlace=mode=interleave_top,setfield=tff[vmod]`);
     vfinal = '[vmod]';
   }
   // 時間碼在 ASS／場交織之後，按輸出幀率計數，避免 59.94 場合成時跑成兩倍速。
@@ -998,6 +1138,10 @@ function buildDeliveryArgv(spec = {}, env = {}) {
     fc.push(`${vfinal}scale=${encodedW}:${frameH}:flags=lanczos,setsar=${outputSar},format=yuv420p,setfield=${isInterlaced ? 'tff' : 'prog'}[vdisc]`);
     vfinal = '[vdisc]';
   }
+  if (isXdcam) {
+    fc.push(`${vfinal}format=yuv422p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,setfield=${isInterlaced ? 'tff' : 'prog'}[vxdcam]`);
+    vfinal = '[vxdcam]';
+  }
   // [0, D) 的交付格數由輸出格網決定。畫布與末端 trim 共用同一份格數公式，
   // 避免 color/filter 的微秒捨入在 EOF 多生成或少生成一格。
   const outputFrames = deliveryFrameCount(D, outputRate);
@@ -1005,11 +1149,23 @@ function buildDeliveryArgv(spec = {}, env = {}) {
   vfinal = '[vdelivery]';
 
   // MP4：影像使用使用者指定的目標位元率；每條 AAC stream 依聲道數給足交付 bitrate。
-  // ProRes 則固定輸出 24-bit PCM，避免母素材音訊再經有損 AAC 編碼。
+  // ProRes 固定輸出 24-bit PCM（支援 Packed 或 Discrete Mono）；
+  // XDCAM HD 50 NTSC (MXF OP1a) 一律展開為獨立 1ch 24-bit PCM 離散單聲道。
   const kbps = disc?.videoKbps ?? Math.max(100, Math.min(200000, Math.round(videoKbps || 5000)));
-  let audioMaps = plannedAudio
-    ? plannedAudio.streamLabels.flatMap(({ label }) => ['-map', label])
-    : ['-map', '[ac]'];
+  const finalPlannedStreams = plannedAudio
+    ? ((isXdcam || (isPro && audioPlan?.proresAudioMode === 'discrete'))
+      ? _expandDiscreteMonoStreams(plannedAudio.streamLabels, fc)
+      : plannedAudio.streamLabels)
+    : null;
+  let audioMaps;
+  if (finalPlannedStreams) {
+    audioMaps = finalPlannedStreams.flatMap(({ label }) => ['-map', label]);
+  } else if (isXdcam) {
+    fc.push('[ac]channelsplit=channel_layout=stereo[xdL][xdR]');
+    audioMaps = ['-map', '[xdL]', '-map', '[xdR]'];
+  } else {
+    audioMaps = ['-map', '[ac]'];
+  }
   // MOD 的自動上限只套在最後的 Stereo 混音。專案若已有平衡化設定，尊重原設定，
   // 不在交付時疊加第二次 loudnorm（來源效果已在 _buildPlannedAudio 套用）。
   if (format === 'mod-fhd') {
@@ -1029,10 +1185,11 @@ function buildDeliveryArgv(spec = {}, env = {}) {
       audioMaps = ['-map', '[modBalancedAudio]'];
     }
   }
-  const audioBitrates = preset ? Array.from({ length: plannedAudio?.streamLabels.length || 1 }, () => `${preset.audioKbps}k`) : isPro
+  const audioBitrates = (isPro || isXdcam)
     ? []
-    : (plannedAudio
-      ? plannedAudio.streamLabels.map(({ stream }) => aacBitrateForChannels(stream.spec.channels))
+    : preset ? Array.from({ length: finalPlannedStreams?.length || 1 }, () => `${preset.audioKbps}k`)
+    : (finalPlannedStreams
+      ? finalPlannedStreams.map(({ stream }) => aacBitrateForChannels(stream.spec.channels))
       : [aacBitrateForChannels(2)]);
   if (isAirline) {
     return {
@@ -1047,11 +1204,21 @@ function buildDeliveryArgv(spec = {}, env = {}) {
     };
   }
   if (isDisc) {
+    const discAudioMetadata = finalPlannedStreams
+      ? finalPlannedStreams.flatMap(({ stream }, i) => {
+        const lang = audioLanguageContainerCode(stream.language);
+        const disp = audioGroupDisposition(stream);
+        return [
+          ...(lang ? [`-metadata:s:a:${i}`, `language=${lang}`] : []),
+          ...(disp ? [`-disposition:a:${i}`, `+${disp}`] : []),
+        ];
+      })
+      : [];
     return {
       reverseFeeds,
       args: ['-y', ...inputs, '-filter_complex', fc.join(';'),
         '-map', vfinal, ...audioMaps, '-map_chapters', '-1', '-r', outputRate, ...disc.videoArgs,
-        ...disc.audioArgs, ...disc.muxArgs, outPath],
+        ...disc.audioArgs, ...discAudioMetadata, ...disc.muxArgs, outPath],
       label: `匯出 ${preset.label}（${(kbps / 1000).toFixed(2)} Mbps）`,
       duration: D, plannedEncoder: disc.plannedEncoder,
       isGpu: false, kbps, audioBitrates, audioChannels: null,
@@ -1059,7 +1226,15 @@ function buildDeliveryArgv(spec = {}, env = {}) {
       discVideoFps: fps,
     };
   }
-  const encode = preset
+  const encode = isXdcam
+    ? ['-c:v', 'mpeg2video', '-profile:v', '0', '-level:v', '2', '-pix_fmt', 'yuv422p',
+      '-b:v', `${kbps}k`, '-minrate', `${kbps}k`, '-maxrate', `${kbps}k`,
+      '-bufsize', '17825792', '-rc_init_occupancy', '17825792',
+      '-g', String(xdcamMode.gop), '-bf', '2', '-dc', '10', '-qmin', '1', '-seq_disp_ext', '1',
+      '-color_primaries', 'bt709', '-color_trc', 'bt709', '-colorspace', 'bt709', '-color_range', 'tv',
+      ...(isInterlaced ? ['-flags:v', '+ildct+ilme', '-top', '1', '-alternate_scan', '1'] : []),
+      '-c:a', 'pcm_s24le', '-ar', String(preset.sampleRate), '-f', 'mxf']
+    : preset
     ? ['-c:v', 'libx264', '-preset', 'medium', '-profile:v', 'high', '-level:v', '4.1',
       '-pix_fmt', 'yuv420p', '-b:v', `${kbps}k`, '-minrate', `${kbps}k`, '-maxrate', `${kbps}k`,
       // Carbon VBV=0 是 encoder 自動值；x264 HRD/CBR 必須有明確 buffer，採一秒。
@@ -1076,10 +1251,20 @@ function buildDeliveryArgv(spec = {}, env = {}) {
     ? proresArgs()
     : [...vencArgsBitrate(kbps), '-pix_fmt', 'yuv420p', '-c:a', 'aac',
       ...audioBitrates.flatMap((bitrate, i) => [`-b:a:${i}`, bitrate]), '-movflags', '+faststart'];
-  /* Lt/Rt 與普通 stereo 的 codec channel layout 都是 FL/FR；以 stream metadata 明確標示，
-     方便剪輯軟體／檢視工具辨識交付意圖，不會把 Lt/Rt 誤標為離散 L/R。 */
-  const audioMetadata = plannedAudio
-    ? plannedAudio.streamLabels.flatMap(({ stream }, i) => ['-metadata:s:a:' + i, 'title=' + (stream.name || stream.spec.title)])
+  /* 寫入 container audio stream metadata：標題、ISO-639-2 語言與 HI / VI-N 無障礙 disposition。
+     MOD-FHD 規格鎖定 language=eng，MXF OP1a 採 SMPTE 離散音軌結構，不寫入 MOV 專有標頭。 */
+  const audioMetadata = finalPlannedStreams && !isXdcam
+    ? finalPlannedStreams.flatMap(({ stream }, i) => {
+      const title = stream.name || stream.spec.title;
+      const lang = !preset ? audioLanguageContainerCode(stream.language) : '';
+      const disp = !preset ? audioGroupDisposition(stream) : '';
+      return [
+        `-metadata:s:a:${i}`, `title=${title}`,
+        ...(isPro ? [`-metadata:s:a:${i}`, `handler_name=${title}`] : []),
+        ...(lang ? [`-metadata:s:a:${i}`, `language=${lang}`] : []),
+        ...(disp ? [`-disposition:a:${i}`, `+${disp}`] : []),
+      ];
+    })
     : [];
   
   const args = ['-y', ...inputs];
@@ -1095,20 +1280,23 @@ function buildDeliveryArgv(spec = {}, env = {}) {
   args.push(...encode, ...audioMetadata, outPath);
 
   // 進度標籤即顯示本次實際送出的編碼器（GPU 或 CPU）與位元率，使用者在狀態列就看得到
-  const plannedEncoder = preset ? 'libx264' : isPro ? 'prores_ks' : (encoderName || 'libx264');
-  const isGpu = !isPro && plannedEncoder !== 'libx264';
+  const plannedEncoder = isXdcam ? 'mpeg2video' : preset ? 'libx264' : isPro ? 'prores_ks' : (encoderName || 'libx264');
+  const isGpu = !isPro && !isXdcam && plannedEncoder !== 'libx264';
   const accel = isGpu ? 'GPU ' + plannedEncoder.replace('h264_', '').toUpperCase() : 'CPU ' + plannedEncoder;
   return {
     args,
     reverseFeeds,
-    label: `匯出 ${preset ? 'MOD-FHD 1080i 7.28Mbps' : isPro ? 'ProRes 422 HQ' : 'MP4 ' + (kbps / 1000).toFixed(1) + 'Mbps'}（${accel}）`,
+    label: isXdcam
+      ? `匯出 XDCAM HD 50 NTSC ${xdcamMode.height}${isInterlaced ? 'i' : 'p'} ${xdcamMode.fps}fps（MXF OP1a）`
+      : `匯出 ${preset ? 'MOD-FHD 1080i 7.28Mbps' : isPro ? 'ProRes 422 HQ' : 'MP4 ' + (kbps / 1000).toFixed(1) + 'Mbps'}（${accel}）`,
     duration: D,
     plannedEncoder,
     isGpu,
     kbps: isPro ? null : kbps,
-    audioBitrates: isPro ? null : audioBitrates,
-    streamChannels: plannedAudio ? plannedAudio.streamLabels.map(({ stream }) => stream.spec.channels) : [2],
+    audioBitrates: (isPro || isXdcam) ? null : audioBitrates,
+    streamChannels: finalPlannedStreams ? finalPlannedStreams.map(({ stream }) => stream.spec.channels) : (isXdcam ? [1, 1] : [2]),
     audioChannels: null,
+    ...(isXdcam ? { xdcamFps: xdcamMode.fps, xdcamScan: xdcamMode.scan } : {}),
   };
 }
 

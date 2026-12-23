@@ -119,6 +119,8 @@ export function createDeliveryAudioSpec(projectAudio, deliveryRecord = {}) {
     : (Array.isArray(projectAudio?.exportLayout?.streams) ? projectAudio.exportLayout.streams : []);
   const spec = { buses: clone(buses), streams: clone(streams), availableBuses: clone(availableBuses) };
   if (Array.isArray(deliveryRecord?.wavBusIds)) spec.wavBusIds = clone(deliveryRecord.wavBusIds);
+  if (deliveryRecord?.audioPlan?.proresAudioMode === 'discrete') spec.proresAudioMode = 'discrete';
+  if (deliveryRecord?.audioPlan?.wavPackagingMode === 'perGroup') spec.wavPackagingMode = 'perGroup';
   return spec;
 }
 
@@ -144,6 +146,12 @@ export function composeDeliveryAudioPlan(compiledPlan, deliveryRecord = {}) {
   }
   if (Array.isArray(deliveryRecord?.audioPlan?.streams)) {
     finalPlan.streams = clone(deliveryRecord.audioPlan.streams);
+  }
+  if (deliveryRecord?.audioPlan?.proresAudioMode === 'discrete') {
+    finalPlan.proresAudioMode = 'discrete';
+  }
+  if (deliveryRecord?.audioPlan?.wavPackagingMode === 'perGroup') {
+    finalPlan.wavPackagingMode = 'perGroup';
   }
   if (deliveryRecord?.format === 'wav' && Array.isArray(deliveryRecord.wavBusIds)) {
     const busesById = new Map(finalPlan.buses.map(bus => [String(bus.id), bus]));
@@ -222,41 +230,53 @@ export function applyDeliveryAudioSpec(deliveryRecord = {}, spec = {}) {
     ...(clone(deliveryRecord?.audioPlan) || {}),
     streams: clone(Array.isArray(spec.streams) ? spec.streams : []),
   };
+  if (spec.proresAudioMode === 'discrete') next.audioPlan.proresAudioMode = 'discrete';
+  else delete next.audioPlan.proresAudioMode;
+  if (spec.wavPackagingMode === 'perGroup') next.audioPlan.wavPackagingMode = 'perGroup';
+  else delete next.audioPlan.wavPackagingMode;
   if (Array.isArray(spec.wavBusIds)) next.wavBusIds = clone(spec.wavBusIds);
   return next;
 }
 
 /**
- * 在 5.1 與「5.1 → 2.0 降混」之間切換時，同步更新常見命名（例如 5.1-FM ↔ 2.0-FM），
+ * 在原始環繞／2.1 與降混格式之間切換時，同步更新常見命名（例：5.1-FM ↔ 2.0-FM、7.1FM ↔ 5.1FM／2.0FM），
  * 若使用者填寫的是自訂名稱則原樣保留。
  */
 export function renameStreamForDownmix(name, fromLayout, toLayout) {
   const raw = typeof name === 'string' ? name.trim() : '';
-  if (fromLayout === '5.1' && toLayout === 'stereoFrom51') {
-    if (!raw) return '2.0-FM';
-    if (/5\.1/.test(raw)) return raw.replace(/5\.1/g, '2.0');
-    if (/51/.test(raw)) return raw.replace(/51/g, '20');
-    return raw;
-  }
-  if (fromLayout === 'stereoFrom51' && toLayout === '5.1') {
-    if (!raw) return '5.1-FM';
-    if (/2\.0/.test(raw)) return raw.replace(/2\.0/g, '5.1');
-    if (/20/.test(raw)) return raw.replace(/20/g, '51');
-    return raw;
+  const pairs = [
+    ['5.1', 'stereoFrom51', /5\.1/g, /51/g, '2.0', '20', '2.0-FM'],
+    ['stereoFrom51', '5.1', /2\.0/g, /20/g, '5.1', '51', '5.1-FM'],
+    ['2.1', 'stereoFrom21', /2\.1/g, /21/g, '2.0', '20', '2.0-FM'],
+    ['stereoFrom21', '2.1', /2\.0/g, /20/g, '2.1', '21', '2.1-FM'],
+    ['7.1', 'stereoFrom71', /7\.1/g, /71/g, '2.0', '20', '2.0-FM'],
+    ['stereoFrom71', '7.1', /2\.0/g, /20/g, '7.1', '71', '7.1-FM'],
+    ['7.1', 'surround51From71', /7\.1/g, /71/g, '5.1', '51', '5.1-FM'],
+    ['surround51From71', '7.1', /5\.1/g, /51/g, '7.1', '71', '7.1-FM'],
+  ];
+  for (const [from, to, reDot, reFlat, repDot, repFlat, fallback] of pairs) {
+    if (fromLayout === from && toLayout === to) {
+      if (!raw) return fallback;
+      if (reDot.test(raw)) return raw.replace(reDot, repDot);
+      if (reFlat.test(raw)) return raw.replace(reFlat, repFlat);
+      return raw;
+    }
   }
   return raw;
 }
 
 /**
- * 一鍵切換交付列的 5.1 串流為「5.1 → 2.0 降混」（或還原回 5.1），保留原始 6 軌 bus 對應。
+ * 一鍵轉換交付列的指定來源格式至目標降混格式（或還原回原格式），保留完整原始 bus 對應。
  */
-export function toggleDelivery51Downmix(audioSpec, toDownmix, { wav = false } = {}) {
+export function toggleDeliveryDownmix(audioSpec, fromLayout, toLayout, { wav = false } = {}) {
   const spec = clone(audioSpec || { buses: [], streams: [], availableBuses: [] });
-  const fromLayout = toDownmix ? '5.1' : 'stereoFrom51';
-  const toLayout = toDownmix ? 'stereoFrom51' : '5.1';
+  const expectedWidth = fromLayout === '2.1' || fromLayout === 'stereoFrom21' ? 3
+    : fromLayout === '5.1' || fromLayout === 'stereoFrom51' ? 6
+      : (fromLayout === '7.1' || fromLayout === 'stereoFrom71' || fromLayout === 'surround51From71') ? 8 : 0;
+  if (!expectedWidth) return null;
   let changed = false;
   spec.streams = (Array.isArray(spec.streams) ? spec.streams : []).map(stream => {
-    if (!stream || stream.layout !== fromLayout || !Array.isArray(stream.busIds) || stream.busIds.length !== 6) {
+    if (!stream || stream.layout !== fromLayout || !Array.isArray(stream.busIds) || stream.busIds.length !== expectedWidth) {
       return stream;
     }
     changed = true;
@@ -275,6 +295,13 @@ export function toggleDelivery51Downmix(audioSpec, toDownmix, { wav = false } = 
   spec.buses = selectedIds.map(id => clone(byId.get(id)));
   if (wav || Array.isArray(spec.wavBusIds)) spec.wavBusIds = selectedIds;
   return spec;
+}
+
+/**
+ * 一鍵切換交付列的 5.1 串流為「5.1 → 2.0 降混」（或還原回 5.1），保留原始 6 軌 bus 對應。
+ */
+export function toggleDelivery51Downmix(audioSpec, toDownmix, { wav = false } = {}) {
+  return toggleDeliveryDownmix(audioSpec, toDownmix ? '5.1' : 'stereoFrom51', toDownmix ? 'stereoFrom51' : '5.1', { wav });
 }
 
 export function isSingleDeliveryJobWavAudioOnly(job) {

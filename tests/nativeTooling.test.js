@@ -64,6 +64,7 @@ describe('交付 native 能力的公開 interface', () => {
     ['wav', ['a:pcm_s24le'], []],
     ['mp3', ['a:libmp3lame'], []],
     ['mod-fhd', ['v:libx264', 'a:aac'], []],
+    ['xdcam-hd50', ['v:mpeg2video', 'a:pcm_s24le'], []],
     ['airline-exw', ['v:libx264', 'a:aac'], []],
     ['airline-dmpes', ['v:libx264', 'a:aac_mf'], []],
     ['airline-dmpes-4m', ['v:libx264', 'a:aac_mf'], []],
