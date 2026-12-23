@@ -575,6 +575,7 @@ app.whenReady().then(async () => {
       const queueChild = trackElectron(spawn(ELECTRON, [
         queueScriptFile,
         `--user-data-dir=${path.join(profileDir, 'queue-profile')}`,
+        '--subtool-transport-acceptance',
       ], {
         cwd: ROOT,
         windowsHide: true,
