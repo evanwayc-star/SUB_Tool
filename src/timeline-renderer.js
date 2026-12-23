@@ -159,6 +159,22 @@ function busRangeLabel(buses, busIds){
   return formatTrackRangeFromNumbers('A', nums);
 }
 
+function describeSourceChannelMatch(sourceId, match){
+  if(!match) return null;
+  const routes=State.audioProject?.sourceMaps?.[sourceId]?.channels;
+  const idx=Array.isArray(routes)
+    ? routes.findIndex(r=>Number(r.sourceStream)===match.sourceStream && Number(r.sourceChannel)===match.sourceChannel)
+    : -1;
+  const flatNum=idx>=0
+    ? idx+1
+    : (match.sourceStream>0 && match.sourceChannel===0 ? match.sourceStream+1 : match.sourceChannel+1);
+  return {
+    flatNum,
+    badge:`來源 Ch ${flatNum}`,
+    tooltip:`對應影片母素材第 ${flatNum} 聲道（Stream ${match.sourceStream+1} · Ch ${match.sourceChannel+1}），點擊開啟素材音訊配線`,
+  };
+}
+
 function sourceGroupRangeInfo(sg, sourceMap, buses){
   const routes=Array.isArray(sourceMap?.channels)?sourceMap.channels:[];
   const chNums=[];
@@ -266,7 +282,9 @@ function appendSourceLaneRows(rows, lane, startIndex, startY, { allowSourceGroup
       if(expanded){
         const speakers=uiChannelLabels(sg.layout||'mono', sg.channelOrder, {short:true});
         sgChannels.forEach((ch,chIdx)=>{
-          const route=routes.find(r=>Number(r.sourceStream)===ch.sourceStream && Number(r.sourceChannel)===ch.sourceChannel)||null;
+          const routeIdx=routes.findIndex(r=>Number(r.sourceStream)===ch.sourceStream && Number(r.sourceChannel)===ch.sourceChannel);
+          const route=routeIdx>=0?routes[routeIdx]:null;
+          const flatCh=routeIdx>=0?routeIdx+1:(ch.sourceStream>0&&ch.sourceChannel===0?ch.sourceStream+1:ch.sourceChannel+1);
           const spk=speakers[chIdx]||`Ch ${chIdx+1}`;
           rows.push({
             ...lane,
@@ -276,7 +294,7 @@ function appendSourceLaneRows(rows, lane, startIndex, startY, { allowSourceGroup
             sourceStream:ch.sourceStream,
             sourceChannel:ch.sourceChannel,
             channelKey:`${ch.sourceStream}:${ch.sourceChannel}`,
-            channelLabel:`Ch ${ch.sourceChannel+1} · ${spk}`,
+            channelLabel:`Ch ${flatCh} · ${spk}`,
             route,
             y0,
             h:CHANNEL_SUBROW_HEIGHT,
@@ -510,7 +528,34 @@ function tracksInYRange(yMin, yMax){
    顯示由上而下：disp0＝最高軌（vtrack 最大）；vtrackTop 回傳某軌在容器內的 y。 */
 function vtrackCount(){ return L.vtrackCount(State.videoTracks); }
 function vtrackH(v){ return L.vtrackH(State.videoTracks, v); }
-function vtracksHeight(){ return L.vtracksHeight(State.videoTracks, Seq.active(), State.vtracksCollapsed); }
+function currentTrackFilter(){
+  return State.timelineTrackFilter === 'audio' || State.timelineTrackFilter === 'sub'
+    ? State.timelineTrackFilter
+    : 'all';
+}
+function syncTimelineTrackFilterButtons(){
+  const filter = currentTrackFilter();
+  const btnAudio = document.getElementById('btnFilterAudioTracks');
+  const btnSub = document.getElementById('btnFilterSubTracks');
+  const btnV = document.getElementById('btnToggleVtracks');
+  if (btnAudio) {
+    const on = filter === 'audio';
+    btnAudio.classList.toggle('active', on);
+    btnAudio.setAttribute('aria-pressed', String(on));
+  }
+  if (btnSub) {
+    const on = filter === 'sub';
+    btnSub.classList.toggle('active', on);
+    btnSub.setAttribute('aria-pressed', String(on));
+  }
+  if (btnV) {
+    btnV.style.opacity = (State.vtracksCollapsed || filter !== 'all') ? '0.4' : '1';
+  }
+}
+function vtracksHeight(){
+  if (currentTrackFilter() !== 'all') return 0;
+  return L.vtracksHeight(State.videoTracks, Seq.active(), State.vtracksCollapsed);
+}
 function vtrackTop(v){ return L.vtrackTop(State.videoTracks, v); }
 /* 補足 videoTracks 以涵蓋現有片段的最高軌（只增不減；每次全繪前呼叫，確保軌列與片段一致） */
 function syncVideoTracks(){ let m=0; for(const c of State.clips) m=Math.max(m,(c.vtrack||0)+1); ensureVideoTrackCount(m); }
@@ -608,13 +653,21 @@ function audioRowLayout(){
           const firstMatch=subEntries[0]?.channelMatches?.[0]||null;
           const firstSource=subEntries[0]?.source||primarySource;
           const firstSourceId=firstSource?clipAudioSourceId(firstSource):primarySourceId;
+          const matchInfo=firstMatch?describeSourceChannelMatch(firstSourceId,firstMatch):null;
           const srcSummary=subEntries.length
             ? (firstMatch
               ? (subEntries[0].channelMatches.length>1
-                ? `${subEntries[0].channelMatches.length} 聲道`
-                : `Ch ${firstMatch.sourceChannel+1}`)
+                ? `來源 ${subEntries[0].channelMatches.length} 聲道`
+                : matchInfo.badge)
               : '已接線')
             : '未接來源';
+          const srcTooltip=subEntries.length
+            ? (firstMatch
+              ? (subEntries[0].channelMatches.length>1
+                ? `共混入母素材 ${subEntries[0].channelMatches.length} 條聲道，點擊開啟素材音訊配線`
+                : matchInfo.tooltip)
+              : '點擊開啟素材音訊配線')
+            : '尚未接上母素材聲道，點擊開啟設定';
           rows.push({
             kind:'channel',
             parentKind:'group',
@@ -630,6 +683,7 @@ function audioRowLayout(){
             channelKey:`bus:${bid}`,
             channelLabel:`${aLabel} · ${spk}`,
             sourceSummary:srcSummary,
+            sourceTooltip:srcTooltip,
             entries:subEntries,
             y0,
             h:CHANNEL_SUBROW_HEIGHT,
@@ -660,8 +714,21 @@ function audioRowLayout(){
   if(preview) rows.push({provisional:true,preview,y0,h:PROVISIONAL_WAVE_HEIGHT,index:rows.length});
   return rows;
 }
-function atracksHeight(){ return L.atracksHeight(audioRowLayout(), tlLayer?.clientHeight||tlScroll?.clientHeight||0, vtracksHeight()); }
-function tracksTop(){return L.tracksTop(vtracksHeight(), atracksHeight());}
+function atracksHeight(){
+  return L.atracksHeight(
+    audioRowLayout(),
+    tlLayer?.clientHeight || tlScroll?.clientHeight || 0,
+    vtracksHeight(),
+    { subContentH: _tracksHeight(), trackFilter: currentTrackFilter(), customAudioH: State.timelineAudioSplitH },
+  );
+}
+function audioSubDividerH(ah = atracksHeight()){
+  return L.audioSubDividerHeight(ah, currentTrackFilter());
+}
+function tracksTop(){
+  const ah = atracksHeight();
+  return L.tracksTop(vtracksHeight(), ah, audioSubDividerH(ah));
+}
 function tracksScrollTop(){ return tlTracks?tlTracks.scrollTop:0; }
 
 function viewportW(){return tlScroll.clientWidth;}
@@ -701,18 +768,86 @@ function layoutTimeline(){
   rulerCv.style.width=vw+'px'; rulerCv.style.height=RULER_H+'px';
   const vh=vtracksHeight();
   if(tlVtracks){ tlVtracks.style.top=RULER_H+'px'; tlVtracks.style.height=vh+'px'; tlVtracks.style.display=vh>0?'block':'none'; }
+  const gutV=$('tlGutterVtracks');
+  if(gutV) gutV.style.display=vh>0?'':'none';
+  syncTimelineTrackFilterButtons();
   layoutAudioLanes(vh);
 }
 function layoutAudioLanes(vh){
+  const filter=currentTrackFilter();
+  const showSub=filter!=='audio';
+  const showAudio=filter!=='sub';
   const ah=atracksHeight();
+  const divH=audioSubDividerH(ah);
+  const showAudioBox=showAudio&&(ah>0||filter==='audio');
   if(tlAtracks){
     tlAtracks.style.top=(RULER_H+vh)+'px';
     tlAtracks.style.height=ah+'px';
-    tlAtracks.style.display=ah>0?'block':'none';
+    tlAtracks.style.display=showAudioBox?'block':'none';
   }
-  tlTracks.style.top=L.tracksTop(vh,ah)+'px';
+  const rightDiv=$('tlAudioSubDivider');
+  if(rightDiv){
+    rightDiv.style.top=(RULER_H+vh+ah)+'px';
+    rightDiv.style.height=divH+'px';
+    rightDiv.style.display=divH>0?'block':'none';
+  }
+  const leftDiv=$('tlGutterAudioSubDivider');
+  if(leftDiv){
+    leftDiv.style.height=divH+'px';
+    leftDiv.style.display=divH>0?'block':'none';
+  }
+  tlTracks.style.top=L.tracksTop(vh,ah,divH)+'px';
+  tlTracks.style.display=showSub?'':'none';
+  const gutTracks=$('tlGutterTracks');
+  if(gutTracks) gutTracks.style.display=showSub?'':'none';
   const gutWave=document.querySelector('.tl-gutter-wave'); if(gutWave) gutWave.style.display='none';
-  const gutA=$('tlGutterAtracks'); if(gutA){ gutA.style.height=ah+'px'; gutA.style.display=ah>0?'block':'none'; }
+  const gutA=$('tlGutterAtracks'); if(gutA){ gutA.style.height=ah+'px'; gutA.style.display=showAudioBox?'block':'none'; }
+  bindAudioSubDividerDrag();
+}
+
+let _audioSubDividerBound=false;
+function bindAudioSubDividerDrag(){
+  if(_audioSubDividerBound) return;
+  const handles=[$('tlAudioSubDivider'),$('tlGutterAudioSubDivider')].filter(Boolean);
+  if(!handles.length) return;
+  _audioSubDividerBound=true;
+  for(const handle of handles){
+    let activeId=null,startY=0,startH=0;
+    const setDragging=on=>handles.forEach(h=>h.classList.toggle('dragging',on));
+    const stop=()=>{
+      if(activeId===null) return;
+      if(handle.hasPointerCapture?.(activeId)) handle.releasePointerCapture(activeId);
+      activeId=null;
+      setDragging(false);
+    };
+    handle.addEventListener('pointerdown',e=>{
+      if(e.button!==0 || e.isPrimary===false) return;
+      e.preventDefault(); e.stopPropagation();
+      activeId=e.pointerId;
+      startY=e.clientY;
+      startH=atracksHeight();
+      handle.setPointerCapture?.(e.pointerId);
+      setDragging(true);
+    });
+    handle.addEventListener('pointermove',e=>{
+      if(e.pointerId!==activeId) return;
+      State.timelineAudioSplitH=L.audioViewportH(
+        audioRowLayout(),
+        tlLayer?.clientHeight || tlScroll?.clientHeight || 0,
+        vtracksHeight(),
+        { subContentH: _tracksHeight(), trackFilter: currentTrackFilter(), customAudioH: startH + (e.clientY - startY) },
+      );
+      layoutTimeline();
+    });
+    handle.addEventListener('pointerup',e=>{ if(e.pointerId===activeId) stop(); });
+    handle.addEventListener('pointercancel',e=>{ if(e.pointerId===activeId) stop(); });
+    handle.addEventListener('lostpointercapture',stop);
+    handle.addEventListener('dblclick',e=>{
+      e.preventDefault(); e.stopPropagation();
+      State.timelineAudioSplitH=null;
+      layoutTimeline();
+    });
+  }
 }
 // 次刻度等分數：依 step 與 fps 動態計算，確保每個次刻度落在格邊界
 function minorDiv(step){
@@ -1951,9 +2086,8 @@ function clipTrackFromY(clientY){
 /* 視訊軌列頭：只處理影像軌的可見、鎖定與排序；音訊 M/S/音量已移到中間的專案 bus 區。 */
 function renderVtrackGutter(){
   const gut=$('tlGutterVtracks'); if(!gut) return;
-  const toggle=$('btnToggleVtracks');
-  if(toggle) toggle.style.opacity=State.vtracksCollapsed?'0.4':'1';
-  if(!Seq.active() || State.vtracksCollapsed) { gut.innerHTML=''; gut.style.display = 'none'; return; }
+  syncTimelineTrackFilterButtons();
+  if(!Seq.active() || State.vtracksCollapsed || currentTrackFilter() !== 'all') { gut.innerHTML=''; gut.style.display = 'none'; return; }
   const activeEditRow=[...gut.children].find(el=>el._trackMeta && el.querySelector('.gname')?.contentEditable==='true')||null;
   let keptActiveEdit=false;
   for(const ch of [...gut.children]){ if(ch!==activeEditRow) ch.remove(); }
@@ -2122,7 +2256,7 @@ function renderAtrackGutter(){
         chG.dataset.channelKey=row.channelKey;
         chG.innerHTML=
           `<span class="agch-label" title="專案音軌 ${escapeHTML(row.channelLabel)}">${escapeHTML(row.channelLabel)}</span>`+
-          `<button type="button" class="agch-route ${routeTone}" title="${row.source?'來源聲道（點擊開啟素材配線）':'點擊開啟主專案音軌設定'}">${escapeHTML(row.sourceSummary||'未接來源')}</button>`+
+          `<button type="button" class="agch-route ${routeTone}" title="${escapeHTML(row.sourceTooltip||(row.source?'來源聲道（點擊開啟素材配線）':'點擊開啟主專案音軌設定'))}">${escapeHTML(row.sourceSummary||'未接來源')}</button>`+
           `<button type="button" class="agch-btn agch-mute${isMuted?' on':''}" title="${isMuted?'取消靜音':'靜音'} ${escapeHTML(row.channelLabel)}">M</button>`+
           (allowSolo ? `<button type="button" class="agch-btn agch-solo${isSolo?' on':''}" title="${isSolo?'取消獨奏':'獨奏'} ${escapeHTML(row.channelLabel)}">S</button>` : '');
         chG.querySelector('.agch-route').onclick=ev=>{
@@ -2977,6 +3111,7 @@ function startVideoClipPointerDown(e, c, clipEl){
 
 tlScroll?.addEventListener?.('mousedown',e=>{
   if(e.button!==0)return;
+  if(e.target.closest('#tlAudioSubDivider'))return;
   if(drag) cancelTimelineDrag();
   hideCtx();
   /* 影片序列區塊：拖曳=移動 offset（支援多選與波紋移動）、拖左右邊緣=修剪 in/out */
@@ -3117,7 +3252,7 @@ tlScroll?.addEventListener?.('mousedown',e=>{
     }})}; e.preventDefault(); return;
   }
   const vH = vtracksHeight();
-  const startArea = y < RULER_H + vH ? 'video' : (y < tracksTop() ? 'audio' : 'sub');
+  const startArea = y < RULER_H + vH ? 'video' : (currentTrackFilter() === 'audio' || y < tracksTop() ? 'audio' : 'sub');
   drag={mode:'rubber',startArea,startX:e.clientX,startY:e.clientY,startScroll:tlScroll.scrollLeft,x0:x,y0:y,additive:e.ctrlKey||e.metaKey,
     gesture:beginRendererGesture('rubber',{context:{startPoint:{x:e.clientX,y:e.clientY},modifiers:{ctrl:e.ctrlKey||e.metaKey}}})};
   e.preventDefault();
@@ -3831,10 +3966,21 @@ export function toggleZoomFit() {
   else { zoomFit(); window._lastZoomMode = 'fit'; }
 }
 
+export function toggleTimelineTrackFilter(mode) {
+  const target = mode === 'audio' || mode === 'sub' ? mode : 'all';
+  State.timelineTrackFilter = currentTrackFilter() === target ? 'all' : target;
+  syncTimelineTrackFilterButtons();
+  drawTimeline();
+}
+
 export function toggleVideoTracks() {
-  State.vtracksCollapsed = !State.vtracksCollapsed;
-  const btn = document.getElementById('btnToggleVtracks');
-  if (btn) btn.style.opacity = State.vtracksCollapsed ? '0.4' : '1';
+  if (currentTrackFilter() !== 'all') {
+    State.timelineTrackFilter = 'all';
+    State.vtracksCollapsed = false;
+  } else {
+    State.vtracksCollapsed = !State.vtracksCollapsed;
+  }
+  syncTimelineTrackFilterButtons();
   drawTimeline();
 }
 

@@ -70,6 +70,7 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
     ctx._resetForFirstVideo(projectRestore ? { keepVideoTracks: true } : {});
     const intake=ctx._intakeSession.begin(p);
     const owns=()=>ctx._intakeSession.owns(intake) && (!projectRestore?.owns || projectRestore.owns());
+    try{
     State.mediaPath=p; State.mediaName=baseName(p);
     const st=await DESK.stat(p);
     if(!owns()) return;
@@ -504,6 +505,12 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
       if(owns()) recovery.fail(error);
       throw error;
     }finally{provisional?.cancel();}
+    }finally{
+      if(owns() && !State.clips.length){
+        if(video.hasAttribute('src')) ctx._disposeMediaElement(video);
+        const nv=$('noVideo'); if(nv) nv.style.display='';
+      }
+    }
   }
 
 export function _expandChannels(ctx, audio){ return sourceChannelLabels(audio); }
@@ -709,6 +716,10 @@ export async function loadVideoFile(ctx, file, projectRestore=null){
       if(!owns() && ctx.objectURLs.includes(url) && !State.clips.some(clip=>clip.web?.url===url)){
         if(ctx._intakeSession.owns(intake) && video.src===url) ctx._disposeMediaElement(video);
         ctx._releaseObjectURL(url);
+      }
+      if(owns() && !State.clips.length){
+        if(video.src===url) ctx._disposeMediaElement(video);
+        const nv=$('noVideo'); if(nv) nv.style.display='';
       }
     }
   }

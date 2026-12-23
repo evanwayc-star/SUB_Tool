@@ -548,6 +548,8 @@ const State = {
   clipRippleMove: false, // 影片移動模式：false＝僅移動選取項目；true＝同軌後面片段一起前後移動（拖曳時按 Shift 臨時切換）
   videoTracks: [{name:'視訊軌 1',visible:true,locked:false}], // 視訊軌（獨立成列，比照字幕軌 tracks[]；索引越大越上層＝越優先覆蓋）
   vtracksCollapsed: false, // 是否收合視訊軌區塊
+  timelineTrackFilter: 'all', // 時間軸軌道檢視篩選：'all' | 'audio' | 'sub'（純檢視切換，不改實際播放與輸出）
+  timelineAudioSplitH: null, // 使用者手動拖曳音軌／字幕分界線的高度（px；null 為自動配置）
   subtitleGroupCollapsed: {}, // 字幕語言分組在時間軸是否摺疊：{ 'subgrp:CH_國語': true }
   audioExpanded: {},    // 音訊軌（每音源一列）是否展開成各聲道控制列：{ srcId: true }
   audioProject: _emptyAudioProject(), // 專案音訊 bus / 來源路由 / 匯出 stream（不存 Media runtime）

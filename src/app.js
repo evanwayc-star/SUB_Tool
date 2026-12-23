@@ -668,8 +668,17 @@ function initUI(){
   });
   dragSplit($('splitH'),ev=>{
     const r=tl.getBoundingClientRect();
-    tl.style.height=clamp(r.bottom-ev.clientY,140,Math.max(140,window.innerHeight-220))+'px';
+    tl.style.height=clamp(r.bottom-ev.clientY,140,Math.max(140,window.innerHeight-140))+'px';
     viewportLayoutSync?.schedule({ timeline:true, video:true });
+  });
+  $('splitH')?.addEventListener('dblclick',()=>{
+    const maxH=Math.max(140,window.innerHeight-140);
+    const def=clamp(Math.round(window.innerHeight*0.36),220,Math.min(360,maxH));
+    const tall=clamp(Math.round(window.innerHeight*0.62),140,maxH);
+    const cur=tl.getBoundingClientRect().height;
+    tl.style.height=(tall-def>=24 && Math.abs(cur-tall)<24 ? def : tall)+'px';
+    viewportLayoutSync?.flush({ timeline:true, video:true });
+    saveLayout();
   });
   // 軌道欄寬度調整
   { const sp=$('tlGutterSplitter'), gt=$('tlGutter');

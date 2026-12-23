@@ -390,12 +390,13 @@
       </div>
       <div class="tl-body">
         <div class="tl-gutter" id="tlGutter">
-          <div class="tl-gutter-head">軌道<span class="spacer"></span><button class="mini gh-btn"
+          <div class="tl-gutter-head"><span class="tl-gutter-title">軌道</span><div class="gh-filter-group" role="group" aria-label="軌道類型檢視篩選"><button type="button" class="mini gh-filter-btn" id="btnFilterAudioTracks" data-act="tl-filter-audio" aria-pressed="false" title="只顯示音軌（再點一次恢復全部軌道）">音軌</button><button type="button" class="mini gh-filter-btn" id="btnFilterSubTracks" data-act="tl-filter-sub" aria-pressed="false" title="只顯示字幕軌（再點一次恢復全部軌道）">字幕</button></div><span class="spacer"></span><button class="mini gh-btn"
               id="btnToggleVtracks" data-act="toggle-vtracks" title="收合/展開 視訊軌"><span data-ui-icon="film" aria-hidden="true"></span></button><button class="mini gh-btn"
               data-act="toggle-all-vis" title="全部 顯示/隱藏"><span data-ui-icon="eye" aria-hidden="true"></span></button><button class="mini gh-btn"
               data-act="toggle-all-lock" title="全部 鎖定/解鎖">🔓</button></div>
           <div id="tlGutterVtracks"></div>
           <div id="tlGutterAtracks"></div>
+          <div class="tl-lane-divider" id="tlGutterAudioSubDivider" title="拖曳調整音軌與字幕軌高度比例（雙擊恢復自動配置）"></div>
           <div id="tlGutterTracks"></div>
         </div>
         <div class="splitter-v" id="tlGutterSplitter" title="拖曳調整軌道欄寬度"></div>
@@ -406,6 +407,7 @@
             <div class="tl-vtracks" id="tlVtracks"></div>
             <!-- 素材音訊軌：位於影像與字幕之間；每個匯入檔一列，顯示 MIX 或選定來源聲道波形。 -->
             <div class="tl-atracks" id="tlAtracks"></div>
+            <div class="tl-lane-divider" id="tlAudioSubDivider" title="拖曳調整音軌與字幕軌高度比例（雙擊恢復自動配置）"></div>
             <div class="tl-tracks" id="tlTracks"></div>
             <div class="tl-rubber" id="tlRubber"></div>
             <div class="tl-export-range" id="tlExportRange" style="display:none; position:absolute; top:0; bottom:0; background:rgba(255,165,0,0.15); pointer-events:none; border-left:1px dashed orange; border-right:1px dashed orange; z-index: 100;"></div>

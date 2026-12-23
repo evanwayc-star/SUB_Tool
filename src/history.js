@@ -895,8 +895,9 @@ const History = {
   /* 專案可先載入字幕、之後才重新連結媒體。媒體真正就緒時，把新出現的
      專案 clip 補進先前「尚無媒體」的歷史步驟，保留期間的字幕 Undo，
      同時避免任何一步復原後把剛重連的影片刪掉。 */
-  rebaseSequence(list){
+  rebaseSequence(list,{directPrimary=false}={}){
     if(!Array.isArray(list)||!list.length) return;
+    const committedAudio=directPrimary?audioProjectForSnapshot():null;
     for(const entry of new Set([...(projectRestore?[projectRestore.entry]:[]),...this.stack])){
       const existing=Array.isArray(entry?.snap?.clipGeo)?entry.snap.clipGeo:[];
       // 已經有影片的歷史屬於另一個完整 runtime，不可在「取代媒體」時把新舊主片合併。
@@ -908,6 +909,11 @@ const History = {
         if(clip?.id&&ids.has(clip.id)) continue;
         merged.push(structuredClone(clip));
         if(clip?.id) ids.add(clip.id);
+        const sourceId=clip?.audioSourceId;
+        const map=directPrimary&&!projectRestore&&sourceId?committedAudio?.sourceMaps?.[sourceId]:null;
+        if(map&&!entry.snap.audioProject?.sourceMaps?.[sourceId]){
+          entry.snap.audioProject=registerAudioSource(entry.snap.audioProject,sourceId,map.channels,{},committedAudio);
+        }
       }
       entry.snap.clipGeo=merged;
     }
@@ -1047,7 +1053,14 @@ function renderHistory(){
     targetBtn?.focus({preventScroll:true});
   }
 }
-on('media:projectReady',detail=>History.rebaseSequence(detail?.clips));
+on('media:primaryReplaced',()=>History.reset());
+on('media:primaryAudioReady',({clipId,sourceId}={})=>{
+  if(!clipId||!sourceId) return;
+  const committedAudio=audioProjectForSnapshot();
+  const map=committedAudio?.sourceMaps?.[sourceId];
+  if(map) History.rebaseRestoredSource(clipId,sourceId,{channels:map.channels,allocation:committedAudio});
+});
+on('media:projectReady',detail=>History.rebaseSequence(detail?.clips,{directPrimary:detail?.directPrimary===true}));
 on('media:projectClipRestored',detail=>{
   if(!projectRestore) return;
   History.rebaseSequence(detail?.clips);

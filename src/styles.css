@@ -510,7 +510,7 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .sub-row.overlap .tin,.sub-row.overlap .tout{color:var(--red)}
 
 /* ---------- 時間軸 ---------- */
-.timeline{height:280px;display:flex;flex-direction:column;background:var(--panel);min-height:140px;max-height:max(140px,calc(100% - 220px));flex-shrink:0}
+.timeline{height:clamp(260px,36vh,360px);display:flex;flex-direction:column;background:var(--panel);min-height:140px;max-height:max(140px,calc(100% - 140px));flex-shrink:0}
 .tl-toolbar{display:flex;align-items:center;flex-wrap:wrap;flex-shrink:0;min-height:41px;gap:4px;padding:6px;border-bottom:1px solid var(--border);background:var(--panel2);white-space:nowrap}
 .tl-toolbar>*{flex-shrink:0;white-space:nowrap}
 .tl-toolbar>.spacer{flex:1 1 auto;min-width:0}
@@ -569,11 +569,21 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
   .tl-toolbar .zoom{justify-self:end}
   .tl-toolbar:has(.tl-toolbar-options[hidden]){grid-template-columns:auto auto minmax(0,1fr)}
 }
-.tl-scroll{flex:1;overflow-x:auto;overflow-y:hidden;position:relative;background:var(--bg)}
+.tl-scroll{flex:1;overflow-x:auto;overflow-y:hidden;position:relative;background:var(--bg);--tl-sb-thumb:rgba(203,213,225,0.52);--tl-sb-track:var(--panel2)}
+#tlScroll::-webkit-scrollbar{height:14px}
+#tlScroll::-webkit-scrollbar-track{background:var(--tl-sb-track);border-top:1px solid var(--border)}
+#tlScroll::-webkit-scrollbar-thumb{background-color:var(--tl-sb-thumb);border:2px solid transparent;background-clip:padding-box;border-radius:7px;min-width:44px;transition:background-color .15s}
+#tlScroll::-webkit-scrollbar-thumb:hover{background-color:var(--accent)}
+#tlScroll::-webkit-scrollbar-thumb:active{background-color:var(--accent-hover)}
 .tl-spacer{height:1px}
 .tl-layer{position:sticky;left:0;top:0;height:100%;will-change:transform}
 #rulerCanvas{position:absolute;left:0;top:0;display:block;background:rgb(65,65,65);border-bottom:1px solid #24272b;cursor:pointer}
-.tl-tracks{position:absolute;left:0;right:0;bottom:0;overflow-y:auto;overflow-x:hidden}
+.tl-tracks{position:absolute;left:0;right:0;bottom:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable}
+#tlAtracks::-webkit-scrollbar,#tlTracks::-webkit-scrollbar{width:16px}
+#tlAtracks::-webkit-scrollbar-track,#tlTracks::-webkit-scrollbar-track{background:var(--panel2);border-left:1px solid var(--border)}
+#tlAtracks::-webkit-scrollbar-thumb,#tlTracks::-webkit-scrollbar-thumb{background-color:rgba(203,213,225,0.52);border:2px solid transparent;background-clip:padding-box;border-radius:7px;min-height:36px;transition:background-color .15s}
+#tlAtracks::-webkit-scrollbar-thumb:hover,#tlTracks::-webkit-scrollbar-thumb:hover{background-color:var(--accent)}
+#tlAtracks::-webkit-scrollbar-thumb:active,#tlTracks::-webkit-scrollbar-thumb:active{background-color:var(--accent-hover)}
 .tl-track{position:relative;left:0;border-bottom:1px solid #26262b}
 .cue-block{position:absolute;top:4px;bottom:4px;background:var(--cue);border:1px solid #3b82f6;border-radius:3px;
   overflow:hidden;cursor:grab;display:flex;align-items:center;padding:0;font-size:15px;font-weight:500;color:#ffffff;
@@ -614,7 +624,17 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .clip-block.locked .edge{cursor:default;pointer-events:none}
 /* 專案音訊：獨立在影像與字幕之間。外層固定可見高度、內層自行捲動，避免大量 bus 壓縮字幕區。 */
 #tlAtracks{position:absolute;left:0;right:0;z-index:3;overflow-y:auto;overflow-x:hidden;box-sizing:border-box;
-  background:#12181c;border-top:1px solid #294050;border-bottom:1px solid #294050;scrollbar-gutter:stable}
+  background:#12181c;border-top:1px solid #294050;scrollbar-gutter:stable}
+.tl-lane-divider{position:relative;flex-shrink:0;height:6px;box-sizing:border-box;cursor:row-resize;touch-action:none;z-index:12;
+  background:#1c273b;border-top:1px solid rgba(148,163,184,0.38);border-bottom:1px solid rgba(148,163,184,0.38);
+  transition:background-color .14s ease,border-color .14s ease}
+#tlAudioSubDivider{position:absolute;left:0;right:0}
+.tl-lane-divider::after{content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:34px;height:2px;border-radius:999px;background:rgba(226,232,240,0.68);pointer-events:none;
+  transition:background-color .14s ease,box-shadow .14s ease}
+#tlGutterAudioSubDivider::after{width:24px}
+.tl-lane-divider:hover,.tl-lane-divider.dragging{background:rgba(245,158,11,0.28);border-color:rgba(251,191,36,0.82)}
+.tl-lane-divider:hover::after,.tl-lane-divider.dragging::after{background:#fde68a;box-shadow:0 0 6px rgba(245,158,11,0.65)}
 
 .audio-project-content{position:relative;min-height:1px}
 .audio-project-row{position:relative;box-sizing:border-box;overflow:hidden;border-bottom:1px solid rgba(59,130,246,.34);
@@ -929,15 +949,24 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
   color:var(--text);border:2px solid var(--accent);border-radius:4px;padding:2px 6px;resize:none;outline:none;box-shadow:var(--shadow)}
 /* 時間軸：左側軌道欄 (眼睛開關) */
 .tl-body{flex:1;display:flex;min-height:0}
-.tl-gutter{width:clamp(186px,15vw,236px);flex-shrink:0;background:var(--bg);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
-.tl-gutter-head{height:var(--timeline-ruler-height,36px);flex-shrink:0;border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 8px;font-size:11px;color:var(--text-faint);background:var(--panel2)}
+.tl-gutter{width:clamp(206px,16vw,244px);flex-shrink:0;background:var(--bg);border-right:1px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
+.tl-gutter-head{height:var(--timeline-ruler-height,36px);flex-shrink:0;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:2px;padding:0 5px;font-size:11px;color:var(--text-faint);background:var(--panel2);overflow:hidden}
+.tl-gutter-title{flex-shrink:0;font-weight:600;color:var(--text-dim)}
+.gh-filter-group{display:inline-flex;align-items:center;gap:2px;flex-shrink:0;margin-left:2px}
+.gh-filter-btn{height:21px;min-height:21px;padding:0 5px;font-size:11px;font-weight:600;line-height:1;border-radius:4px;border:1px solid var(--border2);background:var(--panel);color:var(--text-dim);cursor:pointer;white-space:nowrap;transition:background-color .14s ease,border-color .14s ease,color .14s ease}
+.gh-filter-btn:hover{background:var(--panel3);border-color:var(--border-strong);color:var(--text)}
+#btnFilterAudioTracks.active,#btnFilterAudioTracks[aria-pressed="true"]{background:#b47b08;border-color:#facc15;color:#fffbeb;font-weight:700}
+#btnFilterAudioTracks.active:hover,#btnFilterAudioTracks[aria-pressed="true"]:hover{background:#d97706;border-color:#fef08a;color:#ffffff}
+#btnFilterSubTracks.active,#btnFilterSubTracks[aria-pressed="true"]{background:#2563eb;border-color:#60a5fa;color:#ffffff;font-weight:700}
+#btnFilterSubTracks.active:hover,#btnFilterSubTracks[aria-pressed="true"]:hover{background:#3b82f6;border-color:#93c5fd;color:#ffffff}
 .tl-gutter-wave{height:48px;flex-shrink:0;border-bottom:1px solid var(--border);display:flex;align-items:center;padding:0 8px;gap:5px;font-size:12px;color:var(--text-faint);position:relative}
 .tl-gutter-wave select{margin-left:auto;font-size:12px;padding:1px 4px;height:22px;max-width:100px;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:3px;cursor:pointer}
 .tl-resize-handle{position:absolute;bottom:0;left:0;right:0;height:6px;cursor:ns-resize;z-index:10}
 .tl-resize-handle:hover,.tl-resize-handle:active{background:rgba(100,120,255,.35)}
-#tlGutterTracks{flex:1;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable}
+#tlGutterTracks{flex:1;overflow-y:auto;overflow-x:hidden;scrollbar-width:none}
+#tlGutterTracks::-webkit-scrollbar{display:none}
 /* 視訊軌列頭（比照字幕軌 gutter，帶輕藍色調以區分）：只留影像控制。 */
-#tlGutterVtracks{flex-shrink:0;overflow-y:hidden;scrollbar-gutter:stable}
+#tlGutterVtracks{flex-shrink:0;overflow-y:hidden}
 .vgtrack{display:flex;align-items:center;padding:2px 6px;border-bottom:1px solid #2b3947;position:relative;box-sizing:border-box;background:rgba(46,89,132,.12)}
 .vgtrack .vgrow1{display:flex;align-items:center;gap:3px;min-width:0;width:100%}
 .vgtrack .vlabel{font-size:11px;color:#7fb0dd;flex-shrink:0;font-weight:600;width:20px;text-align:center}
@@ -958,7 +987,8 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .pipPos.on{background:var(--accent);color:#fff;border-color:var(--accent)}
 /* 專案音訊 bus 列頭：與右側的獨立捲動音訊區同高、同列。
    色彩語意：專案音軌配線＝黃色背景、素材音訊配線＝藍色背景。 */
-#tlGutterAtracks{flex-shrink:0;overflow-y:auto;overflow-x:hidden;background:#131823;scrollbar-gutter:stable}
+#tlGutterAtracks{flex-shrink:0;overflow-y:auto;overflow-x:hidden;background:#131823;scrollbar-width:none}
+#tlGutterAtracks::-webkit-scrollbar{display:none}
 
 .agtrack{display:flex;align-items:center;gap:3px;padding:0 6px;border-bottom:1px solid rgba(96,165,250,.28);position:relative;box-sizing:border-box;background:#1a2b45;--text-dim:#bfdbfe}
 .agtrack:nth-child(2n){background:#16253c}
@@ -1289,21 +1319,38 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 /* 右鍵選單（播放窗音軌/速度、軌道、字幕移動） */
 .ctxmenu{position:fixed;background:var(--panel2);border:var(--floating-border);border-radius:8px;box-shadow:var(--shadow);
   z-index:1500;padding:4px;min-width:180px;max-width:90vw;display:none;font-size:12.5px;max-height:70vh;overflow:auto}
-/* 區塊分隔線 (可拖曳調整大小)：平時維持極簡單細線，移入或拖曳時亮起強調色 */
+/* 區塊分隔線 (可拖曳調整大小)：高辨識度凹槽軌道＋中央膠囊握把，一眼看清三大工作區分界 */
 .splitter-v,.splitter-h{
-  position:relative;flex-shrink:0;background:rgba(255,255,255,0.04);touch-action:none;
-  transition:background-color .14s ease;
+  position:relative;flex-shrink:0;background:#1a2333;touch-action:none;z-index:20;
+  transition:background-color .14s ease,border-color .14s ease;
 }
-.splitter-v{width:5px;cursor:col-resize}
-.splitter-h{height:5px;cursor:row-resize}
+.splitter-v{width:8px;cursor:col-resize;border-left:1px solid rgba(148,163,184,0.26);border-right:1px solid rgba(148,163,184,0.26);box-sizing:border-box}
+#tlGutterSplitter.splitter-v{width:6px}
+.splitter-h{height:8px;cursor:row-resize;border-top:1px solid rgba(148,163,184,0.26);border-bottom:1px solid rgba(148,163,184,0.26);box-sizing:border-box}
 .splitter-v::before,.splitter-h::before{
   content:"";position:absolute;pointer-events:none;
-  background:rgba(226,232,240,0.18);transition:background-color .14s ease,opacity .14s ease;
+  background:rgba(148,163,184,0.30);transition:background-color .14s ease,opacity .14s ease;
 }
 .splitter-v::before{top:0;bottom:0;left:50%;width:1px;transform:translateX(-50%)}
 .splitter-h::before{left:0;right:0;top:50%;height:1px;transform:translateY(-50%)}
-.splitter-v:hover,.splitter-v.dragging,.splitter-h:hover,.splitter-h.dragging{background:var(--accent)}
-.splitter-v:hover::before,.splitter-v.dragging::before,.splitter-h:hover::before,.splitter-h.dragging::before{opacity:0}
+.splitter-v::after,.splitter-h::after{
+  content:"";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  border-radius:999px;background:rgba(226,232,240,0.72);
+  box-shadow:0 0 0 1px rgba(15,23,42,0.55);pointer-events:none;
+  transition:background-color .14s ease,transform .14s ease,box-shadow .14s ease;
+}
+.splitter-v::after{width:3px;height:38px}
+#tlGutterSplitter.splitter-v::after{width:2px;height:26px;background:rgba(226,232,240,0.52)}
+.splitter-h::after{width:42px;height:3px}
+.splitter-v:hover,.splitter-v.dragging,.splitter-h:hover,.splitter-h.dragging{
+  background:rgba(245,158,11,0.26);border-color:rgba(251,191,36,0.75);
+}
+.splitter-v:hover::before,.splitter-v.dragging::before,.splitter-h:hover::before,.splitter-h.dragging::before{
+  background:var(--accent);opacity:0.9;
+}
+.splitter-v:hover::after,.splitter-v.dragging::after,.splitter-h:hover::after,.splitter-h.dragging::after{
+  background:#fde68a;box-shadow:0 0 6px rgba(245,158,11,0.65);
+}
 .ctxmenu.show{display:block}
 .ctxmenu[data-owner-id="modalBg"]{z-index:1601}
 .ctxmenu[data-owner-id="settingsModal"]{z-index:10000}
@@ -1820,8 +1867,7 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .sub-row.search-hit:hover{background:rgba(150,90,230,.22)}
 .sub-row.search-hit.sel{background:rgba(150,90,230,.28)}
 /* 軌道欄頭部按鈕 */
-.tl-gutter-head{gap:3px}
-.tl-gutter-head .gh-btn{min-width:24px;min-height:24px;justify-content:center;padding:1px 4px;font-size:11px;background:none;border-color:transparent;color:var(--text-dim)}
+.tl-gutter-head .gh-btn{min-width:22px;min-height:24px;justify-content:center;padding:1px 3px;flex-shrink:0;font-size:11px;background:none;border-color:transparent;color:var(--text-dim)}
 .tl-gutter-head .gh-btn:hover{background:var(--panel3);border-color:var(--border2);color:var(--text)}
 /* 備註時間點編輯 input */
 .nt-te{font-family:"更紗黑體","Segoe UI Variable","Consolas",monospace;font-size:11px;width:88px;padding:0 3px;background:var(--panel);border:1px solid var(--accent);border-radius:3px;color:var(--accent);outline:none}
@@ -2498,7 +2544,7 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
   border-color: var(--red) !important;
 }
 @media(prefers-reduced-motion:reduce){
-  button,.sub-row,.splitter-v,.splitter-h,.splitter-v::before,.splitter-h::before,.toast,.transport .btns .icon,.transport .tp-btn,.track-style .ts-toggle,.track-style .ts-angle-dial,.track-style .ts-angle-dial::after,.track-style .ts-angle-dial .ts-angle-needle,.mx-strip,.mx-btn,.mx-fader-val{transition:none}
+  button,.sub-row,.splitter-v,.splitter-h,.splitter-v::before,.splitter-h::before,.splitter-v::after,.splitter-h::after,.tl-lane-divider,.tl-lane-divider::after,.toast,.transport .btns .icon,.transport .tp-btn,.track-style .ts-toggle,.track-style .ts-angle-dial,.track-style .ts-angle-dial::after,.track-style .ts-angle-dial .ts-angle-needle,.mx-strip,.mx-btn,.mx-fader-val{transition:none}
   button:active:not(:disabled){transform:none}
   .input-error{animation:none;outline:2px solid var(--red);outline-offset:2px}
   .statusbar .dot.busy{animation:none;opacity:1;box-shadow:0 0 0 2px rgba(245,158,11,.35)}

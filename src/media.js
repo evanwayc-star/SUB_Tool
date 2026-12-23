@@ -1052,7 +1052,7 @@ const Media = {
     if(!element) return;
     destroyScrubber(element);
     try{ element.pause?.(); }catch(error){}
-    try{ element.removeAttribute?.('src'); element.src=''; element.load?.(); }catch(error){}
+    try{ element.src=''; element.removeAttribute?.('src'); element.load?.(); }catch(error){}
   },
   activeSource:null, // null=全部混音；'video'=影片原音；'ext-xxx'=外部檔案
   pendingChannels:[], // 背景抽取音軌時的「準備中」聲道（讓混音器立即顯示推桿，逐一就緒）
@@ -1622,12 +1622,14 @@ const Media = {
     };
   },
   _resetForFirstVideo(options={}){
+    const replacingVideo=!options.keepVideoTracks&&this.seqOn();
     const preserved=this._captureImageOnlyTimeline();
     // 首次影片不取代已有的外部音訊；已存在影片時仍採完整取代語意。
     const keepExternalAudioHistory=!this.seqOn();
     const keepExternalAudio=keepExternalAudioHistory&&this.externalAudioSources.length>0;
     this.reset({keepObjectURLs:preserved?.objectURLs,keepExternalAudio,keepExternalAudioHistory, ...options});
     this._preservedImageTimeline=preserved;
+    if(replacingVideo) emit('media:primaryReplaced');
     return !!preserved;
   },
   _restorePreservedImageTimeline(){
@@ -2314,6 +2316,7 @@ const Media = {
         return ownsWork();
       }});
       if(!ownsWork()) return false;
+      if(!projectRestore) emit('media:primaryAudioReady',{clipId:sourceClip.id,sourceId:sourceClip.audioSourceId});
       this.usingWebAudio=true; this.syncMuteState();
       if(!ownsWork()) return false;
       setMediaProcessingStatus('轉檔完成','ok'); notifyAudioTracks();
@@ -3391,7 +3394,7 @@ const Media = {
     const discardUnpublishedClip=clip=>{
       if(clip?.id&&Seq.byId(clip.id)===clip) this.removeClip(clip.id);
     };
-    if(projectRelink) restoredProjectClips.push(c);
+    if(!projectRestore||projectRelink) restoredProjectClips.push(c);
     let pendingRestore=Promise.resolve();
     const pri = pendingPrimary;
     if(pri){
@@ -3487,7 +3490,7 @@ const Media = {
       if(this._pendingProjectRestorePromise===pendingRestore) this._pendingProjectRestorePromise=null;
       if(!restoreOwns()) return;
       const restoredIds=new Set(restoredProjectClips.filter(clip=>State.clips.includes(clip)).map(clip=>clip.id));
-      emit('media:projectReady',{clips:Seq.snapshot().filter(clip=>restoredIds.has(clip.id))});
+      emit('media:projectReady',{clips:Seq.snapshot().filter(clip=>restoredIds.has(clip.id)),directPrimary:!projectRestore});
     });
     return c;
   },
@@ -5583,8 +5586,8 @@ const Media = {
         try{tr.el.src='';}catch(e){}
       }
     }
-    // main video 也有可能建立 scrubber，需要一併清
-    try{ destroyScrubber(video); }catch(e){}
+    // main video 一併徹底卸載 src 與定位請求（保留 videoSrcNode 供同一元素重用）
+    this._disposeMediaElement(video);
     this.tracks=keptTracks; this.usingWebAudio=false;
     this._stopPreviewMix();
     this._clipRuntimeReadySources?.clear();
@@ -5598,7 +5601,10 @@ const Media = {
     // 影片序列：清空（取代式載入=開新序列；載入完成後由 _registerPrimary 重新登錄第一段）
     Seq.clear(); this.activeClipId=null; this._mpvPath=null; deselect('video'); deselect('audio');
     if(!options.keepVideoTracks) resetVideoTracks();
-    if(!options.keepObjectURLs) delete this._preservedImageTimeline;
+    if(!options.keepObjectURLs){
+      delete this._preservedImageTimeline;
+      const nv=$('noVideo'); if(nv) nv.style.display='';
+    }
     this._resolveSeqSwitch?.();
     this._seqSwitchSettled=null;
     this._resolveSeqSwitch=null;
@@ -5609,6 +5615,7 @@ const Media = {
     State.duration=0;
     Wave.live=false; Wave.peaks=null; Wave.clearSources({keep:keptAudio});
     this._publishPreviewState();
+    emit('ticker:wake');
   }
 };
 // timeline 的 bus 控制以事件通知，讓 timeline 不需反向依賴 Media；在載入順序不同時也安全。

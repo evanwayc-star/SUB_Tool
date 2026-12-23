@@ -543,6 +543,8 @@ function resetProject(){
   if(_autoSaveTimer){ clearInterval(_autoSaveTimer); _autoSaveTimer=null; }
   resetAudioProject();
   State.vtracksCollapsed=false;
+  State.timelineTrackFilter='all';
+  State.timelineAudioSplitH=null;
   State.subtitleGroupCollapsed={};
   State.projectCanvas=null;
   State.recognitionTerms=[];
@@ -1002,6 +1004,8 @@ const Project = {
     ensureVideoTrackCount(data.videoTrackCount);
     // 視訊軌收合屬於專案工作區狀態；舊專案沒有此欄位時維持原本的展開預設。
     State.vtracksCollapsed=data.vtracksCollapsed===true;
+    State.timelineTrackFilter='all';
+    State.timelineAudioSplitH=null;
     State.subtitleGroupCollapsed={};
     const pendingClips = (Array.isArray(data.clips) && data.clips.length) ? data.clips.map(raw=>{
       const clip=(raw&&typeof raw==='object')?{...raw}:{};

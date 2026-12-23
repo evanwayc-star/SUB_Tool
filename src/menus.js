@@ -1060,8 +1060,8 @@ function tlContextMenuHandler(e){
     }
   }
   if(!block){
-    // 在軌道行點右鍵（y > tracksTop()）→ 生成空白字幕
-    if(y<tracksTop())return;
+    // 在軌道行點右鍵（y > tracksTop()）→ 生成空白字幕；只顯示音軌時不彈出新增字幕選單
+    if(State.timelineTrackFilter==='audio'||y<tracksTop())return;
     e.preventDefault();
     const t=xToTime(e.clientX-rect.left);
     const tk=trackFromY(e.clientY);

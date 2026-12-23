@@ -25,6 +25,7 @@ export const AROW_H = 48;
 export const AUDIO_HEAD_H = 0;
 export const AUDIO_MAX_VIEW_H = 216;
 export const AUDIO_MIN_SUB_H = 72;
+export const AUDIO_SUB_DIVIDER_H = 6;
 
 export function trackH(tracks, tk) {
   return tracks[tk]?.height || ROW_H;
@@ -81,20 +82,42 @@ export function audioRowsHeight(layout) {
   return layout.reduce((sum, row) => sum + row.h, 0);
 }
 
-export function audioViewportH(layout, layerH, vHeight) {
+export function audioViewportH(layout, layerH, vHeight, { subContentH = null, trackFilter = 'all', customAudioH = null } = {}) {
   const full = audioRowsHeight(layout);
+  if (trackFilter === 'sub') return 0;
+  if (trackFilter === 'audio') {
+    if (layerH > 0) return Math.max(0, layerH - RULER_H - AUDIO_HEAD_H);
+    return full;
+  }
   if (!full) return 0;
-  const room = layerH ? layerH - RULER_H - vHeight - AUDIO_HEAD_H - AUDIO_MIN_SUB_H : AUDIO_MAX_VIEW_H;
-  const cap = Math.max(36, Math.min(AUDIO_MAX_VIEW_H, room));
-  return Math.min(full, cap);
+  if (!layerH || layerH <= 0) return Math.min(full, AUDIO_MAX_VIEW_H);
+  const avail = Math.max(0, layerH - RULER_H - vHeight - AUDIO_HEAD_H - AUDIO_SUB_DIVIDER_H);
+  if (Number.isFinite(customAudioH)) {
+    return Math.min(full, clamp(Math.round(customAudioH), 36, Math.max(36, avail - 32)));
+  }
+  const reservedSub = Number.isFinite(subContentH) && subContentH >= 0
+    ? (subContentH <= AUDIO_MIN_SUB_H
+      ? Math.max(32, subContentH)
+      : Math.min(subContentH, Math.max(AUDIO_MIN_SUB_H, Math.round(avail * 0.34))))
+    : AUDIO_MIN_SUB_H;
+  const room = Math.max(36, avail - reservedSub);
+  return Math.min(full, room);
 }
 
-export function atracksHeight(layout, layerH, vHeight) {
-  return layout.length ? AUDIO_HEAD_H + audioViewportH(layout, layerH, vHeight) : 0;
+export function atracksHeight(layout, layerH, vHeight, options = {}) {
+  if (options?.trackFilter === 'sub') return 0;
+  if (options?.trackFilter === 'audio') {
+    return AUDIO_HEAD_H + audioViewportH(layout, layerH, vHeight, options);
+  }
+  return layout.length ? AUDIO_HEAD_H + audioViewportH(layout, layerH, vHeight, options) : 0;
 }
 
-export function tracksTop(vHeight, aHeight) {
-  return RULER_H + vHeight + aHeight;
+export function audioSubDividerHeight(aHeight, trackFilter = 'all') {
+  return trackFilter === 'all' && aHeight > 0 ? AUDIO_SUB_DIVIDER_H : 0;
+}
+
+export function tracksTop(vHeight, aHeight, dividerH = 0) {
+  return RULER_H + vHeight + aHeight + dividerH;
 }
 
 const DEFAULT_DEPS = {
