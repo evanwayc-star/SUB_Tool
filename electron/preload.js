@@ -18,7 +18,7 @@ const readSourceFingerprint = (channel,source) => {
 
 contextBridge.exposeInMainWorld('subtool', {
   isDesktop: true,
-  platform: process.platform,
+  platform: typeof process === 'object' && process ? process.platform : '',
   status:       waitForEncoder => ipcRenderer.invoke('app:status', waitForEncoder === true),
   processes:    () => ipcRenderer.invoke('app:processes'),
   // 拖放的 File 物件 → 絕對路徑（Electron 32 起 File.path 已移除，官方替代為 webUtils.getPathForFile）。

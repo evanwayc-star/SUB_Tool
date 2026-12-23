@@ -2744,19 +2744,30 @@ _onEvent('playhead:align', alignTimelineToPlayhead);
 function drawTimeline(){
   syncVideoTracks(); layoutTimeline(); drawRuler(); drawWave(); renderVtrackGutter(); renderAtrackGutter(); renderTrackRows(); updatePlayhead();
 }
-/* 時間軸捲動（同步更新 viewStart，重繪合批至每個 VSync 最多一次） */
+/* 時間軸捲動（Leading-edge 立即同步首幀，同幀 16ms 內連發合批至下個 VSync 最多一次） */
 let _scrollRafId = null;
+let _lastScrollFlushedAt = -Infinity;
+function _applyTimelineScroll(){
+  State.viewStart=tlScroll.scrollLeft/State.pxPerSec;
+  drawRuler();drawWave();
+  // 重新定位 layer 內容（sticky 已固定，重畫即可）
+  tlTracks.style.left='0px';
+  renderCueBlocks();updatePlayhead();
+}
 tlScroll?.addEventListener?.('scroll',()=>{
   hideSceneCutHoverPreview();
   State.viewStart=tlScroll.scrollLeft/State.pxPerSec;
+  const now = performance.now();
+  if(_scrollRafId === null && (now - _lastScrollFlushedAt >= 16)){
+    _lastScrollFlushedAt = now;
+    _applyTimelineScroll();
+    return;
+  }
   if(_scrollRafId !== null) return;
   _scrollRafId = requestAnimationFrame(() => {
     _scrollRafId = null;
-    State.viewStart=tlScroll.scrollLeft/State.pxPerSec;
-    drawRuler();drawWave();
-    // 重新定位 layer 內容（sticky 已固定，重畫即可）
-    tlTracks.style.left='0px';
-    renderCueBlocks();updatePlayhead();
+    _lastScrollFlushedAt = performance.now();
+    _applyTimelineScroll();
   });
 },{passive:true});
 

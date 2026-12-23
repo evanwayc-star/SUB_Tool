@@ -17,7 +17,7 @@ afterEach(() => {
   }
 });
 function fixture() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'subtool-directory-output-'));
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'subtool-directory-output-'));
   roots.push(root);
   const chosen = path.join(root, 'chosen'), outside = path.join(root, 'outside');
   fs.mkdirSync(chosen); fs.mkdirSync(outside);
