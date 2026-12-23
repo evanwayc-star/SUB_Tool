@@ -1,44 +1,44 @@
 # shared/ 共用領域規則
 
-`shared/*.cjs` 存放 renderer 與 Electron 主程序共同使用的純函式。主程序可用 `require('../shared/image-geometry.cjs')` 取得 `imageBox`，renderer 用 `import { imageBox } from '../shared/image-geometry.cjs'`。[領域詞彙](../CONTEXT.md) · [技術架構](../docs/技術架構說明.md)
+`shared/*.cjs` 放 renderer 與 Electron 主行程共用的純 CommonJS 函式（主行程 `require`，renderer `import`）。[領域詞彙](../CONTEXT.md) · [技術架構](../docs/技術架構說明.md)
 
 ## 加入條件
 
-先找出兩端實際使用這條規則的呼叫處。只有兩端執行同一領域規則、輸入輸出皆可用一般資料表達時，才收斂為單一實作。
+僅收斂兩端執行同一規則且輸入輸出皆為純資料的邏輯：
 
-- 零相依。避開 Node 內建模組、npm 套件、DOM、`window`、`document`。
-- 無 I/O，不讀寫全域狀態或呼叫端私有狀態。
-- 以已知正確結果驗證規則，再測兩端 caller。只比對兩份副本可能讓相同錯誤通過。
+- 零相依（不用 Node 內建模組、npm、DOM、`window`、`document`）。
+- 無 I/O，不讀寫全域或外部狀態。
+- 以已知正解驗證規則並分別測兩端 caller。
 
-## 依問題找檔案
+## 模組清冊
 
-| 規則 | 檔案 |
+| 檔案 | 責任 |
 |---|---|
-| 64 軌音訊群組、角色、多語言碼、聲道排列與監聽立體聲係數 | `audio-groups.cjs` |
-| 音訊效果快照、母素材路徑、限制器選項／濾鏡、聲量報告 | `audio-loudness.cjs` |
-| 來源 stream／channel 展開順序、聲道快取檔名 | `channel-layout.cjs` |
-| 片段時長、淡入淡出時間窗 | `clip-fade.cjs` |
-| 固定畫面的來源時間、末格索引、靜態視覺判斷 | `clip-visual.cjs` |
-| 影音交付選項、固定規格、BD 模式、音訊編組與成品大小估算 | `delivery-formats.cjs` |
-| MP4／MOV 書籤範圍、同時點合併、FFmetadata | `delivery-chapters.cjs` |
-| 標準 FPS、NTSC 有理數、格率解析與比對 | `delivery-frame-rate.cjs` |
-| 交付尺寸、建議碼率、衍生 TC 規格 | `delivery-resolution.cjs` |
-| 圖片／片段疊層幾何 | `image-geometry.cjs` |
-| 桌面預覽 Proxy 的高度上限與編碼碼率，供轉檔及容量估算共用 | `preview-proxy.cjs` |
-| 低配備與標準模式的硬體門檻、Proxy 規格、FFmpeg 執行緒、mpv／WebCodecs 快取與 UI 重繪預算 | `performance-profile.cjs` |
-| 播放器與來源時間的原點、裁切內的微秒目標 | `media-source-clock.cjs` |
-| 專案畫布寬高及像素額度 | `project-canvas.cjs` |
-| 畫面文字辨識品質預設、內建模型及畫面寬度 | `screen-text-options.cjs` |
-| UTF-16LE BOM 編碼、UTF-8／UTF-16LE／UTF-16BE 解碼 | `text-encoding.cjs` |
+| `audio-groups.cjs` | 64 軌音訊群組、角色、語言碼、聲道順序與監聽降混係數 |
+| `audio-loudness.cjs` | 音訊效果快照、母素材路徑、限制器濾鏡與聲量報告 |
+| `channel-layout.cjs` | 來源 stream／channel 展開順序與聲道快取檔名 |
+| `clip-fade.cjs` | 片段時長與淡入淡出時間窗 |
+| `clip-visual.cjs` | 固定畫面來源時間、末格索引與靜態視覺判定 |
+| `delivery-chapters.cjs` | MP4／MOV 書籤範圍、同時點合併與 FFmetadata |
+| `delivery-formats.cjs` | 交付規格、固定預設、BD／XDCAM 模式、音訊編組與大小估算 |
+| `delivery-frame-rate.cjs` | 標準 FPS、NTSC 有理數、格率解析與比對 |
+| `delivery-resolution.cjs` | 交付尺寸、建議碼率與衍生 TC 規格 |
+| `image-geometry.cjs` | 圖片與片段疊層幾何 |
+| `media-source-clock.cjs` | 播放器與來源時間原點、裁切內微秒目標 |
+| `performance-profile.cjs` | 低配備／平衡模式門檻、Proxy、FFmpeg 執行緒、快取與 UI 重繪預算 |
+| `preview-proxy.cjs` | 桌面預覽 Proxy 高度上限與碼率 |
+| `project-canvas.cjs` | 專案畫布寬高與像素額度 |
+| `screen-text-options.cjs` | 畫面文字辨識品質預設、內建模型與寬度 |
+| `text-encoding.cjs` | UTF-16LE BOM 編碼與 UTF-8／UTF-16 解碼 |
 
-## 保留在各層的責任
+## 保留在各層的邊界
 
-- renderer 淨化檔名，main 圍堵實體路徑。兩道防線各守一層。檔案 capability 的授權狀態與實體路徑核對也留在 main。
-- HTML／CSS 與 ASS 共用生效樣式，各自序列化為目標格式。
-- Proxy 取消與等待程序 close 屬於主程序的生命週期。
+- renderer 淨化檔名，main 圍堵實體路徑與驗證檔案授權。
+- HTML／CSS 與 ASS 共用生效樣式，各自序列化目標格式。
+- Proxy 取消與等待子行程 `close` 留在主行程。
 
-## 封裝驗證
+## 驗證要求
 
-1. 兩端實際載入 export，Vite 開發伺服器與單檔 build 都要成功。`vite.config.mjs` 從本目錄產生 CJS 預打包清單。[開發模式測試](../tests/viteSharedDevelopment.test.js)
-2. Windows、macOS 均須包含 `shared/**/*.cjs`，standalone watchdog 依賴的檔案另符合 `asarUnpack`。缺檔會在主程序 `require()` 時失敗。[封裝測試](../tests/packageBuildConfig.test.js)
-3. `npm run lint` 的檢查目錄必須包括 `shared/`。
+1. 兩端實際載入且通過 Vite dev 與單檔 build（`vite.config.mjs` 自動預打包本目錄）。[測試](../tests/viteSharedDevelopment.test.js)
+2. Windows／macOS 封裝包含 `shared/**/*.cjs`，standalone watchdog 依賴項列入 `asarUnpack`。[測試](../tests/packageBuildConfig.test.js)
+3. `npm run lint` 涵蓋 `shared/`。
