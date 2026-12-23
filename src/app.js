@@ -1271,10 +1271,11 @@ async function initDesktop(){
             if (!dialog.isCurrent()) return;
             dialog.close({ committed: true });
             if (pth && !isProjectDirty()) DESK.closeApp();
+            else DESK.cancelCloseApp?.();
           }},
-          {label: '不儲存', act: () => { closeModal(); DESK.closeApp(); }},
-          {label: '取消', act: () => { closeModal(); }}
-        ]);
+          {label: '不儲存', act: () => { closeModal({ committed: true }); DESK.closeApp(); }},
+          {label: '取消', act: () => { DESK.cancelCloseApp?.(); closeModal(); }}
+        ], { onDismiss: () => { DESK.cancelCloseApp?.(); } });
       } else {
         DESK.closeApp();
       }

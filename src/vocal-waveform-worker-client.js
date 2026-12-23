@@ -7,8 +7,8 @@ export function vocalAbortError(){return new DOMException('人聲波形分析已
 
 /** One worker owns FIFO admission; keep its model warm after each success. */
 export class VocalWaveformClient{
-  constructor({createWorker=()=>new VocalWorker({name:'subtool-vocal-waveform'}),timeoutMs=600000,idleMs=null}={}){
-    this.createWorker=createWorker;this.timeoutMs=timeoutMs;this.idleMs=idleMs;this.worker=null;this.pending=null;this.active=false;this.idleTimer=null;this.nextId=1;this.queue=[];
+  constructor({createWorker=()=>new VocalWorker({name:'subtool-vocal-waveform'}),timeoutMs=600000,idleMs=null,disposeTimeoutMs=500}={}){
+    this.createWorker=createWorker;this.timeoutMs=timeoutMs;this.idleMs=idleMs;this.disposeTimeoutMs=disposeTimeoutMs;this.worker=null;this.pending=null;this.active=false;this.idleTimer=null;this.nextId=1;this.queue=[];
   }
   clearIdleTimer(){if(this.idleTimer!==null){clearTimeout(this.idleTimer);this.idleTimer=null;}}
   scheduleIdleTerminate(){
@@ -20,7 +20,17 @@ export class VocalWaveformClient{
       totalMemBytes: State?.hardwareInfo?.totalMemBytes,
     }).aiWorkerIdleMs;
     if(!(ms>0))return;
-    this.idleTimer=setTimeout(()=>{this.idleTimer=null;if(!this.pending&&!this.active&&!this.queue.length)this.terminate();},ms);
+    this.idleTimer=setTimeout(()=>{this.idleTimer=null;if(!this.pending&&!this.active&&!this.queue.length)this.retireIdleWorker();},ms);
+  }
+  retireIdleWorker(){
+    const retiring=this.worker;
+    if(!retiring||this.pending||this.active||this.queue.length)return;
+    this.worker=null;
+    let settled=false,fallbackTimer=null;
+    const finalize=()=>{if(settled)return;settled=true;if(fallbackTimer!==null)clearTimeout(fallbackTimer);retiring.terminate();};
+    retiring.addEventListener?.('message',event=>{if(event?.data?.type==='disposed')finalize();});
+    fallbackTimer=setTimeout(finalize,this.disposeTimeoutMs);
+    try{retiring.postMessage({type:'dispose'});}catch{finalize();}
   }
   terminate(){this.clearIdleTimer();this.worker?.terminate();this.worker=null;}
   chunk(channels,{signal,onProgress,offsetSamples,lengthSamples}){

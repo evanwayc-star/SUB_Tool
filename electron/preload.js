@@ -279,6 +279,7 @@ contextBridge.exposeInMainWorld('subtool', {
   onMacEditAction: (cb) => ipcRenderer.on('app:mac-edit-action', (_e, action) => cb(action)),
   performNativeEdit: (action) => ipcRenderer.invoke('app:native-edit', action),
   minimizeApp: () => ipcRenderer.invoke('app:minimize'),
+  cancelCloseApp: () => ipcRenderer.invoke('app:cancelClose'),
   closeApp: () => ipcRenderer.invoke('app:close'),
   onOpenFile:    (cb) => ipcRenderer.on('app:open-file', (e, path) => cb(path)),
   queueResume:  () => ipcRenderer.invoke('queue:resume'),

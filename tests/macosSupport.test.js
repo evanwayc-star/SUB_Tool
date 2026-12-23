@@ -1,11 +1,14 @@
 import { createRequire } from 'node:module';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import vm from 'node:vm';
+import { parse } from 'acorn';
 import { describe, expect, it, vi } from 'vitest';
 import { formatBind } from '../src/keybinding-engine.js';
 import { BuiltinAsrWorkerClient } from '../src/speech-recognition-worker-client.js';
 import { VocalWaveformClient } from '../src/vocal-waveform-worker-client.js';
+import { pcmPeakCalculation } from '../src/waveform-decoder.js';
 
 const require = createRequire(import.meta.url);
 const {
@@ -13,6 +16,7 @@ const {
   installMacApplicationMenu,
 } = require('../electron/macos-menu.js');
 const { verifyMacosBundle, createBuiltInAsarReader } = require('../scripts/release/verify-macos-bundle.js');
+const { peaksForPCM } = require('../electron/waveform-display-peaks.js');
 
 describe('macOS 應用程式選單契約', () => {
   it('正式版移除 Reload／DevTools／Cmd+H，並將 Cmd+Q 與編輯快捷鍵導向安全防線', () => {
@@ -199,10 +203,10 @@ describe('AI Worker 閒置自動回收記憶體', () => {
       },
       terminate() { this.terminated = true; },
     };
-    const asrClient = new BuiltinAsrWorkerClient({ createWorker: () => asrWorker, idleMs: 25 });
+    const asrClient = new BuiltinAsrWorkerClient({ createWorker: () => asrWorker, idleMs: 20, disposeTimeoutMs: 15 });
     await asrClient.transcribe({ audioFloat32: new Float32Array([0.1, 0.2]), taskMode: 'transcribe' });
     expect(asrWorker.terminated).toBe(false);
-    await new Promise(r => setTimeout(r, 60));
+    await new Promise(r => setTimeout(r, 65));
     expect(asrWorker.terminated).toBe(true);
 
     const vocalListeners = new Map();
@@ -214,10 +218,255 @@ describe('AI Worker 閒置自動回收記憶體', () => {
       },
       terminate() { this.terminated = true; },
     };
-    const vocalClient = new VocalWaveformClient({ createWorker: () => vocalWorker, idleMs: 25 });
+    const vocalClient = new VocalWaveformClient({ createWorker: () => vocalWorker, idleMs: 20, disposeTimeoutMs: 15 });
     await vocalClient.chunk([new Float32Array(4), new Float32Array(4)], { offsetSamples: 0, lengthSamples: 4 });
     expect(vocalWorker.terminated).toBe(false);
-    await new Promise(r => setTimeout(r, 60));
+    await new Promise(r => setTimeout(r, 65));
     expect(vocalWorker.terminated).toBe(true);
+  });
+
+  it('閒置回收先送出 dispose 釋放 WebGPU 資源再 terminate，且回收期間新工作會啟動獨立新 Worker', async () => {
+    const events = [];
+    const workers = [];
+    const createAsrWorker = () => {
+      const id = workers.length + 1;
+      const listeners = new Map();
+      const w = {
+        id,
+        terminated: false,
+        addEventListener(type, fn) {
+          const list = listeners.get(type) || [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        emit(data) {
+          for (const fn of listeners.get('message') || []) fn({ data });
+        },
+        postMessage(msg) {
+          events.push(`w${id}:post:${msg.type}`);
+          if (msg.type === 'transcribe') {
+            queueMicrotask(() => w.emit({ type: 'result', jobId: msg.jobId, segments: [] }));
+          }
+        },
+        terminate() {
+          this.terminated = true;
+          events.push(`w${id}:terminate`);
+        },
+      };
+      workers.push(w);
+      return w;
+    };
+
+    const client = new BuiltinAsrWorkerClient({ createWorker: createAsrWorker, idleMs: 15, disposeTimeoutMs: 80 });
+    await client.transcribe({ audioFloat32: new Float32Array([0.2, -0.2]), taskMode: 'transcribe' });
+    await new Promise(r => setTimeout(r, 25));
+    // 已送出 dispose，但尚未收到 disposed 回應前不會提前強殺，且新任務不重用正在釋放的舊 Worker
+    expect(events).toEqual(['w1:post:transcribe', 'w1:post:dispose']);
+    expect(workers[0].terminated).toBe(false);
+
+    const secondRun = client.transcribe({ audioFloat32: new Float32Array([0.1, 0.3]), taskMode: 'transcribe' });
+    expect(workers).toHaveLength(2);
+    workers[0].emit({ type: 'disposed' });
+    expect(workers[0].terminated).toBe(true);
+    await secondRun;
+    expect(workers[1].terminated).toBe(false);
+    client.terminateWorker();
+    expect(workers[1].terminated).toBe(true);
+  });
+});
+
+describe('macOS Dock before-quit 未存檔與轉檔防線', () => {
+  it('主視窗開啟且可見時，darwin before-quit 轉由 mainWin.close() 觸發未存檔／佇列防線；關閉或隱藏後才進入關機結清', () => {
+    const src = readFileSync(path.resolve('electron/main.js'), 'utf8');
+    const ast = parse(src, { ecmaVersion: 'latest' });
+    const node = ast.body.find(item =>
+      item.type === 'ExpressionStatement'
+      && item.expression?.callee?.object?.name === 'app'
+      && item.expression?.callee?.property?.name === 'on'
+      && item.expression?.arguments?.[0]?.value === 'before-quit',
+    );
+    expect(node).toBeTruthy();
+    const handlerCode = src.slice(node.expression.arguments[1].start, node.expression.arguments[1].end);
+
+    const runBeforeQuit = (ctxOverrides = {}) => {
+      const ctx = {
+        process: { platform: 'darwin' },
+        _quitReady: false,
+        _quitSequenceStarted: false,
+        _isAppQuitting: false,
+        _quitAfterMainClose: false,
+        _mainHiddenForQueue: false,
+        _allowMainWindowClose: false,
+        mainWin: {
+          isDestroyed: () => false,
+          webContents: { isDestroyed: () => false },
+          close: vi.fn(),
+        },
+        audioNormalizationJobs: new Map(),
+        Promise: { resolve: () => ({ then: () => ({ then: () => ({ catch: () => {} }) }) }) },
+        ...ctxOverrides,
+      };
+      const fn = vm.runInNewContext(`(${handlerCode})`, ctx);
+      const event = { preventDefault: vi.fn() };
+      fn(event);
+      return { ctx, event };
+    };
+
+    const intercepted = runBeforeQuit();
+    expect(intercepted.event.preventDefault).toHaveBeenCalledOnce();
+    expect(intercepted.ctx._quitAfterMainClose).toBe(true);
+    expect(intercepted.ctx.mainWin.close).toHaveBeenCalledOnce();
+    expect(intercepted.ctx._quitSequenceStarted).toBe(false);
+    expect(intercepted.ctx._isAppQuitting).toBe(false);
+
+    const hiddenForQueue = runBeforeQuit({ _mainHiddenForQueue: true });
+    expect(hiddenForQueue.ctx.mainWin.close).not.toHaveBeenCalled();
+    expect(hiddenForQueue.ctx._quitSequenceStarted).toBe(true);
+    expect(hiddenForQueue.ctx._isAppQuitting).toBe(true);
+
+    const notReadyYet = runBeforeQuit({ projectOpenReady: false });
+    expect(notReadyYet.ctx.mainWin.close).not.toHaveBeenCalled();
+    expect(notReadyYet.ctx._quitSequenceStarted).toBe(true);
+
+    const crashedRenderer = runBeforeQuit({
+      mainWin: {
+        isDestroyed: () => false,
+        webContents: { isDestroyed: () => false, isCrashed: () => true },
+        close: vi.fn(),
+      },
+    });
+    expect(crashedRenderer.ctx.mainWin.close).not.toHaveBeenCalled();
+    expect(crashedRenderer.ctx._quitSequenceStarted).toBe(true);
+
+    const queueWinWithLiveWork = runBeforeQuit({
+      _mainHiddenForQueue: true,
+      _quitAfterQueueClose: false,
+      queueWin: { isDestroyed: () => false, close: vi.fn() },
+      QueueManager: { liveWorkCount: () => 2 },
+    });
+    expect(queueWinWithLiveWork.ctx.queueWin.close).toHaveBeenCalledOnce();
+    expect(queueWinWithLiveWork.ctx._quitAfterQueueClose).toBe(true);
+    expect(queueWinWithLiveWork.ctx._quitSequenceStarted).toBe(false);
+
+    const afterClosed = runBeforeQuit({ mainWin: null });
+    expect(afterClosed.ctx._quitSequenceStarted).toBe(true);
+    expect(afterClosed.ctx._isAppQuitting).toBe(true);
+  });
+});
+
+describe('長片波形峰值快速迴圈位元級一致性', () => {
+  it('peaksForPCM 在對齊、奇數 byteOffset、極值與尾端不足桶時皆與逐樣本參考公式 float32 位元完全一致', () => {
+    const sampleCount = 40 * 17 + 13; // 含尾端不足 40 點之殘桶
+    const aligned = Buffer.alloc(sampleCount * 2);
+    const unalignedBacking = Buffer.alloc(sampleCount * 2 + 1);
+    const unaligned = unalignedBacking.subarray(1, 1 + sampleCount * 2);
+
+    let seed = 0x5a5a1234;
+    for (let i = 0; i < sampleCount; i++) {
+      seed = (seed * 1664525 + 1013904223) | 0;
+      const val = i === 0 ? -32768 : i === 1 ? 32767 : i === 2 ? 0 : ((seed >> 16) & 0xffff) - 32768;
+      aligned.writeInt16LE(val, i * 2);
+    }
+    aligned.copy(unaligned);
+
+    const ref = new Float32Array(Math.ceil(sampleCount / 40) * 2);
+    for (let i = 0; i < sampleCount; i++) {
+      const v = aligned.readInt16LE(i * 2) / 32768;
+      const b = Math.floor(i / 40) * 2;
+      if (v < ref[b]) ref[b] = v;
+      if (v > ref[b + 1]) ref[b + 1] = v;
+    }
+
+    const fastAligned = peaksForPCM(aligned);
+    const fastUnaligned = peaksForPCM(unaligned);
+    const target = new Float32Array(ref.length + 4);
+    peaksForPCM(aligned, target, 4);
+
+    const bits = f32 => Array.from(new Uint32Array(f32.buffer, f32.byteOffset, f32.length));
+    expect(bits(fastAligned)).toEqual(bits(ref));
+    expect(bits(fastUnaligned)).toEqual(bits(ref));
+    expect(bits(target.subarray(4))).toEqual(bits(ref));
+  });
+
+  it('pcmPeakCalculation 在單聲道、5.1 單一聲道、5.1 混音與多串流重取樣下皆與逐樣本參考公式位元完全一致', () => {
+    const referenceCalc = (streams, duration, res, channel) => {
+      const sampleRate = Math.max(...streams.map(s => s.sampleRate));
+      const numChannels = channel == null ? streams.reduce((c, s) => c + s.channels, 0) : 1;
+      const sourceDuration = Math.max(Number(duration) || 0, ...streams.map(s => s.length / s.sampleRate));
+      const numSamples = Math.ceil(sourceDuration * sampleRate);
+      const len = Math.ceil(sourceDuration * res);
+      const peaks = new Float32Array(len * 2);
+      const spb = sampleRate / res;
+      for (let i = 0; i < len; i++) {
+        const s0 = Math.floor(i * spb), s1 = Math.min(numSamples, Math.floor((i + 1) * spb));
+        let mn = 0, mx = 0;
+        for (let j = s0; j < s1; j++) {
+          let v = 0;
+          for (const stream of streams) {
+            const frame = Math.floor(j * stream.sampleRate / sampleRate);
+            if (frame >= stream.length) continue;
+            const base = (frame - stream.firstFrame) * stream.channels;
+            if (channel != null) v += stream.samples[base + channel];
+            else for (let c = 0; c < stream.channels; c++) v += stream.samples[base + c];
+          }
+          v = (v / numChannels) / 32768.0;
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+        }
+        peaks[i * 2] = mn;
+        peaks[i * 2 + 1] = mx;
+      }
+      return peaks;
+    };
+
+    const makeSamples = (n, salt) => {
+      const arr = new Int16Array(n);
+      let s = salt;
+      for (let i = 0; i < n; i++) {
+        s = (s * 22695477 + 1) | 0;
+        arr[i] = s >> 16;
+      }
+      arr[0] = -32768;
+      arr[1] = 32767;
+      return arr;
+    };
+    const bits = f32 => Array.from(new Uint32Array(f32.buffer, f32.byteOffset, f32.length));
+
+    const monoStream = [{ samples: makeSamples(4123, 11), sampleRate: 4000, channels: 1, length: 4123, firstFrame: 0 }];
+    const monoFast = pcmPeakCalculation(monoStream, 1.05, 100, null);
+    monoFast.fill(0, monoFast.len);
+    expect(bits(monoFast.peaks)).toEqual(bits(referenceCalc(monoStream, 1.05, 100, null)));
+
+    const surroundStream = [{ samples: makeSamples(2400 * 6, 29), sampleRate: 48000, channels: 6, length: 2400, firstFrame: 0 }];
+    const chFast = pcmPeakCalculation(surroundStream, 0.05, 100, 3);
+    chFast.fill(0, chFast.len);
+    expect(bits(chFast.peaks)).toEqual(bits(referenceCalc(surroundStream, 0.05, 100, 3)));
+
+    const mixFast = pcmPeakCalculation(surroundStream, 0.05, 100, null);
+    mixFast.fill(0, mixFast.len);
+    expect(bits(mixFast.peaks)).toEqual(bits(referenceCalc(surroundStream, 0.05, 100, null)));
+
+    const multiStreams = [
+      { samples: makeSamples(2400 * 2, 47), sampleRate: 48000, channels: 2, length: 2400, firstFrame: 0 },
+      { samples: makeSamples(2205, 83), sampleRate: 44100, channels: 1, length: 2205, firstFrame: 0 },
+    ];
+    const multiFast = pcmPeakCalculation(multiStreams, 0.05, 100, null);
+    multiFast.fill(0, multiFast.len);
+    expect(bits(multiFast.peaks)).toEqual(bits(referenceCalc(multiStreams, 0.05, 100, null)));
+
+    // 分段 Range 串流（_loadPcmMix 在每次 fill 前動態更新 firstFrame 與 samples 子區間）
+    const fullMono = makeSamples(4000 * 3, 97); // 3 秒 @ 4000 Hz = 300 桶
+    const expectedStreamed = referenceCalc([{ samples: fullMono, sampleRate: 4000, channels: 1, length: fullMono.length, firstFrame: 0 }], 3.0, 100, null);
+    const mutableInput = { samples: new Int16Array(0), sampleRate: 4000, channels: 1, length: fullMono.length, firstFrame: 0 };
+    const streamedCalc = pcmPeakCalculation([mutableInput], 3.0, 100, null);
+    for (let first = 0; first < streamedCalc.len; first += 100) {
+      const last = Math.min(streamedCalc.len, first + 100);
+      const begin = first * 40;
+      const end = last * 40;
+      mutableInput.firstFrame = begin;
+      mutableInput.samples = fullMono.slice(begin, end);
+      streamedCalc.fill(first, last);
+    }
+    expect(bits(streamedCalc.peaks)).toEqual(bits(expectedStreamed));
   });
 });

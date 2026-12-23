@@ -63,33 +63,79 @@ function sourceWavePcm(arrayBuffer,duration){
 }
 
 // 同步與協作式解碼共用同一份桶界線／逐 sample 混音；只改排程，不改波形。
-function pcmPeakCalculation(streams,duration,res,channel){
+export function pcmPeakCalculation(streams,duration,res,channel){
   if(!streams.length||streams.some(stream=>!stream))return null;
   if(channel!=null&&(streams.length!==1||!Number.isInteger(channel)||channel<0||channel>=streams[0].channels))return null;
+  const streamCount=streams.length;
   const sampleRate=Math.max(...streams.map(stream=>stream.sampleRate));
   const numChannels=channel==null?streams.reduce((count,stream)=>count+stream.channels,0):1;
   const sourceDuration=Math.max(Number(duration)||0,...streams.map(stream=>stream.length/stream.sampleRate));
   const numSamples=Math.ceil(sourceDuration*sampleRate),len=Math.ceil(sourceDuration*res);
   const peaks=new Float32Array(len*2),spb=sampleRate/res;
-  const fill=(first,last)=>{
-    for(let i=first;i<last;i++){
-      const s0=Math.floor(i*spb),s1=Math.min(numSamples,Math.floor((i+1)*spb));
-      let mn=0,mx=0;
-      for(let j=s0;j<s1;j++){
-        let v=0;
-        for(const stream of streams){
-          const frame=Math.floor(j*stream.sampleRate/sampleRate);
-          if(frame>=stream.length)continue;
-          const base=(frame-stream.firstFrame)*stream.channels;
-          if(channel!=null)v+=stream.samples[base+channel];
-          else for(let c=0;c<stream.channels;c++)v+=stream.samples[base+c];
+  const singleDirect=streamCount===1&&streams[0].sampleRate===sampleRate?streams[0]:null;
+  const fill=singleDirect&&singleDirect.channels===1
+    ?(first,last)=>{
+      const samples=singleDirect.samples,firstFrame=singleDirect.firstFrame;
+      const sLen=Math.min(singleDirect.length,firstFrame+samples.length);
+      for(let i=first;i<last;i++){
+        const s0=Math.max(Math.floor(i*spb),firstFrame),s1=Math.min(numSamples,Math.floor((i+1)*spb),sLen);
+        let mn=0,mx=0;
+        for(let idx=s0-firstFrame,endIdx=s1-firstFrame;idx<endIdx;idx++){
+          const s=samples[idx];
+          if(s<mn)mn=s;else if(s>mx)mx=s;
         }
-        v=(v/numChannels)/32768.0;
-        if(v<mn)mn=v;if(v>mx)mx=v;
+        peaks[i*2]=mn*(1/32768);peaks[i*2+1]=mx*(1/32768);
       }
-      peaks[i*2]=mn;peaks[i*2+1]=mx;
     }
-  };
+    :singleDirect&&channel!=null
+    ?(first,last)=>{
+      const samples=singleDirect.samples,chCount=singleDirect.channels,firstFrame=singleDirect.firstFrame;
+      const sLen=Math.min(singleDirect.length,firstFrame+Math.floor(samples.length/chCount));
+      for(let i=first;i<last;i++){
+        const s0=Math.max(Math.floor(i*spb),firstFrame),s1=Math.min(numSamples,Math.floor((i+1)*spb),sLen);
+        let mn=0,mx=0;
+        for(let idx=(s0-firstFrame)*chCount+channel,endIdx=(s1-firstFrame)*chCount+channel;idx<endIdx;idx+=chCount){
+          const s=samples[idx];
+          if(s<mn)mn=s;else if(s>mx)mx=s;
+        }
+        peaks[i*2]=mn*(1/32768);peaks[i*2+1]=mx*(1/32768);
+      }
+    }
+    :singleDirect
+    ?(first,last)=>{
+      const samples=singleDirect.samples,chCount=singleDirect.channels,firstFrame=singleDirect.firstFrame;
+      const sLen=Math.min(singleDirect.length,firstFrame+Math.floor(samples.length/chCount));
+      for(let i=first;i<last;i++){
+        const s0=Math.max(Math.floor(i*spb),firstFrame),s1=Math.min(numSamples,Math.floor((i+1)*spb),sLen);
+        let mn=0,mx=0;
+        for(let base=(s0-firstFrame)*chCount,endBase=(s1-firstFrame)*chCount;base<endBase;base+=chCount){
+          let sum=0;
+          for(let c=0;c<chCount;c++)sum+=samples[base+c];
+          if(sum<mn)mn=sum;else if(sum>mx)mx=sum;
+        }
+        peaks[i*2]=(mn/numChannels)/32768.0;peaks[i*2+1]=(mx/numChannels)/32768.0;
+      }
+    }
+    :(first,last)=>{
+      for(let i=first;i<last;i++){
+        const s0=Math.floor(i*spb),s1=Math.min(numSamples,Math.floor((i+1)*spb));
+        let mn=0,mx=0;
+        for(let j=s0;j<s1;j++){
+          let v=0;
+          for(let si=0;si<streamCount;si++){
+            const stream=streams[si];
+            const frame=Math.floor(j*stream.sampleRate/sampleRate);
+            if(frame>=stream.length)continue;
+            const base=(frame-stream.firstFrame)*stream.channels;
+            if(channel!=null)v+=stream.samples[base+channel];
+            else for(let c=0;c<stream.channels;c++)v+=stream.samples[base+c];
+          }
+          v=(v/numChannels)/32768.0;
+          if(v<mn)mn=v;if(v>mx)mx=v;
+        }
+        peaks[i*2]=mn;peaks[i*2+1]=mx;
+      }
+    };
   return {peaks,len,fill,sampleRate,batchBuckets:Math.max(1,Math.floor(16384/(spb*numChannels)))};
 }
 

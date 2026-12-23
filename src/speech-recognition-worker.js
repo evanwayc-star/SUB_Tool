@@ -268,9 +268,24 @@ async function transcribe({
   return { segments: allSegments, language };
 }
 
+let busy = false;
 self.addEventListener('message', async event => {
   const request = event?.data || {};
-  if (request.type !== 'transcribe') return;
+  if (request.type === 'dispose') {
+    if (!busy) {
+      try {
+        if (cachedTranscriber?.dispose) await cachedTranscriber.dispose();
+      } catch { /* ignore */ } finally {
+        cachedTranscriber = null;
+        cachedPipelineKey = null;
+        cachedExecutionPlan = null;
+      }
+    }
+    self.postMessage({ type: 'disposed' });
+    return;
+  }
+  if (request.type !== 'transcribe' || busy) return;
+  busy = true;
   try {
     const result = await transcribe(request);
     self.postMessage({ type: 'result', jobId: request.jobId, ...result });
@@ -284,5 +299,7 @@ self.addEventListener('message', async event => {
         stack: error?.stack || ''
       }
     });
+  } finally {
+    busy = false;
   }
 });

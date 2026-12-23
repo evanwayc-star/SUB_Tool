@@ -32,11 +32,13 @@ async function detectSpeech(detector,channels){
   const mono=speechMono16k(channels);
   let state=new ort.Tensor('float32',new Float32Array(256),[2,1,128]);
   const rate=new ort.Tensor('int64',new BigInt64Array([16000n]),[]);
-  const context=new Float32Array(64), probabilities=[];
+  const context=new Float32Array(64), window=new Float32Array(576), probabilities=[];
   try{
     for(let at=0;at<mono.length;at+=512){
-      const window=new Float32Array(576); window.set(context);
-      window.set(mono.subarray(at,Math.min(at+512,mono.length)),64);
+      window.set(context);
+      const slice=mono.subarray(at,Math.min(at+512,mono.length));
+      window.set(slice,64);
+      if(slice.length<512)window.fill(0,64+slice.length);
       const input=new ort.Tensor('float32',window,[1,576]);
       const result=await detector.run({input,state,sr:rate});
       probabilities.push(result.output.data[0]);
@@ -51,6 +53,15 @@ async function detectSpeech(detector,channels){
 let busy=false;
 self.addEventListener('message',async event=>{
   const {type,jobId,channels,offsetSamples,lengthSamples}=event.data||{};
+  if(type==='dispose'){
+    if(!busy&&runtime){
+      const prev=runtime;runtime=null;
+      try{await prev.separator?.release?.();}catch{}
+      try{await prev.detector?.release?.();}catch{}
+    }
+    self.postMessage({type:'disposed'});
+    return;
+  }
   if(type!=='analyze'||busy)return;
   busy=true;
   const progress=payload=>self.postMessage({type:'progress',jobId,progress:payload});

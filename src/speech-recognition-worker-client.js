@@ -23,9 +23,10 @@ function createWorkerError(payload = {}) {
  * Worker，確保 WebGPU／WASM 推論真的停止，而不是只把結果丟棄。
  */
 export class BuiltinAsrWorkerClient {
-  constructor({ createWorker = () => new BuiltinAsrWorker({ name: 'subtool-builtin-asr' }), idleMs = null } = {}) {
+  constructor({ createWorker = () => new BuiltinAsrWorker({ name: 'subtool-builtin-asr' }), idleMs = null, disposeTimeoutMs = 500 } = {}) {
     this.createWorker = createWorker;
     this.idleMs = idleMs;
+    this.disposeTimeoutMs = disposeTimeoutMs;
     this.worker = null;
     this.pendingJob = null;
     this.idleTimer = null;
@@ -50,8 +51,31 @@ export class BuiltinAsrWorkerClient {
     if (!(ms > 0)) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (!this.pendingJob) this.terminateWorker();
+      if (!this.pendingJob) this.retireIdleWorker();
     }, ms);
+  }
+
+  retireIdleWorker() {
+    const retiring = this.worker;
+    if (!retiring || this.pendingJob) return;
+    this.worker = null;
+    let settled = false;
+    let fallbackTimer = null;
+    const finalize = () => {
+      if (settled) return;
+      settled = true;
+      if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+      retiring.terminate();
+    };
+    retiring.addEventListener?.('message', event => {
+      if (event?.data?.type === 'disposed') finalize();
+    });
+    fallbackTimer = setTimeout(finalize, this.disposeTimeoutMs);
+    try {
+      retiring.postMessage({ type: 'dispose' });
+    } catch {
+      finalize();
+    }
   }
 
   ensureWorker() {

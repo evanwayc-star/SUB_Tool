@@ -17,12 +17,37 @@ const changed = () => new Error('來源波形在讀取期間變更');
 const peakCount = samples => Math.ceil(samples / BUCKET) * 2;
 const fitsDisplayPeaks = samples => Number.isSafeInteger(samples) && samples > 0 && peakCount(samples) * 4 <= MAX_PEAK_BYTES;
 
-function peaksForPCM(bytes) {
-  const samples = bytes.length / 2, peaks = new Float32Array(peakCount(samples));
-  for (let i = 0; i < samples; i++) {
-    const value = bytes.readInt16LE(i * 2) / 32768, bucket = Math.floor(i / BUCKET) * 2;
-    if (value < peaks[bucket]) peaks[bucket] = value;
-    if (value > peaks[bucket + 1]) peaks[bucket + 1] = value;
+function peaksForPCM(bytes, target = null, targetOffset = 0) {
+  const samples = Math.floor(bytes.length / 2);
+  const peaks = target || new Float32Array(peakCount(samples));
+  const aligned = (bytes.byteOffset & 1) === 0
+    ? new Int16Array(bytes.buffer, bytes.byteOffset, samples)
+    : null;
+  let out = targetOffset;
+  if (aligned) {
+    for (let base = 0; base < samples; base += BUCKET) {
+      const end = Math.min(samples, base + BUCKET);
+      let mn = 0, mx = 0;
+      for (let i = base; i < end; i++) {
+        const s = aligned[i];
+        if (s < mn) mn = s;
+        else if (s > mx) mx = s;
+      }
+      peaks[out++] = mn * (1 / 32768);
+      peaks[out++] = mx * (1 / 32768);
+    }
+  } else {
+    for (let base = 0; base < samples; base += BUCKET) {
+      const end = Math.min(samples, base + BUCKET);
+      let mn = 0, mx = 0;
+      for (let i = base; i < end; i++) {
+        const s = bytes.readInt16LE(i * 2);
+        if (s < mn) mn = s;
+        else if (s > mx) mx = s;
+      }
+      peaks[out++] = mn * (1 / 32768);
+      peaks[out++] = mx * (1 / 32768);
+    }
   }
   return peaks;
 }
@@ -118,7 +143,7 @@ function waveformDisplayCache(directory, wave, spec, verify, verifiedSnapshot) {
         const samplesToRead = Math.min(chunk.length / 2, data.available - first);
         const bytes = chunk.subarray(0, samplesToRead * 2);
         readAt(fd, bytes, data.start + first * 2);
-        peaks.set(peaksForPCM(bytes), first / BUCKET * 2);
+        peaksForPCM(bytes, peaks, (first / BUCKET) * 2);
         first += samplesToRead;
       }
       if (!sameSnapshot(snapshot, fs.fstatSync(fd, statOptions))) throw changed();

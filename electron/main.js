@@ -94,6 +94,7 @@ let mainWin = null;
 let _allowMainWindowClose = false;
 let _allowQueueWindowClose = false;
 let _quitAfterMainClose = false;
+let _quitAfterQueueClose = false;
 let _isAppQuitting = false;
 let _mainHiddenForQueue = false;
 let _quitReady = false;
@@ -286,6 +287,12 @@ function isMainWindowSender(event) {
   return !!(mainWin && !mainWin.isDestroyed() && event?.sender === mainWin.webContents);
 }
 
+ipcMain.handle('app:cancelClose', event => {
+  if (!isMainWindowSender(event)) return false;
+  _quitAfterMainClose = false;
+  return true;
+});
+
 ipcMain.handle('app:close', () => {
   const shouldQuit = _quitAfterMainClose;
   _quitAfterMainClose = false;
@@ -293,15 +300,30 @@ ipcMain.handle('app:close', () => {
     if (shouldQuit) app.quit();
     return false;
   }
-  // 監控視窗還在時保留 renderer 與未儲存專案，只隱藏主視窗；監控視窗可再叫回來。
-  if (queueWin && !queueWin.isDestroyed()) return hideMainWindow();
-  /* 還有工作正在轉檔時不結束程式：關閉主視窗會一路走到 app.quit() →
-     before-quit → prepareForShutdown()，把執行中的 ffmpeg 全部停掉並清掉半成品。
-     使用者按的是「關閉編輯視窗」，不是「放棄這幾個小時的轉檔」。
-     改成把監控視窗叫出來、主視窗收起來，轉檔繼續跑，程式也還活著。 */
-  if (QueueManager.liveWorkCount() > 0) {
-    openQueueWindow();
-    return hideMainWindow();
+  const liveCount = QueueManager.liveWorkCount();
+  if (shouldQuit) {
+    if (liveCount > 0) {
+      openQueueWindow();
+      hideMainWindow();
+      _quitAfterQueueClose = true;
+      queueWin?.close();
+      return true;
+    }
+    if (queueWin && !queueWin.isDestroyed()) {
+      _allowQueueWindowClose = true;
+      try { queueWin.close(); } finally { _allowQueueWindowClose = false; }
+    }
+  } else {
+    // 監控視窗還在時保留 renderer 與未儲存專案，只隱藏主視窗；監控視窗可再叫回來。
+    if (queueWin && !queueWin.isDestroyed()) return hideMainWindow();
+    /* 還有工作正在轉檔時不結束程式：關閉主視窗會一路走到 app.quit() →
+       before-quit → prepareForShutdown()，把執行中的 ffmpeg 全部停掉並清掉半成品。
+       使用者按的是「關閉編輯視窗」，不是「放棄這幾個小時的轉檔」。
+       改成把監控視窗叫出來、主視窗收起來，轉檔繼續跑，程式也還活著。 */
+    if (liveCount > 0) {
+      openQueueWindow();
+      return hideMainWindow();
+    }
   }
   _allowMainWindowClose = true;
   try { mainWin.close(); } finally { _allowMainWindowClose = false; }
@@ -430,6 +452,29 @@ if (!IS_DIALOG_HELPER && !gotTheLock) {
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('before-quit', (event) => {
   if (_quitReady) return;
+  if (typeof process === 'object' && process?.platform === 'darwin' && !_quitSequenceStarted) {
+    const canAskMainRenderer = typeof mainWin !== 'undefined' && mainWin && !mainWin.isDestroyed()
+      && (typeof _mainHiddenForQueue === 'undefined' || !_mainHiddenForQueue)
+      && (typeof _allowMainWindowClose === 'undefined' || !_allowMainWindowClose)
+      && (typeof projectOpenReady === 'undefined' || projectOpenReady)
+      && !mainWin.webContents?.isDestroyed?.()
+      && !mainWin.webContents?.isCrashed?.();
+    if (canAskMainRenderer) {
+      event.preventDefault();
+      _quitAfterMainClose = true;
+      mainWin.close();
+      return;
+    }
+    const canAskQueueWin = typeof queueWin !== 'undefined' && queueWin && !queueWin.isDestroyed()
+      && (typeof _allowQueueWindowClose === 'undefined' || !_allowQueueWindowClose)
+      && typeof QueueManager !== 'undefined' && QueueManager?.liveWorkCount?.() > 0;
+    if (canAskQueueWin) {
+      event.preventDefault();
+      _quitAfterQueueClose = true;
+      queueWin.close();
+      return;
+    }
+  }
   event.preventDefault();
   if (_quitSequenceStarted) return;
   _quitSequenceStarted = true;
@@ -1440,18 +1485,27 @@ function openQueueWindow() {
       message: `還有 ${liveCount} 個匯出工作正在轉檔`,
       detail: '這是最後一個視窗，關閉它會結束程式並中斷轉檔，已寫出的半成品會被清除。\n確定要關閉嗎？',
     }).then(approved => {
-      if (!approved || queueWin !== win || win.isDestroyed() || !queueWindowCloseEndsApp()) return;
-      if (QueueManager.jobs().some(job => isLiveWork(job.status) && (!attempts.has(job.id) || attempts.get(job.id) !== job.attempt))) return;
+      if (!approved) { _quitAfterQueueClose = false; return; }
+      if (queueWin !== win || win.isDestroyed() || !queueWindowCloseEndsApp()) { _quitAfterQueueClose = false; return; }
+      if (QueueManager.jobs().some(job => isLiveWork(job.status) && (!attempts.has(job.id) || attempts.get(job.id) !== job.attempt))) {
+        _quitAfterQueueClose = false;
+        return;
+      }
       _allowQueueWindowClose = true;
       try { if (win && !win.isDestroyed()) win.close(); } finally { _allowQueueWindowClose = false; }
     }).catch(error => {
+      _quitAfterQueueClose = false;
       console.error('[Queue] 關閉確認對話框失敗：', error);
     });
   });
   queueWin.on('closed', () => {
+    const quitNow = _quitAfterQueueClose;
+    _quitAfterQueueClose = false;
     queueWin = null;
     // 主視窗已由使用者關閉（目前是隱藏）後，再關監控視窗就等同整個程式都關閉。
-    if (!_isAppQuitting && _mainHiddenForQueue && mainWin && !mainWin.isDestroyed()) app.quit();
+    if (!_isAppQuitting && ((_mainHiddenForQueue && mainWin && !mainWin.isDestroyed()) || (quitNow && process.platform === 'darwin'))) {
+      app.quit();
+    }
   });
 }
 
