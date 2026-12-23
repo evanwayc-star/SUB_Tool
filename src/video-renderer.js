@@ -456,75 +456,12 @@ export function renderVideoSub(fromPlayback=false,t=Media.displayTime()){
   _videoSubSig=sig; _videoSub.innerHTML=html;
   renderImageOverlays(rect);
 
-  // 終極修復 Chromium 直書截斷 Bug：
-  // 僅於存在直排字幕（.vsub-track.vertical）時執行維度轉換量測，避免橫排字幕換句觸發全頁強制重排。
-  if(!_videoSub.querySelector('.vsub-track.vertical')) return;
-  requestAnimationFrame(() => {
-    const tracks = Array.from(_videoSub.querySelectorAll('.vsub-track.vertical'));
-    if(tracks.length === 0) return;
-
-    const measureWrapper = document.createElement('div');
-    measureWrapper.style.position = 'fixed';
-    measureWrapper.style.top = '0';
-    measureWrapper.style.left = '0';
-    measureWrapper.style.width = '99999px';
-    measureWrapper.style.height = '99999px';
-    measureWrapper.style.visibility = 'hidden';
-    measureWrapper.style.pointerEvents = 'none';
-    document.body.appendChild(measureWrapper);
-
-    const data = [];
-
-    // Pass 1: Clone 並轉換為橫排來測量真實物理尺寸
-    tracks.forEach(track => {
-      const line = track.querySelector('.line');
-      if(!line) return;
-      
-      const trackClone = track.cloneNode(true);
-      // 解除所有旋轉與定位
-      trackClone.style.transform = 'none';
-      const lineClone = trackClone.querySelector('.line');
-      if(lineClone) lineClone.style.transform = 'none';
-      
-      // 【關鍵】：如果是直排字幕，強制拔除直排屬性，讓它變成橫排！
-      const isVertical = track.classList.contains('vertical');
-      if(isVertical) {
-        trackClone.classList.remove('vertical');
-        trackClone.style.writingMode = 'horizontal-tb'; // 確保絕對是橫排
-        if(lineClone) {
-          lineClone.style.writingMode = 'horizontal-tb';
-          lineClone.style.textOrientation = 'mixed';
-        }
-      }
-      
-      measureWrapper.appendChild(trackClone);
-      
-      const style = window.getComputedStyle(lineClone);
-      const marginX = (parseFloat(style.marginLeft) || 0) + (parseFloat(style.marginRight) || 0);
-      const marginY = (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0);
-      
-      // 讀取橫排時的真實排版尺寸 (已加回 margin，等於純淨的 margin-box)
-      const measuredW = lineClone.offsetWidth + marginX;
-      const measuredH = lineClone.offsetHeight + marginY;
-      
-      if(measuredW > 0 && measuredH > 0){
-        data.push({
-          track: track,
-          // 【維度對調】：直排時，高度 = 橫排寬度；寬度 = 橫排高度
-          w: isVertical ? measuredH : measuredW,
-          h: isVertical ? measuredW : measuredH
-        });
-      }
-    });
-
-    document.body.removeChild(measureWrapper);
-
-    // Pass 2: 將反轉後的真實尺寸寫回，徹底打破 Chromium 截斷限制
-    data.forEach(item => {
-      item.track.style.width = item.w + 'px';
-      item.track.style.height = item.h + 'px';
-    });
-  });
+  // 修復 Chromium 直書 flex 容器尺寸誤算／截斷 Bug：
+  // 僅於存在直排字幕（.vsub-track.vertical）時量測，避免橫排字幕換句觸發強制重排。
+  // 必須保留原生 vertical-lr + text-orientation: upright 直接量測真實直排尺寸；
+  // 若改轉成橫排（horizontal-tb）再對調寬高，半形空白與英數字在橫排較窄、直排卻佔全形格高，
+  // 會導致容器高度短少並經 flex justify-content:center 把整欄字幕上下推偏。
+  syncVerticalTrackLayout(_videoSub);
 
   // 重繪會換掉原本的 DOM 節點；拖曳中直接接回新節點，讓原生提示框跟著位置走，
   // 非拖曳時則清掉過期的 hover 引導，等下一次指標移動再計算。
@@ -532,6 +469,64 @@ export function renderVideoSub(fromPlayback=false,t=Media.displayTime()){
     const dragEl=previewDrag.subtitleDrag()?.cue ? _videoSub.querySelector(`.vsub-track.drag[data-cue="${previewDrag.subtitleDrag().cue.id}"]`) : null;
     _setSubtitleHover(dragEl||null);
   }
+}
+
+export function syncVerticalTrackLayout(container, doc = typeof document !== 'undefined' ? document : null){
+  if(!container || !doc?.body) return;
+  const tracks = Array.from(container.querySelectorAll('.vsub-track.vertical'));
+  if(tracks.length === 0) return;
+
+  const measureWrapper = doc.createElement('div');
+  measureWrapper.style.position = 'fixed';
+  measureWrapper.style.top = '0';
+  measureWrapper.style.left = '0';
+  measureWrapper.style.width = '99999px';
+  measureWrapper.style.height = '99999px';
+  measureWrapper.style.visibility = 'hidden';
+  measureWrapper.style.pointerEvents = 'none';
+  doc.body.appendChild(measureWrapper);
+
+  const data = [];
+  const win = doc.defaultView || (typeof window !== 'undefined' ? window : null);
+
+  try {
+    tracks.forEach(track => {
+      const line = track.querySelector('.line');
+      if(!line) return;
+
+      const trackClone = track.cloneNode(true);
+      trackClone.style.transform = 'none';
+      trackClone.style.width = 'max-content';
+      trackClone.style.height = 'max-content';
+      const lineClone = trackClone.querySelector('.line');
+      if(!lineClone) return;
+      lineClone.style.transform = 'none';
+
+      measureWrapper.appendChild(trackClone);
+
+      const style = win?.getComputedStyle ? win.getComputedStyle(lineClone) : lineClone.style;
+      const marginX = (parseFloat(style?.marginLeft) || 0) + (parseFloat(style?.marginRight) || 0);
+      const marginY = (parseFloat(style?.marginTop) || 0) + (parseFloat(style?.marginBottom) || 0);
+
+      // 優先使用 sub-pixel getBoundingClientRect，回退 offsetWidth/offsetHeight 供無排版測試環境使用
+      const rect = typeof lineClone.getBoundingClientRect === 'function' ? lineClone.getBoundingClientRect() : null;
+      const boxW = rect && rect.width > 0 ? rect.width : lineClone.offsetWidth;
+      const boxH = rect && rect.height > 0 ? rect.height : lineClone.offsetHeight;
+      const measuredW = boxW + marginX;
+      const measuredH = boxH + marginY;
+
+      if(measuredW > 0 && measuredH > 0){
+        data.push({ track, w: measuredW, h: measuredH });
+      }
+    });
+  } finally {
+    measureWrapper.remove();
+  }
+
+  data.forEach(item => {
+    item.track.style.width = item.w + 'px';
+    item.track.style.height = item.h + 'px';
+  });
 }
 
 
