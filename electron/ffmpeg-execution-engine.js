@@ -138,11 +138,12 @@ function videoEncoderCandidates(platform = process.platform) {
 
 const { PREVIEW_PROXY_HEIGHT, PREVIEW_PROXY_KBPS, PREVIEW_PROXY_MAX_KBPS } = require('../shared/preview-proxy.cjs');
 const PREVIEW_PROXY_PROFILE = '720p-2000k-fast-v4';
+const PREVIEW_PROXY_LOW_SPEC_PROFILE = '480p-1000k-fast-v5';
 // A source timecode tag otherwise makes the MP4 muxer create a tmcd sample
 // spanning the entire video. Preview uses video PTS as its clock.
 const PREVIEW_MP4_TIMECODE_ARGS = Object.freeze(['-write_tmcd', '0']);
-function previewVideoEncoderArgs(encoderName) {
-  const rate = ['-b:v', `${PREVIEW_PROXY_KBPS}k`, '-maxrate', `${PREVIEW_PROXY_MAX_KBPS}k`, '-bufsize', `${2 * PREVIEW_PROXY_MAX_KBPS}k`];
+function previewVideoEncoderArgs(encoderName, { kbps = PREVIEW_PROXY_KBPS, maxKbps = PREVIEW_PROXY_MAX_KBPS } = {}) {
+  const rate = ['-b:v', `${kbps}k`, '-maxrate', `${maxKbps}k`, '-bufsize', `${2 * maxKbps}k`];
   switch (encoderName) {
     case 'h264_videotoolbox':
       return ['-c:v', 'h264_videotoolbox', ...rate, '-realtime', '1', '-allow_sw', '1', '-bf', '0'];
@@ -533,6 +534,7 @@ function buildIngestArgs({
   video,
   pipeline,
   isStream = false,
+  performanceProfile = null,
 }) {
   encoder = pipeline?.encoder || encoder;
   let hwdec = [];
@@ -540,13 +542,25 @@ function buildIngestArgs({
     hwdec = ['-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda'];
   }
 
-  const args = ['-y', ...hwdec, '-i', src];
+  const threadCap = Number(performanceProfile?.bgFfmpegThreads) > 0
+    ? ['-threads', String(Math.floor(performanceProfile.bgFfmpegThreads))]
+    : [];
+  const args = ['-y', ...threadCap, ...hwdec, '-i', src];
 
   if (fc && fc.length) args.push('-filter_complex', fc.join(';'));
 
   if (needsProxy && proxyPath) {
+    const proxyHeight = Number(performanceProfile?.proxyHeight) > 0
+      ? Math.floor(performanceProfile.proxyHeight)
+      : PREVIEW_PROXY_HEIGHT;
+    const proxyKbps = Number(performanceProfile?.proxyKbps) > 0
+      ? Math.floor(performanceProfile.proxyKbps)
+      : PREVIEW_PROXY_KBPS;
+    const proxyMaxKbps = Number(performanceProfile?.proxyMaxKbps) > 0
+      ? Math.floor(performanceProfile.proxyMaxKbps)
+      : PREVIEW_PROXY_MAX_KBPS;
     // Evaluate after autorotation so a low-resolution source keeps its own height.
-    const height = `'clip(trunc(ih/2)*2,2,${PREVIEW_PROXY_HEIGHT})'`;
+    const height = `'clip(trunc(ih/2)*2,2,${proxyHeight})'`;
     const cpuScale = `scale=-2:${height}`;
     const upload = pipeline?.mode === 'cuda-upload' ? 'format=yuv420p,hwupload_cuda,' : '';
     const scale = ['cuda', 'cuda-upload'].includes(pipeline?.mode)
@@ -585,7 +599,7 @@ function buildIngestArgs({
       const range = missingColor(video.colorRange) ? 'limited' : 'auto';
       vf = `setpts=PTS-STARTPTS,setparams=colorspace=${matrix}:color_primaries=${primaries}:color_trc=${transfer}:range=${range},${scale}`;
     }
-    const vencArgs = previewVideoEncoderArgs(encoder);
+    const vencArgs = previewVideoEncoderArgs(encoder, { kbps: proxyKbps, maxKbps: proxyMaxKbps });
     args.push('-map', '0:v:0');
     // FLAC has no encoder priming. Each fragment can preserve the first
     // sample and video frame zero without extending the Proxy's clock.
@@ -606,8 +620,8 @@ function buildIngestArgs({
     // 一方面符合 NVIDIA NVENC SDK 強制要求（gopLength > numBFrames + 1），
     // 另一方面在 720p 2000k 碼率下可讓純 CPU libx264 退路與硬體編碼器同樣維持清晰畫質，
     // 同時將隨機 seek 解碼依賴限制在最多 1 張前序 I 幀。
-    const gop = '2';
-    args.push('-g', gop, '-keyint_min', gop, '-bf', '0', '-flags', '+cgop');
+    const gop = String(Number(performanceProfile?.proxyGop) >= 2 ? Math.floor(performanceProfile.proxyGop) : 2);
+    args.push('-g', gop, '-keyint_min', gop, ...(vencArgs.includes('-bf') ? [] : ['-bf', '0']), '-flags', '+cgop');
 
     const movFlags = isStream ? 'frag_keyframe+empty_moov+default_base_moof' : '+faststart';
     args.push('-movflags', movFlags, ...PREVIEW_MP4_TIMECODE_ARGS, proxyPath);
@@ -1080,6 +1094,9 @@ function createFFmpegExecution(options = {}) {
             ...(waveformDescriptor === undefined ? [] : [waveformDescriptor])] } : {}),
       }); }
       catch (error) { void finishProcess(1, null, error); return; }
+      if (Number.isInteger(process?.pid) && process.pid > 0 && /ffmpeg/i.test(path.basename(ffmpegPath || ''))) {
+        try { require('node:os').setPriority(process.pid, require('node:os').constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+      }
       let processError = null;
       process.stderr?.on('data', consumeStderr);
       // A later SIGKILL/shutdown can fail after the initial SIGTERM error.
@@ -1151,6 +1168,7 @@ function createFFmpegExecution(options = {}) {
 
 module.exports = {
   PREVIEW_PROXY_PROFILE,
+  PREVIEW_PROXY_LOW_SPEC_PROFILE,
   PREVIEW_MP4_TIMECODE_ARGS,
   buildIngestArgs,
   bundledNativeRequirements,

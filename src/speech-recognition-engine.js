@@ -88,8 +88,14 @@ export const BUILTIN_MODELS = {
   }
 };
 
-const simplifiedToTraditional = OpenCC.Converter({ from: 'cn', to: 't' });
-const normalizeChineseAlignmentEvidence = OpenCC.Converter({ from: 'cn', to: 'twp' });
+let _simplifiedToTraditional = null;
+let _normalizeChineseAlignmentEvidence = null;
+function getSimplifiedToTraditional() {
+  return (_simplifiedToTraditional ||= OpenCC.Converter({ from: 'cn', to: 't' }));
+}
+function getNormalizeChineseAlignmentEvidence() {
+  return (_normalizeChineseAlignmentEvidence ||= OpenCC.Converter({ from: 'cn', to: 'twp' }));
+}
 const asrLanguageEvidence = Symbol('asrLanguageEvidence');
 
 function knownAsrLanguage(language) {
@@ -150,7 +156,7 @@ export function convertAsrSegmentsToTraditionalChinese(segments, language = 'zh'
   if (!Array.isArray(segments) || (requestedLanguage && !isChineseAsrLanguage(requestedLanguage))) return segments;
   // Text matching uses a copy of the speech evidence; its subtitles use the supplied script.
   const forAlignment = taskMode === 'align';
-  const convert = forAlignment ? normalizeChineseAlignmentEvidence : simplifiedToTraditional;
+  const convert = forAlignment ? getNormalizeChineseAlignmentEvidence() : getSimplifiedToTraditional();
   return segments.map(segment => {
     const { [asrLanguageEvidence]: responseLanguage, ...result } = segment || {};
     const detectedLanguage = !forAlignment || provider === 'builtin'

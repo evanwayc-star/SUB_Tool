@@ -18,6 +18,7 @@ function probe(spawnSync, executable, args, requiredTokens) {
       throw new Error(`${path.basename(executable)} 缺少打包必要能力：${token}`);
     }
   }
+  return output;
 }
 
 function copyBinarySidecars(source, destination) {
@@ -67,17 +68,23 @@ function prepareMacNativeBinaries(options = {}) {
   assertAppleSiliconBinary(spawnSync, ffmpegPath);
   assertAppleSiliconBinary(spawnSync, ffprobePath);
 
-  probe(spawnSync, ffmpegPath, ['-hide_banner', '-filters'], ['ass']);
-  probe(spawnSync, ffmpegPath, ['-hide_banner', '-encoders'], ['libx264', 'prores_ks', 'pcm_s24le', 'libmp3lame']);
+  const filterOut = probe(spawnSync, ffmpegPath, ['-hide_banner', '-filters'], ['ass', 'bwdif', 'tinterlace', 'loudnorm', 'alimiter']);
+  const encOut = probe(spawnSync, ffmpegPath, ['-hide_banner', '-encoders'], ['libx264', 'prores_ks', 'mpeg2video', 'aac', 'pcm_s24le', 'libmp3lame', 'flac']);
   probe(spawnSync, ffmpegPath, ['-hide_banner', '-demuxers'], ['mxf']);
+  probe(spawnSync, ffmpegPath, ['-hide_banner', '-muxers'], ['mxf']);
   probe(spawnSync, ffprobePath, ['-version'], []);
 
-  return { ffmpegPath, ffprobePath };
+  const hasVideoToolbox = /(^|\s)h264_videotoolbox(\s|$)/m.test(encOut);
+  const hasDrawtext = /(^|\s)drawtext(\s|$)/m.test(filterOut);
+
+  return { ffmpegPath, ffprobePath, hasVideoToolbox, hasDrawtext };
 }
 
 function main() {
   const result = prepareMacNativeBinaries();
-  console.log(`Apple Silicon 原生工具準備完成：\n- ${result.ffmpegPath}\n- ${result.ffprobePath}`);
+  console.log(
+    `Apple Silicon 原生工具準備完成：\n- ${result.ffmpegPath}\n- ${result.ffprobePath}\n- h264_videotoolbox: ${result.hasVideoToolbox ? '支援' : '未偵測到（將退回 libx264）'}\n- drawtext 濾鏡: ${result.hasDrawtext ? '支援' : '未偵測到（靜態版缺少 libfreetype，TC 浮水印匯出將不可用）'}`,
+  );
 }
 
 if (require.main === module) {

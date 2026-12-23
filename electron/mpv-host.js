@@ -99,7 +99,7 @@ function createMpvHost(deps) {
   const {
     BrowserWindow, spawn, createConnection, fs, path, url, allowInternalDocument,
     getMainWindow, supported, findExecutable, ensureTmp, tmpDir, tempRootAuthority,
-    guideHtml, fontsDir, onEvent, describeSource, log = () => {},
+    guideHtml, fontsDir, onEvent, describeSource, getPerformanceProfile = () => null, log = () => {},
     now = () => Date.now(), delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
     setTimer = setTimeout, clearTimer = clearTimeout,
   } = deps;
@@ -1360,23 +1360,30 @@ function createMpvHost(deps) {
       // quit() 會先要求舊 child 結束，但舊 named pipe 可能還活著。同一毫秒
       // 換片時必須使用新的位址，否則新連線可能接到舊 mpv。
       const pipeName = 'subtool-mpv-' + process.pid + '-' + token + '-' + now();
+      const perf = getPerformanceProfile?.() || null;
+      const demuxerMaxBytes = perf
+        ? (isNetworkMediaPath(src) ? perf.mpvDemuxerNetwork : perf.mpvDemuxerLocal)
+        : demuxerMaxBytesForSource(src);
+      const demuxerBackBytes = perf?.mpvDemuxerBack || '192MiB';
+      const readaheadSecs = perf?.mpvReadaheadSecs || 30;
       const args = [
         '--wid=' + hwnd,
         '--input-ipc-server=\\\\.\\pipe\\' + pipeName,
         '--no-config', '--no-terminal', '--no-osc',
         '--no-input-default-bindings', '--input-vo-keyboard=no', '--cursor-autohide=no',
         '--vo=gpu', '--gpu-context=d3d11', '--hwdec=auto',
+        ...(perf?.mpvFastScale ? ['--scale=bilinear', '--dscale=bilinear'] : []),
         '--keep-open=always', '--idle=yes', '--pause', '--hr-seek=yes', '--hr-seek-framedrop=no',
         '--sub-delay=' + playerTime(0),
         // 反向播放需要把 GOP 先正向解碼再倒序交給 VO。cache 與 decode queue
         // 若未明確開啟，長 GOP／廣播容器會在每一批之間反覆停住。
         // NAS／SMB 原片以 512MiB demuxer cache、30 秒預讀與音訊解碼佇列吸收網路抖動；
-        // 一般容器搭配 4MiB stream buffer，MXF 則維持 128KiB 避免開啟掃描放大隨機讀取。
+        // 低配備模式則縮減快取上限與預讀秒數以減少 8 GB 機器的分頁交換。
         '--cache=yes', '--vd-queue-enable=yes', '--ad-queue-enable=yes', '--ad-queue-max-secs=3',
         `--stream-buffer-size=${streamBufferSizeForSource(src)}`, '--cache-pause-wait=0.35',
-        `--demuxer-max-bytes=${demuxerMaxBytesForSource(src)}`,
-        '--demuxer-max-back-bytes=192MiB',
-        '--demuxer-readahead-secs=30', '--demuxer-backward-playback-step=10', '--sid=no',
+        `--demuxer-max-bytes=${demuxerMaxBytes}`,
+        `--demuxer-max-back-bytes=${demuxerBackBytes}`,
+        `--demuxer-readahead-secs=${readaheadSecs}`, '--demuxer-backward-playback-step=10', '--sid=no',
       ];
       const fontDir = fontsDir?.();
       if (fontDir) args.push('--sub-fonts-dir=' + fontDir, '--embeddedfonts=no');

@@ -1,17 +1,32 @@
 import VocalWorker from './vocal-waveform-worker.js?worker&inline';
 import { VOCAL_SAMPLE_RATE, VOCAL_RESOLUTION } from './vocal-waveform-engine.js';
+import { State } from './state.js';
+import perfProfile from '../shared/performance-profile.cjs';
 
 export function vocalAbortError(){return new DOMException('人聲波形分析已取消','AbortError');}
 
 /** One worker owns FIFO admission; keep its model warm after each success. */
 export class VocalWaveformClient{
-  constructor({createWorker=()=>new VocalWorker({name:'subtool-vocal-waveform'}),timeoutMs=600000}={}){
-    this.createWorker=createWorker;this.timeoutMs=timeoutMs;this.worker=null;this.pending=null;this.active=false;this.nextId=1;this.queue=[];
+  constructor({createWorker=()=>new VocalWorker({name:'subtool-vocal-waveform'}),timeoutMs=600000,idleMs=null}={}){
+    this.createWorker=createWorker;this.timeoutMs=timeoutMs;this.idleMs=idleMs;this.worker=null;this.pending=null;this.active=false;this.idleTimer=null;this.nextId=1;this.queue=[];
   }
-  terminate(){this.worker?.terminate();this.worker=null;}
+  clearIdleTimer(){if(this.idleTimer!==null){clearTimeout(this.idleTimer);this.idleTimer=null;}}
+  scheduleIdleTerminate(){
+    this.clearIdleTimer();
+    if(!this.worker||this.pending||this.active||this.queue.length)return;
+    const ms=Number.isFinite(this.idleMs)?this.idleMs:perfProfile.resolvePerformanceProfile({
+      mode: State?.performanceMode,
+      cpuCount: State?.hardwareInfo?.cpuCount,
+      totalMemBytes: State?.hardwareInfo?.totalMemBytes,
+    }).aiWorkerIdleMs;
+    if(!(ms>0))return;
+    this.idleTimer=setTimeout(()=>{this.idleTimer=null;if(!this.pending&&!this.active&&!this.queue.length)this.terminate();},ms);
+  }
+  terminate(){this.clearIdleTimer();this.worker?.terminate();this.worker=null;}
   chunk(channels,{signal,onProgress,offsetSamples,lengthSamples}){
     if(signal?.aborted)return Promise.reject(vocalAbortError());
     if(this.pending)return Promise.reject(new Error('已有一項人聲分離工作正在執行'));
+    this.clearIdleTimer();
     if(!this.worker){
       const worker=this.createWorker();this.worker=worker;
       worker.addEventListener('message',event=>{
@@ -29,7 +44,7 @@ export class VocalWaveformClient{
       const job={id,onProgress,finish:(error,result)=>{
         if(this.pending!==job)return;
         this.pending=null;clearTimeout(timer);signal?.removeEventListener('abort',abort);
-        if(error){this.terminate();reject(error);}else resolve(result);
+        if(error){this.terminate();reject(error);}else{this.scheduleIdleTerminate();resolve(result);}
       }};
       const abort=()=>job.finish(vocalAbortError());
       const timer=setTimeout(()=>job.finish(new Error('人聲分析逾時，請重試')),this.timeoutMs);
@@ -61,7 +76,8 @@ export class VocalWaveformClient{
     });
   }
   #startNext(){
-    if(this.active||!this.queue.length)return;
+    if(this.active||!this.queue.length){this.scheduleIdleTerminate();return;}
+    this.clearIdleTimer();
     const job=this.queue.shift();this.active=job;
     job.run().then(result=>job.finish(null,result),error=>job.finish(error));
   }

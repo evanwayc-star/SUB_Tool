@@ -292,7 +292,15 @@ function handleWorkspaceKey(e) {
   }
 
   const action = matchAction(State.keymap, e);
-  if (!action) return;
+  if (!action) {
+    // MacBook 與精簡鍵盤的主 delete 鍵會送出 Backspace；在已選取字幕且非文字輸入狀態下同步支援刪除。
+    if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+      && (State.selectedId || (State.selectedIds && State.selectedIds.length > 0))) {
+      if (nonTextFocused) releaseControlFocus(nonTextFocused);
+      if (dispatchWorkspaceAction('delete_selected', e)) e.preventDefault();
+    }
+    return;
+  }
 
   if (nonTextFocused) releaseControlFocus(nonTextFocused);
   if (dispatchWorkspaceAction(action, e)) {
@@ -492,6 +500,7 @@ function dispatchWorkspaceAction(action, ev = {}) {
 }
 
 export {
+  activeModal,
   setIn,
   setOut,
   nudge,
@@ -500,4 +509,5 @@ export {
   jklReset,
   resetPlaybackSpeed,
   setManualPlaybackSpeed,
+  dispatchWorkspaceAction,
 };

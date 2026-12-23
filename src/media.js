@@ -2820,6 +2820,7 @@ const Media = {
         renderCurrentTimecode(t);
         $('seekBar').value=Math.round(t*1000);
         emit('media:playhead');
+    emit('ticker:wake');
         if(Math.abs(e.data-prev)>0.5) window.dispatchEvent(new CustomEvent('mpv:seeked',{detail:driverTimeline}));
       }
       if(e.name==='pause'){
@@ -2916,6 +2917,7 @@ const Media = {
     const seekBar=$('seekBar'); if(seekBar) seekBar.value=Math.round(committed*1000);
     window.dispatchEvent(new CustomEvent('mpv:seeked',{detail:committed}));
     emit('media:playhead');
+    emit('ticker:wake');
     if(this._deferredInitialAudioIngest) queueMicrotask(this._deferredInitialAudioIngest);
     return committed;
   },
@@ -4281,6 +4283,7 @@ const Media = {
       const sourceTime=this.vTime();
       const timelineTime=this.tlTime();
       this.playing=true;
+      emit('ticker:wake');
       this._playback.startFollowers(sourceTime,timelineTime,{owns});
       if(!owns()||!this.playing) return;
       const playBtn=$('playBtn'); if(playBtn) playBtn.textContent='⏸';
@@ -4599,7 +4602,7 @@ const Media = {
     if(this._nativeReverse&&!this.presentationPending()){
       this.ensureCtx();
       this.stopBufferSources(); this.stopElementSources();
-      this.playing=true; $('playBtn').textContent='⏸'; video.dispatchEvent(new Event('play'));
+      this.playing=true; $('playBtn').textContent='⏸'; video.dispatchEvent(new Event('play')); emit('ticker:wake');
       void this._startPresenterPlayback();
       return;
     }
@@ -4608,6 +4611,7 @@ const Media = {
     this.playing=true;
     const playBtn=$('playBtn'); if(playBtn) playBtn.textContent='⏸';
     video.dispatchEvent(new Event('play'));
+    emit('ticker:wake');
 
     const hit=this.seqOn()?Seq.clipAt(target):null;
     const needsActivation=!!hit&&this._needsClipActivation(hit);
@@ -4762,6 +4766,7 @@ const Media = {
     window.dispatchEvent(new CustomEvent('mpv:seeked',{detail:t}));
     if(replaced()) return cancelled();
     emit('media:playhead');
+    emit('ticker:wake');
     if(replaced()) return cancelled();
     const presentationTolerance=Number(options?.presentationTolerance);
     const hasPresentationTolerance=options?.presentationTolerance!=null

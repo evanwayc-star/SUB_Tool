@@ -178,6 +178,9 @@ function mergeRendererConfig(current, incoming) {
   if (incoming.previewMode === 'smooth' || incoming.previewMode === 'original') {
     next.previewMode = incoming.previewMode;
   }
+  if (incoming.performanceMode === 'auto' || incoming.performanceMode === 'balanced' || incoming.performanceMode === 'low-spec') {
+    next.performanceMode = incoming.performanceMode;
+  }
   if (incoming.previewGuides && typeof incoming.previewGuides === 'object' && !Array.isArray(incoming.previewGuides)) {
     next.previewGuides = sanitizePreviewGuides(incoming.previewGuides, next.previewGuides);
   }

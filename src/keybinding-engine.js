@@ -147,12 +147,19 @@ function formatMidiId(id) {
   return id;
 }
 
-/** 顯示成 `Ctrl + Shift + ↑`、`滾輪 ←`、`MIDI Ch1 CC16 ↻` 這種字串；空綁定回空字串。 */
-export function formatBind(bind) {
+function isMacDisplay(options) {
+  if (typeof options?.isMac === 'boolean') return options.isMac;
+  if (typeof window === 'undefined') return false;
+  if (window.subtool?.platform === 'darwin') return true;
+  return /MacIntel|MacPPC|Mac68K/i.test(globalThis.navigator?.platform || '');
+}
+
+/** 顯示成 `Ctrl + Shift + ↑`（macOS 為 `⌘ + Shift + ↑`）、`滾輪 ←`、`MIDI Ch1 CC16 ↻` 這種字串；空綁定回空字串。 */
+export function formatBind(bind, options) {
   bind = normalizeKeyBinding(bind);
   if (!bind) return '';
   const parts = [];
-  if (bind.ctrl) parts.push('Ctrl');
+  if (bind.ctrl) parts.push(isMacDisplay(options) ? '⌘' : 'Ctrl');
   if (bind.shift) parts.push('Shift');
   if (bind.alt) parts.push('Alt');
   if (bind.wheel) {

@@ -6,7 +6,7 @@ import { Seq } from './sequence.js';
 import { mpvSubtitleTiming } from './sequence-time.js';
 import { emit, on } from './events.js';
 import { getExactFps, secToASS, secToEncore } from './time.js';
-import { effStyle, styleToCss, ASS_PLAY_RES, assPlayResX, anchorPct, subtitleFontRevision, safeFrameYToScreenY } from './substyle.js';
+import { effStyle, styleToCss, ASS_PLAY_RES, assPlayResX, anchorPct, subtitleFontRevision, safeFrameYToScreenY, ensureFontLoaded } from './substyle.js';
 import { escapeHTML } from './util.js';
 import { getPlayerAdapter, getNativePreviewRuntime } from './media-player-adapter.js';
 import { toASSFromState } from './subio.js';
@@ -184,12 +184,12 @@ function syncSafeFrameButtonState(){
   btn.classList.toggle('active', !!State.safeFrame);
   btn.setAttribute('aria-pressed', String(!!State.safeFrame));
 }
-export function drawSafeFrame(){
+export function drawSafeFrame(stageRect){
   if(!_safeFrame) return;
   const on = !!State.safeFrame;
   _safeFrame.classList.toggle('on', on);
 
-  const r = _stageRect();
+  const r = stageRect !== undefined ? stageRect : _stageRect();
   if(!r || !r.w || !r.h){
     _safeFrame.classList.remove('has-rect');
     return;
@@ -298,15 +298,15 @@ function syncMpvTimecodeWatermark(text, rect){
   try{ mpv.setTimecodeWatermark(payload).catch(()=>{}); }catch(e){}
 }
 
-export function renderTimecodeWatermark(time=Media.displayTime()){
+export function renderTimecodeWatermark(time=Media.displayTime(), stageRect){
   const on=!!State.timecodeWatermark;
   const safeTime=Number.isFinite(time)?Math.max(0,time):0;
   const text=secToEncore(safeTime,State.fps,State.dropFrame);
   const value=$('timecodeWatermarkValue');
-  if(value) value.textContent=text;
+  if(value && value.textContent!==text) value.textContent=text;
 
   // 與安全框／字幕同樣貼齊實際可見畫面，不會落在不同長寬比造成的黑邊上。
-  const r=_stageRect();
+  const r = stageRect !== undefined ? stageRect : _stageRect();
   const nativeMpv=Media.mpvPresenting();
   syncMpvTimecodeWatermark(on&&nativeMpv ? text : '', on&&nativeMpv ? r : null);
 
@@ -336,10 +336,14 @@ export function toggleTimecodeWatermark(){
 let _lastStageH = 0;
 let _htmlCanvasRectKey = '';
 export function renderVideoSub(fromPlayback=false,t=Media.displayTime()){
-  // 編輯／Undo／匯入由直接 render 或 render:videoSub 進來；只有播放 tick 可沿用索引。
-  if(fromPlayback!==true) subtitlePreviewIndex.invalidate();
-  drawSafeFrame(); // 安全框跟著畫面每幀對齊
-  renderTimecodeWatermark(t); // 同步播放器監看時間碼（不參與輸出）
+  // 編輯／Undo／匯入／視窗縮放／暫停拖圖由直接呼叫或事件進來：除了重置索引，也喚醒一幀 ticker 同步 WebCodecs 畫布。
+  if(fromPlayback!==true){
+    subtitlePreviewIndex.invalidate();
+    emit('ticker:wake');
+  }
+  const rect = _stageRect();
+  drawSafeFrame(rect); // 安全框跟著畫面每幀對齊
+  renderTimecodeWatermark(t, rect); // 同步播放器監看時間碼（不參與輸出）
   // 【雙引擎渲染架構說明 (v5.2.0)】
   // 1. 單軌影片 (MPV): mpv.exe 是一個 OS 層級實體視窗 (HWND)，會像一塊黑布一樣完全蓋住底下的 Chrome DOM。
   //    因此，單軌時「必須」依賴 MPV 內建的 C++ libass 引擎，直接將字幕畫在影片上。此時 HTML DOM 僅保留透明命中層供拖曳。
@@ -358,7 +362,6 @@ export function renderVideoSub(fromPlayback=false,t=Media.displayTime()){
   const currentFrame = Math.round(t * exactFps);
 
   // 字幕層對齊影片實際畫面區（v4.25.3）：大小/位置以「畫面」為基準，各片比例不同也一致
-  const rect = _stageRect();
   // Custom canvas contains the source. Auto restores the existing CSS behavior.
   const htmlRectKey=State.projectCanvas&&rect ? `${rect.x}|${rect.y}|${rect.w}|${rect.h}` : '';
   if(video && htmlRectKey!==_htmlCanvasRectKey){
@@ -422,6 +425,7 @@ export function renderVideoSub(fromPlayback=false,t=Media.displayTime()){
       const dup=seen.has(k); seen.add(k); return dup; });
     cur.forEach((c,i)=>{
       const st=effStyle(c, trk);
+      if(st.font) void ensureFontLoaded(st.font);
       // 容器定位（v4.26 座標制，與 ASS \pos(x,y)＋Alignment 同構）：
       // posX/posY＝畫面百分比座標；align/valign＝錨點（文字塊的哪一側對齊該座標）→ translate 補償。
       const a = anchorPct(st);
@@ -448,20 +452,15 @@ export function renderVideoSub(fromPlayback=false,t=Media.displayTime()){
     });
   }
   }catch(err){ console.error('[videoSub] 渲染錯誤（保留上次畫面）:', err); return; } // 防禦②：單次出錯不清空字幕、下次重試
-  if(sig===_videoSubSig) { renderImageOverlays(); return; }
+  if(sig===_videoSubSig) { renderImageOverlays(rect); return; }
   _videoSubSig=sig; _videoSub.innerHTML=html;
-  renderImageOverlays();
+  renderImageOverlays(rect);
 
-  // 終極修復 Chromium 直書截斷 Bug 與墨水溢出裁切 Bug：
-  // 1. 直書截斷：Chromium 在計算正交排版時，會錯誤地把高度截斷在外層容器 (vsublayer) 的高度。
-  // 2. 墨水溢出：純文字的 ascender/descender 經常超出標準行高，導致虛線切字。
-  // 完美解法：【維度轉換法】
-  // 對於任何中英文與符號，只要字體沒變，它在「橫排」時的寬度，精準等於它在「直排」時的高度！
-  // 我們將直排字幕強制解除直排屬性，讓它在一個無限大的容器內以橫排顯示，
-  // 這樣 Chromium 完全不會觸發直排截斷 Bug。我們量測其橫排的 offsetWidth / offsetHeight，
-  // 並將寬高反轉 (W=H, H=W)，完美精準算出直書時所需的排版空間，徹底打破截斷限制！
+  // 終極修復 Chromium 直書截斷 Bug：
+  // 僅於存在直排字幕（.vsub-track.vertical）時執行維度轉換量測，避免橫排字幕換句觸發全頁強制重排。
+  if(!_videoSub.querySelector('.vsub-track.vertical')) return;
   requestAnimationFrame(() => {
-    const tracks = Array.from(_videoSub.querySelectorAll('.vsub-track'));
+    const tracks = Array.from(_videoSub.querySelectorAll('.vsub-track.vertical'));
     if(tracks.length === 0) return;
 
     const measureWrapper = document.createElement('div');
@@ -600,10 +599,12 @@ export function _imageBoxOf(c, rect){
   });
 }
 
-export function renderImageOverlays(){
-  const rect = _stageRect();
+export function renderImageOverlays(stageRect){
   const layer = document.getElementById('imageLayer');
   if(!layer) return;
+  const hasAnyStill = State.clips.some(c => Seq.isStill(c));
+  if(!hasAnyStill && !layer._imageHtml && !_mpvImageGuideSig) return;
+  const rect = stageRect !== undefined ? stageRect : _stageRect();
   if(!rect){
     layer.innerHTML='';
     layer._imageHtml='';

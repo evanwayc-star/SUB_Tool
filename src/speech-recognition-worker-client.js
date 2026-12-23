@@ -1,4 +1,6 @@
 import BuiltinAsrWorker from './speech-recognition-worker.js?worker&inline';
+import { State } from './state.js';
+import perfProfile from '../shared/performance-profile.cjs';
 
 function createAbortError() {
   if (typeof DOMException === 'function') {
@@ -21,14 +23,39 @@ function createWorkerError(payload = {}) {
  * Worker，確保 WebGPU／WASM 推論真的停止，而不是只把結果丟棄。
  */
 export class BuiltinAsrWorkerClient {
-  constructor({ createWorker = () => new BuiltinAsrWorker({ name: 'subtool-builtin-asr' }) } = {}) {
+  constructor({ createWorker = () => new BuiltinAsrWorker({ name: 'subtool-builtin-asr' }), idleMs = null } = {}) {
     this.createWorker = createWorker;
+    this.idleMs = idleMs;
     this.worker = null;
     this.pendingJob = null;
+    this.idleTimer = null;
     this.nextJobId = 1;
   }
 
+  clearIdleTimer() {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  scheduleIdleTerminate() {
+    this.clearIdleTimer();
+    if (!this.worker || this.pendingJob) return;
+    const ms = Number.isFinite(this.idleMs) ? this.idleMs : perfProfile.resolvePerformanceProfile({
+      mode: State?.performanceMode,
+      cpuCount: State?.hardwareInfo?.cpuCount,
+      totalMemBytes: State?.hardwareInfo?.totalMemBytes,
+    }).aiWorkerIdleMs;
+    if (!(ms > 0)) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.pendingJob) this.terminateWorker();
+    }, ms);
+  }
+
   ensureWorker() {
+    this.clearIdleTimer();
     if (this.worker) return this.worker;
     const worker = this.createWorker();
     worker.addEventListener('message', event => this.handleMessage(worker, event));
@@ -141,10 +168,14 @@ export class BuiltinAsrWorkerClient {
     this.pendingJob = null;
     job.signal?.removeEventListener('abort', job.onAbort);
     if (error) job.reject(error);
-    else job.resolve(value);
+    else {
+      this.scheduleIdleTerminate();
+      job.resolve(value);
+    }
   }
 
   terminateWorker(worker = this.worker) {
+    this.clearIdleTimer();
     if (!worker) return;
     if (this.worker === worker) this.worker = null;
     worker.terminate();

@@ -370,6 +370,32 @@ export function snapTargets(excludeIds, extraSnapPoints = []) {
   return t;
 }
 
+export function findHoverSnap(t, thr) {
+  if (!(thr > 0)) return t;
+  let best = t, bd = thr;
+  const check = x => {
+    const d = Math.abs(x - t);
+    if (d < bd) {
+      bd = d;
+      best = x;
+    }
+  };
+  check(0);
+  check(State.duration > 0 ? State.duration : 1);
+  if (Media.mpvMode) check(Media.displayTime());
+  for (let i = 0; i < State.cues.length; i++) {
+    const c = State.cues[i];
+    if (c.timed === false) continue;
+    check(c.start);
+    check(c.end);
+  }
+  if (State.sceneCutSnap) {
+    const cutTimes = getActiveTimelineSceneCutTimes();
+    for (let i = 0; i < cutTimes.length; i++) check(cutTimes[i]);
+  }
+  return best;
+}
+
 export function snapVal(t, targets, thr) {
   let best = t, bd = thr;
   for (const x of targets) {

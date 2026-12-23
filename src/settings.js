@@ -5,7 +5,7 @@
    所有修改必須遵循專案的單向資料流與職責分離原則，嚴禁在此實作越權的 DOM 操作。
 ============================================================================== */
 import { $, isTextEntry, sublist } from './dom.js';
-import { State, saveKeys, DESK, IS_DESKTOP } from './state.js';
+import { State, saveKeys, saveConfig, DESK, IS_DESKTOP, getPerformanceProfile, syncPerformanceModeClass } from './state.js';
 import { setStatus, showToast } from './ui.js';
 import { emit } from './events.js';
 import { downloadBytes, pickFile, readFile, decodeText, bytesToB64, encodeUTF16LE } from './util.js';
@@ -313,10 +313,19 @@ export function showSettingsModal() {
   modal.innerHTML = `
     <div class="settings-modal-content" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1">
       <div class="mhead">
-        <h2 id="settingsTitle">快捷鍵設定</h2>
+        <h2 id="settingsTitle">快捷鍵與效能設定</h2>
         <button type="button" class="mclose" id="settingsCloseBtn" aria-label="關閉視窗" title="關閉視窗（Esc）">
           <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m4 4 8 8m0-8-8 8"/></svg>
         </button>
+      </div>
+      <div class="settings-perf-bar" role="region" aria-label="效能模式設定">
+        <label class="settings-perf-label" for="settingsPerfMode">效能模式</label>
+        <select id="settingsPerfMode" aria-label="效能模式">
+          <option value="auto">自動偵測（建議）</option>
+          <option value="balanced">標準模式（720p Proxy／完整快取）</option>
+          <option value="low-spec">低配備模式（480p Proxy／省記憶體與低重繪負載）</option>
+        </select>
+        <span id="settingsPerfSummary" class="settings-perf-summary" role="status" aria-live="polite"></span>
       </div>
       <div class="settings-search-bar">
         <div class="settings-search-controls"><input id="settingsSearch" type="search" aria-label="搜尋快捷鍵" placeholder="搜尋動作或按鍵（如：播放、Ctrl+S）" autocomplete="off" aria-controls="settingsTbody" aria-describedby="settingsResultCount"><button id="settingsSearchClear" class="btn" type="button" hidden>清除</button></div>
@@ -382,6 +391,33 @@ export function showSettingsModal() {
     return true;
   };
   activeSettingsClose = close;
+
+  const perfSelect = modal.querySelector('#settingsPerfMode');
+  const perfSummary = modal.querySelector('#settingsPerfSummary');
+  const renderPerfSummary = () => {
+    const profile = syncPerformanceModeClass();
+    if (perfSelect) perfSelect.value = profile.mode;
+    if (!perfSummary) return;
+    const hw = State.hardwareInfo;
+    const hwLabel = hw?.cpuCount && hw?.totalMemBytes
+      ? `${hw.cpuCount} 核心 / ${Math.round(hw.totalMemBytes / (1024 ** 3))} GB`
+      : (hw?.cpuCount ? `${hw.cpuCount} 核心` : '');
+    const modeText = profile.lowSpec
+      ? '目前生效：低配備（480p Proxy、精簡快取）'
+      : '目前生效：標準（720p Proxy、標準快取）';
+    perfSummary.textContent = hwLabel ? `${modeText} · ${hwLabel}` : modeText;
+  };
+  renderPerfSummary();
+  if (perfSelect) {
+    perfSelect.onchange = () => {
+      State.performanceMode = perfSelect.value;
+      const profile = syncPerformanceModeClass();
+      renderPerfSummary();
+      void saveConfig();
+      emit('timeline:invalidate');
+      showToast(profile.lowSpec ? '已切換為低配備模式（新轉檔與播放器將套用省資源設定）' : '已切換為標準模式');
+    };
+  }
 
   const midiStatusEl = modal.querySelector('#settingsMidiStatus');
   const syncMidiStatus = devices => {

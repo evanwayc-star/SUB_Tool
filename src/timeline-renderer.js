@@ -30,6 +30,7 @@ import { fitScale } from './image-compositor-engine.js'; // 「符合視窗」�
 import { State, trackVisible, newTrack, syncTrackCount, isSel, isClipSel, cueSuffix, newVideoTrack, ensureVideoTrackCount, videoTrackVisible, resetVideoTracks, newId,
   setSelection, deselect, pruneSelection, focusTrackKind, clearSelection,
   WAVE_GAIN_PRESETS, normalizeWaveGain, saveConfig } from './state.js';
+import perfProfile from '../shared/performance-profile.cjs';
 import {
   buildSubtitleGroups,
   buildTimelineSubtitleLayout,
@@ -79,7 +80,7 @@ import {
 import { hideCtx, showCueMenu, refreshOpenWaveMenu } from './menus.js';
 import { waveOptionLabel } from './timeline-context-menu-model.js';
 import { Seq } from './sequence.js';
-import { timeToX, xToTime, snapTargets, snapVal, cueNeighborBounds, groupCueNeighborBounds, requestPointerSeek } from './timeline-interaction-engine.js';
+import { timeToX, xToTime, snapTargets, snapVal, findHoverSnap, cueNeighborBounds, groupCueNeighborBounds, requestPointerSeek } from './timeline-interaction-engine.js';
 import { parseTimecodeInput, setupTimecodeInput } from './tcparse.js';
 import { planCueStyleAssignment } from './subtitle-style-engine.js';
 import { effStyle } from './substyle.js';
@@ -676,13 +677,27 @@ function tlTotal(){
   // 無影片且無字幕時給 10 分鐘預設空間，讓使用者可先移動播放點、新增空白字幕
   return (base > 0 ? base : 600) + extra;
 }
+function timelineCanvasDpr(){
+  const raw = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const maxDpr = perfProfile.resolvePerformanceProfile({
+    mode: State?.performanceMode,
+    cpuCount: State?.hardwareInfo?.cpuCount,
+    totalMemBytes: State?.hardwareInfo?.totalMemBytes,
+  }).canvasMaxDpr;
+  return Math.min(raw, maxDpr || raw);
+}
+
 function layoutTimeline(){
   const total=tlTotal();
   $('tlSpacer').style.width=(total*State.pxPerSec)+'px';
   const vw=viewportW();
   tlLayer.style.width=vw+'px';
   $('timelinePanel')?.style.setProperty('--timeline-ruler-height',RULER_H+'px');
-  rulerCv.width=vw*devicePixelRatio; rulerCv.height=RULER_H*devicePixelRatio;
+  const dpr = timelineCanvasDpr();
+  const nextW = Math.max(1, Math.round(vw * dpr));
+  const nextH = Math.max(1, Math.round(RULER_H * dpr));
+  if(rulerCv.width !== nextW) rulerCv.width = nextW;
+  if(rulerCv.height !== nextH) rulerCv.height = nextH;
   rulerCv.style.width=vw+'px'; rulerCv.style.height=RULER_H+'px';
   const vh=vtracksHeight();
   if(tlVtracks){ tlVtracks.style.top=RULER_H+'px'; tlVtracks.style.height=vh+'px'; tlVtracks.style.display=vh>0?'block':'none'; }
@@ -737,7 +752,7 @@ function findRulerNoteHit(x){
 }
 
 function drawRuler(){
-  const ctx=rulerCv.getContext('2d'); const dpr=devicePixelRatio;
+  const ctx=rulerCv.getContext('2d'); const dpr=timelineCanvasDpr();
   ctx.save();ctx.scale(dpr,dpr);
   const vw=viewportW();
   ctx.clearRect(0,0,vw,RULER_H);
@@ -1400,11 +1415,13 @@ export function stepWaveGain(delta){
 }
 /* 在片段區塊內畫該段音波：畫布覆蓋片段的【可視範圍】，x0abs＝畫布左緣的絕對時間軸 px；
    逐畫布像素以 xToTime 反推來源時間 → 取 peaks（縮放時畫布寬≤視窗，不會超過 canvas 上限）。 */
+let _waveTimeScratch = null;
 function _drawClipWave(cv, c, pk, cvw, Hpx, x0abs, external=false){
   const hasLimiter = !!(c.hasAudioLimiter || c.asset?.hasAudioLimiter);
   const res = Wave.resolution, n = pk.length / 2;
   const gain = resolveWaveformDisplayGain(pk, State.waveGain, { live: Wave.live && pk === Wave.peaks });
-  const timeToXMap = new Float64Array(cvw + 1);
+  if(!_waveTimeScratch || _waveTimeScratch.length < cvw + 1) _waveTimeScratch = new Float64Array(cvw + 1);
+  const timeToXMap = _waveTimeScratch;
   for (let cx = 0; cx <= cvw; cx++) {
     const timelineTime=xToTime(x0abs + cx);
     timeToXMap[cx] = external ? externalSourceTime(c,timelineTime) : Seq.toSource(timelineTime,c);
@@ -1413,7 +1430,7 @@ function _drawClipWave(cv, c, pk, cvw, Hpx, x0abs, external=false){
   const displayList = {
     Hpx, cvw, res, n, pk, 
     startIn: c.in, startOffset: c.offset, x0abs,
-    dpr: devicePixelRatio,
+    dpr: timelineCanvasDpr(),
     timeToXMap,
     hasLimiter,
     gain
@@ -1639,7 +1656,8 @@ function paintProvisionalRow(el,preview){
   const gainKey=String(normalizeWaveGain(State.waveGain));
   const prev=provisionalPainted.get(cv);
   if(prev && prev.peaks===preview.peaks && prev.gainKey===gainKey)return;
-  cv.width=Math.max(1,Math.round(width*devicePixelRatio));cv.height=Math.round(height*devicePixelRatio);
+  const dpr = timelineCanvasDpr();
+  cv.width=Math.max(1,Math.round(width*dpr));cv.height=Math.round(height*dpr);
   cv.style.width=width+'px';cv.style.height=height+'px';
   _drawClipWave(cv,{in:0,out:preview.duration,offset:0,speed:1},preview.peaks,width,height,0);
   provisionalPainted.set(cv,{peaks:preview.peaks,gainKey});
@@ -1773,10 +1791,10 @@ function renderAudioTrackRows(){
           if(!cv){
             cv=document.createElement('canvas'); cv.className='audio-clip-wave';
             cv.style.left=(vx0-x1)+'px'; cv.style.width=cvw+'px';
-            cv.height=Math.max(1,Math.round(Hpx*devicePixelRatio));
+            cv.height=Math.max(1,Math.round(Hpx*timelineCanvasDpr()));
             block.prepend(cv);
           }
-          cv.width=Math.max(1,Math.round(cvw*devicePixelRatio));
+          cv.width=Math.max(1,Math.round(cvw*timelineCanvasDpr()));
           _drawClipWave(cv,c,peak,cvw,Hpx,vx0,entry.external);
         };
         clipWavePainters.push(paintChWave); paintChWave();
@@ -1879,9 +1897,9 @@ function renderAudioTrackRows(){
         if(!cv){
           cv=document.createElement('canvas');cv.className='audio-clip-wave';
           cv.style.left=(vx0-x1)+'px';cv.style.width=cvw+'px';
-          cv.height=Math.max(1,Math.round(Hpx*devicePixelRatio));block.prepend(cv);
+          cv.height=Math.max(1,Math.round(Hpx*timelineCanvasDpr()));block.prepend(cv);
         }
-        cv.width=Math.max(1,Math.round(cvw*devicePixelRatio)); // reset the previous bitmap
+        cv.width=Math.max(1,Math.round(cvw*timelineCanvasDpr())); // reset the previous bitmap
         _drawClipWave(cv,c,peak,cvw,Hpx,vx0,external);
       };
       clipWavePainters.push(paintWave);paintWave();
@@ -2614,7 +2632,8 @@ const _audioGutter=$('tlGutterAtracks');
 if(_audioGutter){
   _audioGutter.addEventListener('scroll',()=>syncAudioScroll(_audioGutter,tlAtracks),{passive:true});
 }
-function renderCueBlocks(){
+function renderCueBlocks(opts){
+  if(opts?.selectionOnly === true && syncTimelineSelectionClasses()) return;
   renderClipBlocks();
   const rows = [...tlTracks.querySelectorAll('.tl-track')];
   const vw = viewportW();
@@ -2667,11 +2686,50 @@ function renderCueBlocks(){
 /* 把選取的字幕移到指定軌道（或位移 delta） */
 
 
+function syncTimelineSelectionClasses(){
+  const cueBlocks = tlTracks ? tlTracks.querySelectorAll('.cue-block') : [];
+  if(State.cues.length > 0 && cueBlocks.length === 0) return false;
+  const multi = State.selectedIds.length > 1;
+  for(let i = 0; i < cueBlocks.length; i++){
+    const el = cueBlocks[i];
+    const id = el.dataset.id;
+    const selected = isSel(id);
+    el.classList.toggle('sel', selected);
+    el.classList.toggle('multi', selected && multi);
+    el.classList.toggle('primary', id === State.selectedId);
+  }
+  if(tlVtracks){
+    const vclips = tlVtracks.querySelectorAll('.vclip');
+    for(let i = 0; i < vclips.length; i++){
+      const el = vclips[i];
+      el.classList.toggle('sel', isClipSel(el.dataset.id));
+    }
+  }
+  if(tlAtracks){
+    const aclips = tlAtracks.querySelectorAll('.audio-clip-block[data-audio-clip-id]');
+    for(let i = 0; i < aclips.length; i++){
+      const el = aclips[i];
+      el.classList.toggle('sel', !!State.selectedAudioClipId && el.dataset.audioClipId === State.selectedAudioClipId);
+    }
+  }
+  return true;
+}
+
+let _playheadEl = null;
+let _inpointEl = null;
+let _lastPlayheadPx = '';
 function updatePlayhead(t=Media.displayTime()){
   const x=timeToX(t);
-  $('tlPlayhead').style.left=x+'px';
-  if(State.inPoint!=null){ const ip=$('tlInpoint'); ip.style.display='block'; ip.style.left=timeToX(State.inPoint)+'px'; }
-  else $('tlInpoint').style.display='none';
+  const ph = (_playheadEl && _playheadEl.isConnected) ? _playheadEl : (_playheadEl = $('tlPlayhead'));
+  if(ph){
+    const nextPx = x + 'px';
+    if(nextPx !== _lastPlayheadPx){ _lastPlayheadPx = nextPx; ph.style.left = nextPx; }
+  }
+  const ip = (_inpointEl && _inpointEl.isConnected) ? _inpointEl : (_inpointEl = $('tlInpoint'));
+  if(ip){
+    if(State.inPoint!=null){ ip.style.display='block'; ip.style.left=timeToX(State.inPoint)+'px'; }
+    else if(ip.style.display!=='none') ip.style.display='none';
+  }
 }
 export function alignTimelineToPlayhead(){
   const width=viewportW(),scale=State.pxPerSec,time=Media.displayTime();
@@ -2686,14 +2744,20 @@ _onEvent('playhead:align', alignTimelineToPlayhead);
 function drawTimeline(){
   syncVideoTracks(); layoutTimeline(); drawRuler(); drawWave(); renderVtrackGutter(); renderAtrackGutter(); renderTrackRows(); updatePlayhead();
 }
-/* 時間軸捲動 */
+/* 時間軸捲動（同步更新 viewStart，重繪合批至每個 VSync 最多一次） */
+let _scrollRafId = null;
 tlScroll?.addEventListener?.('scroll',()=>{
   hideSceneCutHoverPreview();
   State.viewStart=tlScroll.scrollLeft/State.pxPerSec;
-  drawRuler();drawWave();
-  // 重新定位 layer 內容（sticky 已固定，重畫即可）
-  tlTracks.style.left='0px';
-  renderCueBlocks();updatePlayhead();
+  if(_scrollRafId !== null) return;
+  _scrollRafId = requestAnimationFrame(() => {
+    _scrollRafId = null;
+    State.viewStart=tlScroll.scrollLeft/State.pxPerSec;
+    drawRuler();drawWave();
+    // 重新定位 layer 內容（sticky 已固定，重畫即可）
+    tlTracks.style.left='0px';
+    renderCueBlocks();updatePlayhead();
+  });
 },{passive:true});
 
 /* 時間軸縮放 */
@@ -3304,14 +3368,14 @@ function updateSnapGuide(snTime = null) {
   }
 }
 
-tlLayer?.addEventListener?.('mousemove', e => {
-  if (drag) {
-    hideSceneCutHoverPreview();
-    return; // dragging handles its own snap guide
-  }
+let _hoverRafId = null;
+let _pendingHoverEvent = null;
+let _lastHoverFlushedAt = -Infinity;
+function _applyHoverSnap(ev) {
+  if (!ev || drag) return;
   const rect = tlLayer.getBoundingClientRect();
-  const x = e.clientX - rect.left;
-  const y = e.clientY - rect.top;
+  const x = ev.clientX - rect.left;
+  const y = ev.clientY - rect.top;
   const vH = vtracksHeight();
   const hoveredCut = !window._ctxOpen
     ? findHoveredTimelineSceneCut({
@@ -3319,7 +3383,7 @@ tlLayer?.addEventListener?.('mousemove', e => {
         y,
         rulerHeight: RULER_H,
         vtracksHeight: vH,
-        isOnTrimEdge: Boolean(e.target?.closest?.('.edge')),
+        isOnTrimEdge: ev.isOnTrimEdge,
         timeToX,
       })
     : null;
@@ -3336,13 +3400,47 @@ tlLayer?.addEventListener?.('mousemove', e => {
   }
   hideSceneCutHoverPreview();
   const t = xToTime(x);
-  const currentThr = e.altKey ? 0 : 8 / State.pxPerSec;
-  const snaps = snapTargets(new Set());
-  const sn = snapVal(t, snaps, currentThr);
+  const currentThr = ev.altKey ? 0 : 8 / State.pxPerSec;
+  const sn = findHoverSnap(t, currentThr);
   if (sn !== t) updateSnapGuide(sn);
   else updateSnapGuide(null);
+}
+
+function _flushHoverSnap() {
+  _hoverRafId = null;
+  const ev = _pendingHoverEvent;
+  _pendingHoverEvent = null;
+  _lastHoverFlushedAt = performance.now();
+  _applyHoverSnap(ev);
+}
+
+tlLayer?.addEventListener?.('mousemove', e => {
+  if (drag) {
+    _pendingHoverEvent = null;
+    if (_hoverRafId !== null) { cancelAnimationFrame(_hoverRafId); _hoverRafId = null; }
+    hideSceneCutHoverPreview();
+    return; // dragging handles its own snap guide
+  }
+  const ev = {
+    clientX: e.clientX,
+    clientY: e.clientY,
+    altKey: !!e.altKey,
+    isOnTrimEdge: Boolean(e.target?.closest?.('.edge')),
+  };
+  const now = performance.now();
+  // Leading-edge：單次移動即時反應（0ms 延遲）；同一 16ms 幀內的高頻連發才合批至下一個 VSync。
+  if (_hoverRafId === null && (now - _lastHoverFlushedAt >= 16)) {
+    _lastHoverFlushedAt = now;
+    _applyHoverSnap(ev);
+    return;
+  }
+  _pendingHoverEvent = ev;
+  if (_hoverRafId === null) _hoverRafId = requestAnimationFrame(_flushHoverSnap);
 });
 tlLayer?.addEventListener?.('mouseleave', () => {
+  _pendingHoverEvent = null;
+  _lastHoverFlushedAt = -Infinity;
+  if (_hoverRafId !== null) { cancelAnimationFrame(_hoverRafId); _hoverRafId = null; }
   hideSceneCutHoverPreview();
   if (!drag) updateSnapGuide(null);
 });
@@ -3907,6 +4005,7 @@ export function paintClipWave(ctx, displayList) {
 
 export { RULER_H, ROW_H, tracksTop, tracksScrollTop, viewportW, 
   layoutTimeline, drawTimeline, drawRuler, niceStep, fmtTick, drawWave, renderTrackRows, renderCueBlocks,
+  syncTimelineSelectionClasses,
   updatePlayhead,
   refreshTrackGutterActive,
   renderClipBlocks };

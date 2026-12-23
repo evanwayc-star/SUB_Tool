@@ -64,6 +64,7 @@ function buildSceneCutArgs(filePath, videoClock = null, {
   hwaccel = false,
   sourceStart = null,
   sourceEnd = null,
+  threads = 0,
 } = {}) {
   const tsPrefix = sourceVideoTimestampFilter(videoClock);
   const vf = `${tsPrefix}scale=${FRAME_W}:${FRAME_H}:flags=fast_bilinear,format=yuv420p,showinfo`;
@@ -74,6 +75,9 @@ function buildSceneCutArgs(filePath, videoClock = null, {
     '-nostdin',
     '-loglevel', 'info',
   ];
+  if (Number(threads) > 0) {
+    args.push('-threads', String(Math.floor(threads)));
+  }
   if (hwaccel) {
     args.push('-hwaccel', 'auto');
   }
@@ -406,6 +410,7 @@ function createSceneCutRuntime({
   minParallelDurationSec = DEFAULT_MIN_PARALLEL_DURATION_SEC,
   maxParallelWorkers = DEFAULT_MAX_PARALLEL_WORKERS,
   segmentOverlapSec = DEFAULT_SEGMENT_OVERLAP_SEC,
+  getPerformanceProfile = () => null,
 } = {}) {
   if (typeof getFFmpegPath !== 'function' || typeof spawn !== 'function') {
     throw new TypeError('鏡頭切換偵測 runtime 缺少必要 adapter');
@@ -521,10 +526,12 @@ function createSceneCutRuntime({
     };
 
     try {
+      const perf = getPerformanceProfile?.() || null;
       const argv = buildSceneCutArgs(filePath, media?.video, {
         hwaccel,
         sourceStart: segment.decodeStart,
         sourceEnd: segment.decodeEnd,
+        threads: perf?.bgFfmpegThreads || 0,
       });
       child = spawn(binary, argv, {
         windowsHide: true,
@@ -610,9 +617,13 @@ function createSceneCutRuntime({
 
     const duration = Number(media?.duration) > 0 ? Number(media.duration) : 0;
     const nominalFps = Number(media?.video?.fps) > 0 ? Number(media.video.fps) : 24;
+    const perf = getPerformanceProfile?.() || null;
+    const effectiveMaxWorkers = Number(perf?.sceneCutMaxWorkers) > 0
+      ? Math.min(maxParallelWorkers, Math.floor(perf.sceneCutMaxWorkers))
+      : maxParallelWorkers;
     const segments = planSceneCutSegments(duration, {
       minParallelDurationSec,
-      maxParallelWorkers,
+      maxParallelWorkers: effectiveMaxWorkers,
       overlapSec: segmentOverlapSec,
     });
 

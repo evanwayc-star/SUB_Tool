@@ -167,12 +167,22 @@ function validateConfig(config) {
   }
 }
 
-function makePipeName() {
-  const suffix = crypto.randomBytes(12).toString('hex');
-  if (process.platform === 'win32') {
-    return `\\\\.\\pipe\\subtool-export-${process.pid}-${suffix}`;
+function makePipeName(options = {}) {
+  const platform = options.platform || process.platform;
+  const pid = options.pid ?? process.pid;
+  if (platform === 'win32') {
+    const suffix = crypto.randomBytes(12).toString('hex');
+    return `\\\\.\\pipe\\subtool-export-${pid}-${suffix}`;
   }
-  return path.join(os.tmpdir(), `subtool-export-${process.pid}-${suffix}.sock`);
+  const suffix = crypto.randomBytes(8).toString('hex');
+  const file = `st-${pid}-${suffix}.sock`;
+  const tmpDir = options.tmpDir || os.tmpdir();
+  const candidate = path.join(tmpDir, file);
+  // macOS sockaddr_un.sun_path 上限為 104 bytes（含 NUL）；超過安全餘量時改用 /tmp 避免 EINVAL。
+  if (Buffer.byteLength(candidate, 'utf8') > 96) {
+    return path.join('/tmp', file);
+  }
+  return candidate;
 }
 
 function tokensMatch(actual, expected) {
@@ -869,7 +879,12 @@ async function startWatchdogRuntime(config, options = {}) {
       windowsHide: true,
       stdio: ['ignore', 'ignore', 'pipe', ...(config.reverseFeeds || []).map(() => 'pipe')],
     });
-    if (Number.isInteger(child.pid) && child.pid > 0) stageReservationMetadata = null;
+    if (Number.isInteger(child.pid) && child.pid > 0) {
+      stageReservationMetadata = null;
+      if (/ffmpeg/i.test(path.basename(config.ffmpegPath || ''))) {
+        try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+      }
+    }
   } catch (error) {
     starting = false;
     cleanupReason ||= 'ffmpeg-spawn-failed';
@@ -1497,6 +1512,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  makePipeName,
   spawnExportWatchdog,
   recoverExportLeases,
   runStandalone,

@@ -9,7 +9,7 @@ const { pipeline } = require('stream/promises');
 const sourceEvidence = require('./mother-source-evidence');
 const { motherSourceFingerprint, motherSourceFingerprintSync, sharedSourceFingerprintSync } = sourceEvidence;
 const { sourceChannelCount, flattenSourceChannels, channelFileName } = require('../shared/channel-layout.cjs');
-const { buildIngestArgs, previewPipelineCandidates, previewFallbackAllowed, PREVIEW_PROXY_PROFILE } = require('./ffmpeg-execution-engine');
+const { buildIngestArgs, previewPipelineCandidates, previewFallbackAllowed, PREVIEW_PROXY_PROFILE, PREVIEW_PROXY_LOW_SPEC_PROFILE } = require('./ffmpeg-execution-engine');
 const { sourceAudioClockFilter, sourceClockSeek, timestampOffset } = require('./media-source-clock');
 const { captureOutputDirectory, captureOutputAuthority, assertOutputAuthority } = require('./export-lease');
 const { createTemporaryOutputOwnership } = require('./temporary-output-ownership');
@@ -153,6 +153,7 @@ function buildAudioIngestPlan(audio, { waveOnly = false } = {}) {
 
 function createMediaIntakeRuntime(options = {}) {
   const fileAuthority = options.fileAuthority;
+  const getPerformanceProfile = typeof options.getPerformanceProfile === 'function' ? options.getPerformanceProfile : () => null;
   const ffmpegExecution = options.ffmpegExecution;
   const tempRoot = options.tempRoot;
   const allowSidecarCache = options.allowSidecarCache !== false;
@@ -789,7 +790,7 @@ function createMediaIntakeRuntime(options = {}) {
       }
       const variants = resolved.map(({ meta, raw }) => {
         const inspected = inspectMeta(meta, sizes);
-        const supportedProfile = [PREVIEW_PROXY_PROFILE, '720p-4000k-fast-v3', '720p-4000k-fast-v2', '480p-1000k-fast-v1'].includes(raw.proxyProfileVersion);
+        const supportedProfile = [PREVIEW_PROXY_PROFILE, PREVIEW_PROXY_LOW_SPEC_PROFILE, '720p-4000k-fast-v3', '720p-4000k-fast-v2', '480p-1000k-fast-v1'].includes(raw.proxyProfileVersion);
         if (options.describeVideo && (raw.proxyColorVersion !== 1 || !supportedProfile)) inspected.meta.proxy = null;
         inspected.proxyProfileVersion = raw.proxyProfileVersion;
         // Even a previously versioned entry can be a proxy-only publication
@@ -2642,7 +2643,8 @@ function createMediaIntakeRuntime(options = {}) {
       && [...reusedSizes.keys()].some(file => !withinCachePath(outputDir, file) && file !== continuousWave?.wave);
     allowMissingReceipt = !reusesDirectoryArtifacts;
     const meta = { proxy, channels, wave };
-    const proxyProfileVersion = buildProxy ? PREVIEW_PROXY_PROFILE : hit?.proxyProfileVersion;
+    const perf = getPerformanceProfile();
+    const proxyProfileVersion = buildProxy ? (perf?.proxyProfileId || PREVIEW_PROXY_PROFILE) : hit?.proxyProfileVersion;
     const args = buildIngestArgs({
       src,
       needsProxy: buildProxy,
@@ -2657,6 +2659,7 @@ function createMediaIntakeRuntime(options = {}) {
       pipeline: buildProxy ? previewPipeline : null,
       isStream,
       video,
+      performanceProfile: perf,
     });
     let committed = false;
     let streamGuard = null;

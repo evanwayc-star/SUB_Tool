@@ -18,6 +18,7 @@ const readSourceFingerprint = (channel,source) => {
 
 contextBridge.exposeInMainWorld('subtool', {
   isDesktop: true,
+  platform: process.platform,
   status:       waitForEncoder => ipcRenderer.invoke('app:status', waitForEncoder === true),
   processes:    () => ipcRenderer.invoke('app:processes'),
   // 拖放的 File 物件 → 絕對路徑（Electron 32 起 File.path 已移除，官方替代為 webUtils.getPathForFile）。
@@ -275,6 +276,8 @@ contextBridge.exposeInMainWorld('subtool', {
   onCompareCommand: (cb) => ipcRenderer.on('compare:command', (e, command) => cb(command)),
   onCompareClosed: (cb) => ipcRenderer.on('compare:closed', () => cb()),
   onAppRequestClose: (cb) => ipcRenderer.on('app:request-close', () => cb()),
+  onMacEditAction: (cb) => ipcRenderer.on('app:mac-edit-action', (_e, action) => cb(action)),
+  performNativeEdit: (action) => ipcRenderer.invoke('app:native-edit', action),
   minimizeApp: () => ipcRenderer.invoke('app:minimize'),
   closeApp: () => ipcRenderer.invoke('app:close'),
   onOpenFile:    (cb) => ipcRenderer.on('app:open-file', (e, path) => cb(path)),

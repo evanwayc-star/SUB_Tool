@@ -70,6 +70,7 @@ import { makeSettingsStore } from './settings-store.js';
 import { repairAudioExportStreams } from './audio-routing-engine.js';
 import { mergeImportedKeymap } from './keybinding-engine.js';
 import { DEFAULT_PREVIEW_GUIDES, normalizePreviewGuides } from './preview-guides.js';
+import { normalizePerformanceMode, resolvePerformanceProfile } from '../shared/performance-profile.cjs';
 import {
   normalizeAudioLanguage,
   normalizeGroupRole,
@@ -549,7 +550,9 @@ const State = {
   vtracksCollapsed: false, // 是否收合視訊軌區塊
   subtitleGroupCollapsed: {}, // 字幕語言分組在時間軸是否摺疊：{ 'subgrp:CH_國語': true }
   audioExpanded: {},    // 音訊軌（每音源一列）是否展開成各聲道控制列：{ srcId: true }
-  audioProject: _emptyAudioProject() // 專案音訊 bus / 來源路由 / 匯出 stream（不存 Media runtime）
+  audioProject: _emptyAudioProject(), // 專案音訊 bus / 來源路由 / 匯出 stream（不存 Media runtime）
+  performanceMode: 'auto', // 'auto' | 'balanced' | 'low-spec'
+  hardwareInfo: null,   // { cpuCount, totalMemBytes } 由桌面 status 或瀏覽器硬體資訊填入
 };
 /* 軌道工具 */
 function newTrack(name, language, options = {}){
@@ -653,7 +656,49 @@ function applyConfig(conf) {
     State.speechTailOutFrames = conf.speechTailOutFrames;
   }
   if (conf.previewMode === 'smooth' || conf.previewMode === 'original') State.previewMode = conf.previewMode;
+  if (conf.performanceMode !== undefined) State.performanceMode = normalizePerformanceMode(conf.performanceMode);
   if (conf.waveGain !== undefined) State.waveGain = normalizeWaveGain(conf.waveGain);
+}
+
+function getHardwareInfo() {
+  if (State.hardwareInfo && typeof State.hardwareInfo === 'object') return State.hardwareInfo;
+  const nav = typeof navigator !== 'undefined' ? navigator : null;
+  const cpuCount = Number(nav?.hardwareConcurrency) || null;
+  const devMemGiB = Number(nav?.deviceMemory) || null;
+  return {
+    cpuCount,
+    totalMemBytes: devMemGiB ? devMemGiB * 1024 * 1024 * 1024 : null,
+  };
+}
+
+function getPerformanceProfile() {
+  const hw = getHardwareInfo();
+  return resolvePerformanceProfile({
+    mode: State.performanceMode,
+    cpuCount: hw.cpuCount,
+    totalMemBytes: hw.totalMemBytes,
+  });
+}
+
+function syncPerformanceModeClass() {
+  const profile = getPerformanceProfile();
+  if (typeof document !== 'undefined' && document.body?.classList) {
+    document.body.classList.toggle('low-spec', !!profile.lowSpec);
+  }
+  return profile;
+}
+
+function setHardwareInfo(info) {
+  if (!info || typeof info !== 'object') return getPerformanceProfile();
+  const cpuCount = Number(info.cpuCount);
+  const totalMemBytes = Number(info.totalMemBytes);
+  if ((Number.isFinite(cpuCount) && cpuCount > 0) || (Number.isFinite(totalMemBytes) && totalMemBytes > 0)) {
+    State.hardwareInfo = {
+      cpuCount: Number.isFinite(cpuCount) && cpuCount > 0 ? cpuCount : null,
+      totalMemBytes: Number.isFinite(totalMemBytes) && totalMemBytes > 0 ? totalMemBytes : null,
+    };
+  }
+  return syncPerformanceModeClass();
 }
 
 async function loadConfig() {
@@ -682,6 +727,7 @@ function saveConfig() {
     speechLeadInFrames: State.speechLeadInFrames,
     speechTailOutFrames: State.speechTailOutFrames,
     previewMode: State.previewMode,
+    performanceMode: normalizePerformanceMode(State.performanceMode),
     waveGain: normalizeWaveGain(State.waveGain),
   });
 }
@@ -983,4 +1029,5 @@ export { State, newTrack, syncTrackCount, newVideoTrack, ensureVideoTrackCount, 
   WAVE_GAIN_PRESETS, normalizeWaveGain,
   FPS_SET, snapFps, applyFps, setFps, getFpsRevision, ensureTrackCount, trackVisible, newId, DESK, IS_DESKTOP, isSel, isClipSel,
   setSelection, clearSelection, deselect, pruneSelection, focusTrackKind, cueSuffix, cuesHistorySuffix,
-  applyConfig, loadConfig, saveConfig, loadKeys, saveKeys };
+  applyConfig, loadConfig, saveConfig, loadKeys, saveKeys,
+  getPerformanceProfile, syncPerformanceModeClass, setHardwareInfo };

@@ -16,6 +16,7 @@
 import { $, video } from '../dom.js';
 import { clamp } from '../util.js';
 import { State } from '../state.js';
+import perfProfile from '../../shared/performance-profile.cjs';
 import { projectCanvasSize } from '../project-canvas.js';
 import { Seq } from '../sequence.js';
 import { Media } from '../media.js';
@@ -33,8 +34,16 @@ import { setMediaElementSource } from '../media-intake-engine.js';
 
 const LOOKAHEAD_US = 400e3;        // 播放時往前解到 t+0.4s 即停（淺佇列、省記憶體）
 const MAX_QUEUE   = 24;            // decoder 未輸出佇列上限（decodeQueueSize）
-const MAX_BACKWARD_FRAMES = 45;
-const MAX_TOTAL_FRAMES = 75;
+function currentPerfProfile(){
+  return perfProfile.resolvePerformanceProfile({
+    mode: State?.performanceMode,
+    cpuCount: State?.hardwareInfo?.cpuCount,
+    totalMemBytes: State?.hardwareInfo?.totalMemBytes,
+  });
+}
+function maxBackwardFrames(){ return currentPerfProfile().webCodecsMaxBackward || 45; }
+function maxTotalFrames(){ return currentPerfProfile().webCodecsMaxTotal || 75; }
+function wholeMediaByteLimit(){ return Math.min(WHOLE_MEDIA_BYTE_LIMIT, currentPerfProfile().wholeMediaByteLimit || WHOLE_MEDIA_BYTE_LIMIT); }
 
 /* FPS-SYNC：量化後仍須落在來源 trim-out 之前；固定減一段秒數會跨到前一格。 */
 function clipSourceTargetUs(t, clip){
@@ -71,6 +80,7 @@ let projectFrameRequest = null;
 export function reserveProjectFrame(time) {
   const request = { time, frame: null };
   projectFrameRequest = request;
+  emit('ticker:wake');
   return {
     take() {
       const snapshot = request.frame;
@@ -130,7 +140,7 @@ function demuxCached(url){
       }
       // 退路：整檔抽出（moov 不在檔頭的外來檔／不支援 Range 的來源）
       const resp = await fetch(url, { signal: controller.signal });
-      const ab = await readMediaBytes(resp, WHOLE_MEDIA_BYTE_LIMIT);
+      const ab = await readMediaBytes(resp, wholeMediaByteLimit());
       const r = await demuxFile(ab);
       if(!r.chunks.length) throw new Error('無視訊樣本');
       const keyIdx = [];
@@ -185,12 +195,13 @@ class SourceStream {
       this.dec = new VideoDecoder({
         output: (f)=>{
           if(this._disposed) f.close();
-          else { this.frames.push(f); this._trimFrames(this._targetUs); }
+          else { this.frames.push(f); this._trimFrames(this._targetUs); emit('ticker:wake'); }
         },
-        error: (e)=>{ if(this._disposed) return; console.error('[WC] decoder error:', e && (e.message||e)); this.dispose(); },
+        error: (e)=>{ if(this._disposed) return; console.error('[WC] decoder error:', e && (e.message||e)); this.dispose(); emit('ticker:wake'); },
       });
       this.dec.configure(cfg);
       this.state = 'ready';
+      emit('ticker:wake');
     }catch(e){
       if(this._disposed) return;
       this.dispose();
@@ -220,7 +231,7 @@ class SourceStream {
     // needed: dropping them after feeding their chunks creates a decode hole.
     let bestIdx=-1;
     for(let i=0;i<this.frames.length&&this.frames[i].timestamp<=tUs;i++) bestIdx=i;
-    const count=Math.max(0,bestIdx-MAX_BACKWARD_FRAMES);
+    const count=Math.max(0,bestIdx-maxBackwardFrames());
     for(let i=0;i<count;i++){
       const frame=this.frames.shift();
       this.frameDurations.delete(frame.timestamp);
@@ -261,7 +272,7 @@ class SourceStream {
     // 餵：直到「最後已解 frame」涵蓋 t+lookahead、或 decoder 佇列滿、或檔尾、或位元組還沒到
     let starved = false;
     while(this.fedIdx < cs.length && this.dec.decodeQueueSize < MAX_QUEUE
-      && this.frameDurations.size < MAX_TOTAL_FRAMES){
+      && this.frameDurations.size < maxTotalFrames()){
       const lastOutTs = this.frames.length ? this.frames[this.frames.length-1].timestamp : -1;
       if(lastOutTs >= tUs + LOOKAHEAD_US) break;
       // 串流式：位元組按需抓，尚未到位就這幀先不餵（下一幀再來；期間沿用上一張畫面）
@@ -310,8 +321,21 @@ export const WCPreview = {
   _sourceUse: new Map(),
   _images: new Map(),
   _renderCanvas: null,
+  _lastCompositeSig: '',
+  _needsMoreTicks: false,
   mode: 'off',                  // off|wc|video|black（診斷/驗證用）
   lastPresentedUs: null, lastSrcKey: null,
+
+  needsTick(){
+    if(!this.enabled || !Media.seqOn()) return false;
+    return !!(projectFrameRequest || this._needsMoreTicks);
+  },
+
+  invalidate(){
+    this._lastCompositeSig = '';
+    this._needsMoreTicks = true;
+    emit('ticker:wake');
+  },
 
   _ensure(){
     if(this.canvas) return true;
@@ -353,7 +377,7 @@ export const WCPreview = {
         // 不讓暫時離線的圖片永久失敗，也不保留跨來源／專案的 timer。
         entry.retryAt=performance.now()+Math.min(30000,1000*2**Math.min(attempt,5));
       };
-      image.onload=()=>{if(this._images.get(url)===entry){if(image.naturalWidth>0) entry.state='ready';else failed();}};
+      image.onload=()=>{if(this._images.get(url)===entry){if(image.naturalWidth>0){entry.state='ready';this._lastCompositeSig='';emit('ticker:wake');}else failed();}};
       image.onerror=failed;
       setMediaElementSource(image,url);
     }
@@ -446,14 +470,15 @@ export const WCPreview = {
       // 影片來源可能先被淘汰，但圖片和私有畫布仍保留；卸載序列時一併釋放。
       if(!sequenceOn && (this.sources.size || this._images.size || this._renderCanvas)) this.disposeAll();
       this._setTakeover(false);
-      Media.setWebCodecsComposited(false); this.mode = 'off'; return;
+      Media.setWebCodecsComposited(false); this.mode = 'off'; this._lastCompositeSig = ''; this._needsMoreTicks = false; return;
     }
 
-    // 尺寸同步（wrap 客座尺寸 × dpr）
+    // 尺寸同步（wrap 客座尺寸 × dpr；低配備或高縮放螢幕套用 DPR 上限，截圖仍走 reserveProjectFrame 原解析度）
     const wrap = this.canvas.parentElement;
     const w = wrap.clientWidth, h = wrap.clientHeight;
-    if(!w || !h) return;
-    const dpr = window.devicePixelRatio || 1;
+    if(!w || !h){ this._needsMoreTicks = false; return; }
+    const rawDpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(rawDpr, currentPerfProfile().canvasMaxDpr || rawDpr);
     const bw = Math.round(w*dpr), bh = Math.round(h*dpr);
     const resized = (this.canvas.width !== bw || this.canvas.height !== bh);
     const stage=projectCanvasSize();
@@ -491,7 +516,7 @@ export const WCPreview = {
       ...[...keep].filter(key=>key.startsWith('image:')).map(key=>key.slice(6))]));
     if(directPresenter){
       this._hideCanvas(); this._setTakeover(false);
-      Media.setWebCodecsComposited(false); this.mode=mpv?'mpv':'video'; return;
+      Media.setWebCodecsComposited(false); this.mode=mpv?'mpv':'video'; this._lastCompositeSig=''; this._needsMoreTicks=false; return;
     }
 
     // 第一遍：逐層取得 frame（多軌合成；clipsAt 已由下而上排序）
@@ -543,13 +568,14 @@ export const WCPreview = {
     // 所有作用層的畫格到齊才接管。冷 seek 時只畫下層會讓上層短暫消失；
     // 已接管且尺寸未變則保留上一張完整合成畫格，等缺的層解出後再更新。
     if(readyLayers<requiredLayers && !Media.inGap() && acts.length>0){
+      this._needsMoreTicks = !failedLayer;
       // 尚在等 bytes／bitmap 可保留完整畫格；已失敗則讓回原 presenter，
       // IO 仍能重試，只有完整新畫格到齊後才能重新接管。
       if(!failedLayer && Media.webCodecsTakeover() && !resized){
         Media.setWebCodecsComposited(true); return;
       }
       this._setTakeover(false);
-      this._hideCanvas(); Media.setWebCodecsComposited(false); this.mode='off'; return;
+      this._hideCanvas(); Media.setWebCodecsComposited(false); this.mode='off'; this._lastCompositeSig=''; return;
     }
 
     // 【必須寫死 'block'，不可用 ''】：.preview-canvas 的 CSS 基礎規則就是 display:none，
@@ -557,18 +583,26 @@ export const WCPreview = {
     // 結果兩邊都不見＝黑畫面只剩 HTML 字幕層（v4.33.2 修；此 bug 自 WebCodecs 預覽上線起就在，
     // 因為過去驗證都用 getImageData 讀畫布像素——隱藏的畫布照樣讀得到——所以測不出來）。
     if(Media.inGap() || !acts.length){ // 間隙／無作用層＝黑（mpv 下接管黑幕，gap 機制本就隱藏 mpv）
-      if(resized){this.canvas.width=bw;this.canvas.height=bh;}
-      this.canvas.style.display='block';
-      this.ctx.fillStyle='#000';this.ctx.fillRect(0,0,bw,bh);
+      const gapSig = `black|${bw}x${bh}`;
+      if(resized || this._lastCompositeSig !== gapSig || this.mode !== 'black'){
+        if(resized){this.canvas.width=bw;this.canvas.height=bh;}
+        this.canvas.style.display='block';
+        this.ctx.fillStyle='#000';this.ctx.fillRect(0,0,bw,bh);
+        this._lastCompositeSig = gapSig;
+      }
       Media.setWebCodecsComposited(false);
       this._setTakeover(true);
-      this.mode = 'black'; this.lastPresentedUs = null; return;
+      this.mode = 'black'; this.lastPresentedUs = null; this._needsMoreTicks = false; return;
     }
     if(requiredLayers===0){
-      if(resized){this.canvas.width=bw;this.canvas.height=bh;}
-      this.canvas.style.display='block';
-      this.ctx.fillStyle='#000';this.ctx.fillRect(0,0,bw,bh);
-      this.mode='black'; this.lastPresentedUs=null;
+      const zeroSig = `zero|${t}|${bw}x${bh}|${stage.width}x${stage.height}`;
+      if(resized || this._lastCompositeSig !== zeroSig || this.mode !== 'black' || projectFrameRequest){
+        if(resized){this.canvas.width=bw;this.canvas.height=bh;}
+        this.canvas.style.display='block';
+        this.ctx.fillStyle='#000';this.ctx.fillRect(0,0,bw,bh);
+        this._lastCompositeSig = zeroSig;
+      }
+      this.mode='black'; this.lastPresentedUs=null; this._needsMoreTicks = false;
       Media.setWebCodecsComposited(true,{time:t,...stage,imageIds:plan.mixedImages?plan.images.map(c=>c.id):[],imagesComposited:plan.mixedImages});this._setTakeover(true);
       rememberProjectFrame(t, stage, []);
       Media.reportWebCodecsPresentation?.([t]);
@@ -629,12 +663,14 @@ export const WCPreview = {
     rememberProjectFrame(t, stage, layers);
     if(painted && lastTs != null){
       this.mode = 'wc'; this.lastPresentedUs = lastTs; this.lastSrcKey = lastUrl;
+      this._needsMoreTicks = false;
       Media.reportWebCodecsPresentation?.(presentedTimelineTimes);
     }
     else if(painted){ // 影片全透明而圖片仍可見：完整 stack 已發布，時間由圖片 placement 決定。
       this.mode = 'wc'; this.lastPresentedUs = null;
+      this._needsMoreTicks = false;
       Media.reportWebCodecsPresentation?.([t]);
-    }else{ this.mode = 'black'; this.lastPresentedUs = null; }
+    }else{ this.mode = 'black'; this.lastPresentedUs = null; this._needsMoreTicks = false; }
   },
 
   /* 片段淡入/淡出在**時間軸時間** t 的可見度。image-compositor-engine.js 的
@@ -652,6 +688,8 @@ export const WCPreview = {
     this.sources.clear(); this._sourceUse.clear(); releaseUnusedDemux(new Set());
     for(const entry of this._images.values()){entry.image.onload=null;entry.image.onerror=null;entry.image.src='';}
     this._images.clear();
+    this._lastCompositeSig = '';
+    this._needsMoreTicks = false;
     if(this._renderCanvas){this._renderCanvas.width=0;this._renderCanvas.height=0;this._renderCanvas=null;}
   },
   stats(){

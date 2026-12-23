@@ -3,7 +3,10 @@
    ============================================================================== */
 import OpenCC from 'opencc-js/cn2t';
 
-const toTaiwanTraditional = OpenCC.Converter({ from: 'cn', to: 'twp' });
+let _toTaiwanTraditional = null;
+function getToTaiwanTraditional() {
+  return (_toTaiwanTraditional ||= OpenCC.Converter({ from: 'cn', to: 'twp' }));
+}
 const TOKEN_PATTERN = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu;
 
 export function parseTranscriptLines(transcript) {
@@ -15,7 +18,7 @@ export function parseTranscriptLines(transcript) {
 }
 
 function normalizeToken(value) {
-  return toTaiwanTraditional(String(value ?? '').normalize('NFKC'))
+  return getToTaiwanTraditional()(String(value ?? '').normalize('NFKC'))
     .replace(/’/g, "'")
     .toLocaleLowerCase('en-US');
 }

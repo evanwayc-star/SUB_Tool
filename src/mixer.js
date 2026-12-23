@@ -715,6 +715,7 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
 let _meterStrips=[];
 function renderMixer(){
   const wrap=$('mixerStrips'); if(!wrap)return;
+  if($('mixerPanel')?.classList.contains('show')) emit('ticker:wake');
   cancelVolumeEdits(wrap);
   renderMonitorBar();
   const focusedButton=document.activeElement;
@@ -1149,12 +1150,20 @@ async function mixerAdjustAllDb(deltaInput){
   refreshBusViews();
 }
 
+let _nativeMeterCleared = false;
+
 function updateMeters(){
   const panel=$('mixerPanel');
-  if(!panel||!panel.classList.contains('show')||!_meterStrips.length){ Media.clearNativeMeter?.();return; }
+  if(!panel||!panel.classList.contains('show')||!_meterStrips.length){
+    if(!_nativeMeterCleared){ Media.clearNativeMeter?.(); _nativeMeterCleared=true; }
+    return false;
+  }
+  _nativeMeterCleared=false;
   const now=performance.now();
+
   const interpretation=Media.projectAudioInterpretation({metering:true});
   const samples=new Map();
+  let anyActive=!!Media.playing;
 
   for(const strip of _meterStrips){
     const measured=State.muted?{level:0}:_busLevel(_busRouteStates(interpretation,strip.bus),strip.bus.id,samples);
@@ -1162,14 +1171,25 @@ function updateMeters(){
     if(measured.level===null) strip.level=0;
 
     strip.level = Math.max(maxLevel, (strip.level || 0) * 0.85);
+    if(strip.level < 1e-4) strip.level = 0;
     const db = strip.level > 1e-4 ? 20 * Math.log10(strip.level) : METER_FLOOR_DB;
     const height = meterHeight(db);
 
-    if(strip.mask) strip.mask.style.height = (100 - height) + '%';
+    const nextMask = (100 - height).toFixed(1) + '%';
+    if(strip.mask && strip._lastMask !== nextMask){
+      strip._lastMask = nextMask;
+      strip.mask.style.height = nextMask;
+    }
 
     if(height >= (strip.peakH || 0)){ strip.peakH = height; strip.peakT = now; }
     else if(now - (strip.peakT || 0) > 900){ strip.peakH = Math.max(0, (strip.peakH || 0) - 1.6); }
-    if(strip.peak) strip.peak.style.bottom = strip.peakH + '%';
+    const nextPeak = (strip.peakH || 0).toFixed(1) + '%';
+    if(strip.peak && strip._lastPeak !== nextPeak){
+      strip._lastPeak = nextPeak;
+      strip.peak.style.bottom = nextPeak;
+    }
+
+    if(strip.level > 0 || (strip.peakH || 0) > 0) anyActive = true;
 
     if(maxLevel >= 0.999){
       strip.clipped = true;
@@ -1178,8 +1198,15 @@ function updateMeters(){
 
     if(strip.valEl){
       const dbText = measured.level===null?'—':levelToDbText(maxLevel);
-      strip.valEl.textContent = dbText;
-      strip.valEl.title = measured.reason||'';
+      if(strip._lastDbText !== dbText){
+        strip._lastDbText = dbText;
+        strip.valEl.textContent = dbText;
+      }
+      const nextTitle = measured.reason||'';
+      if(strip._lastTitle !== nextTitle){
+        strip._lastTitle = nextTitle;
+        strip.valEl.title = nextTitle;
+      }
       if(maxLevel >= 0.999){
         strip.valEl.classList.add('is-over');
       }else if(!strip.clipped){
@@ -1187,6 +1214,7 @@ function updateMeters(){
       }
     }
   }
+  return anyActive;
 }
 
 function clearMeterStrips(){ _meterStrips=[]; }

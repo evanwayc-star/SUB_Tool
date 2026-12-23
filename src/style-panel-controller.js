@@ -1,6 +1,6 @@
 import { $ } from './dom.js';
 import { State, cueSuffix, cuesHistorySuffix } from './state.js';
-import { effStyle, styleNumberBounds, STYLE_DEFAULTS, CUE_STYLE_KEYS, screenYToSafeFrameY, safeFrameYToScreenY, getAllPresets, getPresets, getFonts, loadFonts, isBuiltinPresetName, savePresets, styleSnapshot, presetIdentity, capturePresetUpdate } from './substyle.js';
+import { effStyle, styleNumberBounds, STYLE_DEFAULTS, CUE_STYLE_KEYS, screenYToSafeFrameY, safeFrameYToScreenY, getAllPresets, getPresets, getFonts, loadFonts, ensureFontLoaded, isBuiltinPresetName, savePresets, styleSnapshot, presetIdentity, capturePresetUpdate } from './substyle.js';
 import { GEOMETRY_STYLE_KEYS, planCueStyleAssignment, planTrackStyleAssignment } from './subtitle-style-engine.js';
 import { applyCueStylePatch, applyTrackStylePlan, subtitleRow } from './subtitles.js';
 import { History, recordHistory, syncCompareSnapshot } from './history.js';
@@ -487,6 +487,7 @@ let _tsDialDragging = false;
       }
       return;
     }
+    void ensureFontLoaded(e.target.value);
     tsSet('font', e.target.value);
   });
   // 常用樣式庫：存 / 套用 / 管理（跨專案，存 config）

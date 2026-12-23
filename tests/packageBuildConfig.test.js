@@ -190,14 +190,23 @@ describe('Apple Silicon 安裝檔設定', () => {
     ]);
   });
 
-  it('測試版建置會先準備靜態 arm64 工具，再明確要求 unsigned Mac target', () => {
+  it('正式版與測試版 Mac 建置皆先準備靜態 arm64 工具，測試版採 ad-hoc 簽章避免 Apple Silicon 損毀警示', () => {
     expect(packageJson.scripts['native:prepare:mac']).toBe(
       'node scripts/release/prepare-macos-native-binaries.js',
     );
+    expect(packageJson.scripts['dist:mac']).toContain('npm run native:prepare:mac');
+    expect(packageJson.scripts['dist:mac']).toContain('electron-builder --mac --arm64');
+    expect(packageJson.scripts['dist:mac']).not.toContain('mac.identity=');
     expect(packageJson.scripts['dist:mac:test']).toContain('npm run native:prepare:mac');
     expect(packageJson.scripts['dist:mac:test']).toContain('electron-builder --mac --arm64');
-    expect(packageJson.scripts['dist:mac:test']).toContain('mac.identity=null');
-    expect(packageJson.scripts['dist:mac']).toBeUndefined();
+    expect(packageJson.scripts['dist:mac:test']).toContain('mac.identity=-');
+    expect(packageJson.scripts['release:verify-mac']).toBe('node scripts/release/verify-macos-bundle.js');
+    expect(packageJson.build.mac.hardenedRuntime).toBe(true);
+    expect(packageJson.build.mac.binaries).toEqual([
+      'Contents/Resources/card-vision/subtool-card-vision',
+      'Contents/Resources/app.asar.unpacked/electron/ffmpeg/darwin-arm64/ffmpeg',
+      'Contents/Resources/app.asar.unpacked/electron/ffmpeg/darwin-arm64/ffprobe',
+    ]);
     expect(packageJson.devDependencies['ffmpeg-static']).toBe('5.3.0');
     expect(packageJson.devDependencies['@derhuerst/ffprobe-static']).toBe('5.3.0');
   });

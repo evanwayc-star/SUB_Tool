@@ -34,7 +34,7 @@ import { renderNotes } from './notes.js';
 import { normalizeNoteCategory } from './note-categories.js';
 import { emit } from './events.js';
 import { openModal, closeModal, showToast, setStatus } from './ui.js';
-import { getAllPresets, effStyle, trackStyleSnapshot, STYLE_DEFAULTS, isBuiltinPresetName, savePresets, getPresets, loadFonts,
+import { getAllPresets, effStyle, trackStyleSnapshot, STYLE_DEFAULTS, isBuiltinPresetName, savePresets, getPresets, loadFonts, ensureFontLoaded,
   presetIdentity, validPresetList, normalizeStyleRecord, normalizeStyleValue, styleMatchesPreset } from './substyle.js';
 import { ProjectLoadSession } from './project-intake-engine.js';
 import { clearAsrSession } from './speech-recognition-session.js';
@@ -862,7 +862,7 @@ const Project = {
     _lastSavedContent=_projectContentString(_buildProjectData());
   },
   async _checkMissingFonts(data) {
-    await loadFonts();
+    await loadFonts({ eagerOnly: true });
     const requiredFonts = new Set();
     if (Array.isArray(data.tracks) && data.tracks.length > 0) {
       for (const t of data.tracks) {
@@ -876,6 +876,9 @@ const Project = {
       for (const c of data.cues) {
         if (c.style && c.style.font) requiredFonts.add(c.style.font);
       }
+    }
+    for (const font of requiredFonts) {
+      await ensureFontLoaded(font);
     }
     const missing = [];
     for (const font of requiredFonts) {

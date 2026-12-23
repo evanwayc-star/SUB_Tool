@@ -551,8 +551,10 @@ export function capturePresetUpdate(preset){
    匯出（libass）由主程序以 fontsdir 指向同一資料夾 → 預覽＝燒錄同一份字型。 ---- */
 let _fonts = null; // [{name:資料夾名（UI／CSS 用）, file, family:檔案內部家族名（ASS 用）}]
 let _fontsLoading = null;
+let _allFontsLoaded = false;
 let _fontFaces = new Map(); // 只持有本 module 註冊的 face，不能清除其他字型擁有者。
 let _fontMetrics = new Map();
+const _pendingSingleFonts = new Map();
 export let subtitleFontRevision = 0;
 export function getFonts(){ return _fonts || []; }
 
@@ -638,34 +640,108 @@ export function uiFontNameFromAss(name, fonts=getFonts()){
   });
   return found?.name || source;
 }
-export function fontsReady(){ return !_fontsLoading && _fonts !== null; }
-export async function loadFonts(force = false){
+export function fontsReady(){ return !_fontsLoading && _fonts !== null && _allFontsLoaded; }
+export async function loadFonts(forceOrOptions = false){
+  const force = forceOrOptions === true || Boolean(forceOrOptions && typeof forceOrOptions === 'object' && forceOrOptions.force);
+  const eagerOnly = Boolean(forceOrOptions && typeof forceOrOptions === 'object' && forceOrOptions.eagerOnly);
   // Concurrent callers await registration; synchronous ASS callers keep the
   // last complete family mapping until the replacement has finished loading.
   if(_fontsLoading){
     await _fontsLoading;
-    return force ? loadFonts(true) : getFonts();
+    if(force) return loadFonts(true);
+    if(!eagerOnly && !_allFontsLoaded) return loadFonts(false);
+    return getFonts();
   }
-  if(_fonts && !force) return _fonts;
-  _fontsLoading = _loadFontFaces();
+  if(_fonts && !force && (eagerOnly || _allFontsLoaded)) return _fonts;
+  _fontsLoading = _loadFontFaces({ force, eagerOnly });
   try { return await _fontsLoading; }
   finally { _fontsLoading = null; }
 }
 
-async function _loadFontFaces(){
+function _measureCssFontMetrics(name, metrics){
+  if(!metrics) return;
+  try {
+    const context = globalThis.document?.createElement?.('canvas')?.getContext?.('2d');
+    if(context) {
+      context.font = `1000px "${name}"`;
+      const measured = context.measureText('Hg國');
+      if(Number.isFinite(measured.fontBoundingBoxAscent) && Number.isFinite(measured.fontBoundingBoxDescent)) {
+        metrics.cssAscent = measured.fontBoundingBoxAscent / 1000;
+        metrics.cssDescent = measured.fontBoundingBoxDescent / 1000;
+      }
+    }
+  } catch { /* 個別量測失敗以同 face 的已知度量作後援，不污染其他字型。 */ }
+  metrics.cssAscent ??= metrics.ascent;
+  metrics.cssDescent ??= metrics.descent;
+}
+
+export async function ensureFontLoaded(name){
+  const targetName = String(name || '').trim();
+  if(!targetName || _fontFaces.has(targetName)) return true;
+  const entry = getFonts().find(f => f.name === targetName || f.family === targetName);
+  if(!entry) return false;
+  if(_fontFaces.has(entry.name)) return true;
+  if(_pendingSingleFonts.has(entry.name)) return _pendingSingleFonts.get(entry.name);
+  const task = (async () => {
+    try {
+      const DESK = window.subtool;
+      if(!DESK || !DESK.fileURL) return false;
+      const url = await DESK.fileURL(entry.file);
+      const buf = await (await fetch(url)).arrayBuffer();
+      const face = new FontFace(entry.name, buf);
+      await face.load();
+      document.fonts.add(face);
+      const prev = _fontFaces.get(entry.name);
+      if(prev && prev !== face) document.fonts.delete(prev);
+      _fontFaces.set(entry.name, face);
+      const metrics = readFontMetrics(buf);
+      if(metrics){
+        _measureCssFontMetrics(entry.name, metrics);
+        _fontMetrics.set(entry.name, metrics);
+      }
+      if(_fonts && _fonts.every(f => _fontFaces.has(f.name))) _allFontsLoaded = true;
+      subtitleFontRevision++;
+      emit('render:videoSub');
+      emit('mpv:refreshSubs');
+      return true;
+    } catch(e) {
+      console.warn('[fonts] 按需載入失敗（仍可匯出）：' + entry.name, String(e && e.message || e));
+      return false;
+    } finally {
+      _pendingSingleFonts.delete(entry.name);
+    }
+  })();
+  _pendingSingleFonts.set(entry.name, task);
+  return task;
+}
+
+async function _loadFontFaces({ force = false, eagerOnly = false } = {}){
   try{
     const DESK = window.subtool;
-    if(!DESK || !DESK.fontsList) return (_fonts = []);
-    const r = await DESK.fontsList();
-    // 預設字型排第一（主行程給的是資料夾名字典序）；其餘維持原順序。
-    const list = ((r && r.fonts) || []).slice()
-      .sort((a, b) => (b.name === STYLE_DEFAULTS.font) - (a.name === STYLE_DEFAULTS.font));
+    if(!DESK || !DESK.fontsList) { _allFontsLoaded = true; return (_fonts = []); }
+    const list = (!force && _fonts && !eagerOnly)
+      ? _fonts.slice()
+      : (((await DESK.fontsList())?.fonts) || []).slice()
+          .sort((a, b) => (b.name === STYLE_DEFAULTS.font) - (a.name === STYLE_DEFAULTS.font));
+    const eagerTargets = eagerOnly && list.length > 1
+      ? new Set([list.some(f => f.name === STYLE_DEFAULTS.font) ? STYLE_DEFAULTS.font : list[0].name])
+      : null;
     const nextFaces = new Map();
     const nextMetrics = new Map();
     const acceptedFonts = [];
     // 以 FontFace API 直接餵位元組註冊——CSS `@font-face{src:url('file://…')}` 會被
     // Chromium 擋下（"A network error occurred"），即使 webSecurity 關閉亦然。
     for(const f of list){
+      if(!force && _fontFaces.has(f.name)){
+        nextFaces.set(f.name, _fontFaces.get(f.name));
+        if(_fontMetrics.has(f.name)) nextMetrics.set(f.name, { ..._fontMetrics.get(f.name) });
+        acceptedFonts.push(f);
+        continue;
+      }
+      if(eagerTargets && !eagerTargets.has(f.name)){
+        acceptedFonts.push(f);
+        continue;
+      }
       try{
         const url = await DESK.fileURL(f.file);
         const buf = await (await fetch(url)).arrayBuffer();
@@ -697,6 +773,7 @@ async function _loadFontFaces(){
     try { if(nextMetrics.size) context=globalThis.document?.createElement?.('canvas')?.getContext?.('2d'); }
     catch { /* 度量 adapter 不可中斷已載妥 face 的整批發布。 */ }
     for(const [name,metrics] of nextMetrics) {
+      if(metrics.cssAscent !== undefined && metrics.cssDescent !== undefined) continue;
       try {
         if(context) {
           context.font=`1000px "${name}"`;
@@ -713,6 +790,7 @@ async function _loadFontFaces(){
     _fontFaces = nextFaces;
     _fontMetrics = nextMetrics;
     _fonts = acceptedFonts;
+    _allFontsLoaded = !eagerTargets || acceptedFonts.every(f => nextFaces.has(f.name));
     // 同名重匯也會改變字形、度量或 ASS family；等整批發布後才重畫目前字幕。
     subtitleFontRevision++;
     emit('render:videoSub');

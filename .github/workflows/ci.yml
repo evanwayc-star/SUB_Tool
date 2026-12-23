@@ -86,3 +86,28 @@ jobs:
         run: npm run test:ci:portable
       - if: success() || failure()
         run: npm run test:ci:windows
+
+  macos-arm64:
+    name: macOS Apple Silicon 驗證
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Prepare and verify arm64 FFmpeg/FFprobe
+        run: |
+          npm run native:prepare:mac
+          node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
+      - name: Prepare pinned Rust for screen text
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+      - name: Test screen text native engine offline
+        run: npm run test:card-vision
+      - name: Build screen text release engine
+        run: npm run native:prepare:card-vision
+      - run: npm run test:ci:portable
+      - run: npm run build

@@ -34,15 +34,17 @@ describe('Apple Silicon 原生執行檔準備', () => {
           if (path.basename(executable) === 'file') {
             return { status: 0, stdout: 'Mach-O 64-bit executable arm64' };
           }
-          if (args.includes('-filters')) return { status: 0, stdout: ' ... ass ... ' };
+          if (args.includes('-filters')) return { status: 0, stdout: ' ... ass drawtext bwdif tinterlace loudnorm alimiter ... ' };
           if (args.includes('-encoders')) {
-            return { status: 0, stdout: ' libx264 prores_ks pcm_s24le libmp3lame ' };
+            return { status: 0, stdout: ' libx264 h264_videotoolbox prores_ks mpeg2video aac pcm_s24le libmp3lame flac ' };
           }
           if (args.includes('-demuxers')) return { status: 0, stdout: ' ... mxf ... ' };
+          if (args.includes('-muxers')) return { status: 0, stdout: ' ... mxf ... ' };
           return { status: 0, stdout: 'ffprobe version 6.1.1' };
         },
       });
 
+      expect(result.hasVideoToolbox).toBe(true);
       expect(readFileSync(result.ffmpegPath, 'utf8')).toBe('ffmpeg-arm64');
       expect(readFileSync(result.ffprobePath, 'utf8')).toBe('ffprobe-arm64');
       expect(readFileSync(`${result.ffmpegPath}.LICENSE`, 'utf8')).toBe('ffmpeg arm64 license');
@@ -55,6 +57,7 @@ describe('Apple Silicon 原生執行檔準備', () => {
         ['ffmpeg', '-hide_banner', '-filters'],
         ['ffmpeg', '-hide_banner', '-encoders'],
         ['ffmpeg', '-hide_banner', '-demuxers'],
+        ['ffmpeg', '-hide_banner', '-muxers'],
         ['ffprobe', '-version'],
       ]));
     } finally {

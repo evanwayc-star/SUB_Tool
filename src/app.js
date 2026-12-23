@@ -39,14 +39,14 @@ import _logoUrl from './logo.png';
 import { clamp, pad, decodeText, encodeUTF16LE, readFile, pickFile, b64ToBytes, bytesToB64, baseName, escapeHTML } from './util.js';
 import { fmtClock, secToSRT, secToASS, secToEncore, getExactFps, srtToSec, assToSec, encoreToSec, snapTimeToFrame } from './time.js';
 import { SubFormats, splitN } from './formats.js';
-import { $, video, tlScroll, tlLayer, tlTracks, rulerCv, sublist } from './dom.js';
+import { $, isTextEntry, video, tlScroll, tlLayer, tlTracks, rulerCv, sublist } from './dom.js';
 import { createCommands } from './commands.js';
 import { renderPointerSeekControl, requestPointerSeek, timeToX, xToTime, snapTargets, snapVal, cueNeighborBounds } from './timeline-interaction-engine.js';
 import { getAsrSession, onAsrSessionChange } from './speech-recognition-session.js';
 import { getScreenTextSession, onScreenTextSessionChange } from './screen-text-session.js';
 import { initSceneCutPanel, renderSceneCutPanel } from './scene-cut-panel.js';
 import { togglePanel, bindOverlayDrag, bindOverlayResize, createViewportLayoutSync, keepPanelInViewport, renderQueueMonitorIndicator, renderAsrIndicator, bindScreenTextIndicator, renderProjectIdentity, renderCurrentTimecode, bindAudioEffectStatusView } from './ui.js';
-import { State, syncTrackCount, FPS_SET, snapFps, setFps, ensureTrackCount, trackVisible, videoTrackVisible, newId, DESK, IS_DESKTOP, isSel, cueSuffix, loadConfig, saveConfig, loadKeys, saveKeys, clearSelection, setSelection, deselect } from './state.js';
+import { State, syncTrackCount, FPS_SET, snapFps, setFps, ensureTrackCount, trackVisible, videoTrackVisible, newId, DESK, IS_DESKTOP, isSel, cueSuffix, loadConfig, saveConfig, loadKeys, saveKeys, clearSelection, setSelection, deselect, syncPerformanceModeClass, setHardwareInfo, getPerformanceProfile } from './state.js';
 import { Media, Wave } from './media.js';
 import { bindMediaIntakeView, handleMediaIntakeProgress } from './media-intake-view.js';
 import { refreshAudioNormalizerDialog } from './audio-normalizer-dialog.js';
@@ -58,7 +58,7 @@ import { renderSubList, renderCheckPanel, renderSubRow, selectCue, selectCueSing
 import { addCue, addCueRelative, deleteCue, sortCues, trimTrackSpaces, snapAllCuesToFrames, hasActiveCueEdit } from './subtitle-model.js';
 import { searchUpdate, searchNav, searchReplace, searchSelectAll, setSelectCueHandler } from './subtitle-search.js';
 import { initRecentProjects } from './recent-projects.js';
-import { setIn, setOut, nudge, stepBoundary } from './keyboard.js';
+import { activeModal, setIn, setOut, nudge, stepBoundary, dispatchWorkspaceAction } from './keyboard.js';
 import { Project, isProjectDirty } from './project.js';
 import { Seq } from './sequence.js';
 import { showCtx, hideCtx, showCueMenu, showPlayerMenu } from './menus.js';
@@ -99,11 +99,12 @@ video.addEventListener('progress',()=>previewStatusView.update());
 /* app.js 為協調層：訂閱各模組發送的事件並呼叫對應的渲染/指令函式。
    各模組只 emit、不再反向 import app.js，藉此切斷雙向相依。
    （函式宣告會被 hoist，於此處註冊安全；emit 為同步呼叫，語意不變。） */
-on('render:all', ()=>{ renderAll(); renderSceneCutPanel(); });
+on('render:all', ()=>{ renderAll(); renderSceneCutPanel(); wakeAppTicker(); });
 on('render:exportRange', renderExportRange);
-on('project:identity', identity => { renderProjectIdentity(identity); renderSceneCutPanel(); });
+on('project:identity', identity => { renderProjectIdentity(identity); renderSceneCutPanel(); wakeAppTicker(); });
 renderProjectIdentity(Project.identity());
-on('render:videoSub', renderVideoSub);
+on('render:videoSub', (...args) => { renderVideoSub(...args); wakeAppTicker(); });
+on('ticker:wake', () => wakeAppTicker());
 on('render:listTrackSel', renderListTrackSel);
 on('render:trackStyle', StylePanelController.renderTrackStyle); // 換選取字幕 → 樣式面板換對象（v4.31）
 /* ── 以下四條原本【只有發送端、沒有訂閱者】────────────────────────────
@@ -119,7 +120,7 @@ on('render:searchHighlights', refreshSearchHighlights);
 on('render:searchCount', updateSearchCount);
 on('render:selection', refreshSelectionUI);
 on('render:checkPanel', renderCheckPanel);
-on('timeline:invalidate', drawTimeline); // 軌道 metadata 交易只發事件，不反向 import renderer
+on('timeline:invalidate', ()=>{ drawTimeline(); wakeAppTicker(); }); // 軌道 metadata 交易只發事件，不反向 import renderer
 on('selection:clipCleared', ()=>{ const el=$('stSel'); if(el) el.textContent=''; });
 on('playhead:ensure', ensurePlayheadVisible);
 on('duration:known', onDurationKnown);
@@ -136,7 +137,7 @@ on('note:selectInPanel', n => focusNoteInPanel(n, { open: false }));
 on('cue:openEdit', StylePanelController.openCueEditModal);
 on('action', doAction);
 // 原生視窗讓位／回歸時，來源提示也須改讀目前可見的 presenter。
-on('mpv:sync', ()=>{_syncMpvPanel();updatePreviewViews();});
+on('mpv:sync', ()=>{_syncMpvPanel();updatePreviewViews();wakeAppTicker();});
 on('history:record', recordHistory); // 供 media.js 等低階模組記錄歷史（避免 media→history 循環相依）
 on('history:inspect', target => {
   if (!target) return;
@@ -343,6 +344,7 @@ function markActiveRow(id){
 video.addEventListener('play',()=>{
   Media.playing=true;
   $('playBtn').textContent='⏸';
+  wakeAppTicker();
   // 播放中不要取消目前選擇的字幕
 });
 video.addEventListener('pause',()=>{
@@ -353,8 +355,8 @@ video.addEventListener('pause',()=>{
   renderTimecodeWatermark(t);
   updatePlayhead();
 });
-video.addEventListener('seeked',()=>{updatePlayhead();renderVideoSub();updateNoteActive(Media.displayTime());});
-window.addEventListener('mpv:seeked',e=>{updatePlayhead();renderVideoSub();updateNoteActive(e.detail);});
+video.addEventListener('seeked',()=>{updatePlayhead();renderVideoSub();updateNoteActive(Media.displayTime());wakeAppTicker();});
+window.addEventListener('mpv:seeked',e=>{updatePlayhead();renderVideoSub();updateNoteActive(e.detail);wakeAppTicker();});
 video.addEventListener('ended',()=>{
   // 間隙與純音訊的時間軸由虛擬時鐘驅動，舊影片晚到的 ended 不得停掉外音。
   // 真正發生在 presentation 等待中的 ended 仍交給 session 裁定並取消該工作。
@@ -922,6 +924,20 @@ let _lastCurTcStr = ''; // 記錄上一影格渲染之時碼字串，確保換�
  *    徹底消除過去依賴 HTML5 video timeupdate（每秒僅 4 次）造成的時間碼頓挫跳動感。
  * 3. seekBar 進度條隨播放即時滑動，保持與時間軸播放頭完全同步。
  */
+let _rafCallback = null;
+let _lastMeterRafAt = 0;
+let _lastMetersActive = false;
+function _runAppRaf() {
+  _rafId = null;
+  if (!_rafCallback) return;
+  rafLoop(_rafCallback);
+}
+
+function wakeAppTicker() {
+  if (_rafId !== null || !_rafCallback) return;
+  _rafId = requestAnimationFrame(_runAppRaf);
+}
+
 function rafLoop(renderVideoSubCallback) {
   if (Media.playing) {
     Media.seqTick();
@@ -962,17 +978,29 @@ function rafLoop(renderVideoSubCallback) {
   }
   try { WCPreview.tick(); } catch (e) {}
   try { Media.applyPreviewFade(); } catch (e) {}
-  updateMeters();
-  _rafId = requestAnimationFrame(() => rafLoop(renderVideoSubCallback));
+  const now = performance.now();
+  const meterInterval = getPerformanceProfile().meterIntervalMs || 33;
+  if (now - _lastMeterRafAt >= meterInterval) {
+    _lastMeterRafAt = now;
+    _lastMetersActive = !!updateMeters();
+  }
+  if (Media.playing || WCPreview.needsTick?.() || _lastMetersActive) {
+    _rafId = requestAnimationFrame(_runAppRaf);
+  }
 }
 
 function startAppTicker(renderVideoSubCallback) {
-  if (_rafId) cancelAnimationFrame(_rafId);
-  _rafId = requestAnimationFrame(() => rafLoop(renderVideoSubCallback));
+  _rafCallback = renderVideoSubCallback;
+  if (_rafId !== null) {
+    cancelAnimationFrame(_rafId);
+    _rafId = null;
+  }
+  wakeAppTicker();
 }
 
 async function init(){
   await loadConfig();
+  syncPerformanceModeClass();
   previewStatusView.update();
   proxyStatusView.update();
   await loadKeys();
@@ -988,8 +1016,8 @@ async function init(){
   initMediaView(); initExtras(); initRecentProjects(); applyAriaLabels();
   renderAll(); layoutTimeline(); drawTimeline(); startAppTicker(renderVideoSub);
   loadPresets().then(()=>StylePanelController.renderTrackStyle()).catch(()=>{}); // v4.23 常用樣式庫（config 持久化）
-  // v4.25.4 字幕字型：掃 <專案根>/font/ → 注入 @font-face → 填字型下拉（預覽與匯出同一份字型）
-  loadFonts().then(fonts=>{
+  // v4.25.4 字幕字型：啟動先載預設字型，其餘字型清單即時可選、用到時再按需載入 FontFace（省低配備啟動 I/O 與常駐記憶體）
+  loadFonts({ eagerOnly: true }).then(fonts=>{
     const sel=$('tsFont'); if(!sel) return;
     const cur=sel.value;
     let html = '';
@@ -1039,6 +1067,7 @@ async function initDesktop(){
   viewportLayoutSync.schedule({ timeline:true, video:true });
   try{
     const s=await desktopStatus;
+    setHardwareInfo(s);
     const eng=$('stEngine');
     const renderEngine = s => {
       if(!eng)return;
@@ -1214,6 +1243,24 @@ async function initDesktop(){
     });
   }
   if (DESK.onCompareClosed) DESK.onCompareClosed(() => closeSubtitleCompareSession());
+  if (DESK.onMacEditAction) {
+    const WORKSPACE_MAC_EDIT_MAP = {
+      undo: 'undo',
+      redo: 'redo',
+      copy: 'copy_cues',
+      paste: 'paste_cues',
+      selectAll: 'select_all',
+    };
+    DESK.onMacEditAction(action => {
+      const active = document.activeElement;
+      if (activeModal() || (active && (isTextEntry(active) || active.tagName === 'TEXTAREA'))) {
+        void DESK.performNativeEdit?.(action);
+        return;
+      }
+      const mapped = WORKSPACE_MAC_EDIT_MAP[action];
+      if (mapped) dispatchWorkspaceAction(mapped, {});
+    });
+  }
   if (DESK.onAppRequestClose) {
     DESK.onAppRequestClose(() => {
       if (isProjectDirty()) {

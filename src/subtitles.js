@@ -986,7 +986,7 @@ function refreshSelectionUI(opts={}){
     };
     requestAnimationFrame(reconcile);
   }
-  renderCueBlocks();
+  renderCueBlocks({ selectionOnly: true });
   updateTlSel();
   emit('render:trackStyle'); 
 }

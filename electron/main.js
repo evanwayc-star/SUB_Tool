@@ -7,7 +7,8 @@
 /* SUB Tool — Electron 主程序
    提供：原生檔案對話框、平台原生 ffmpeg/ffprobe（MXF 轉檔、多音軌抽取、波形）、
          專案/字幕直接讀寫磁碟。前端沿用同一份 index.html。 */
-const { app, BrowserWindow, ipcMain, dialog, protocol, session, webContents, screen, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, protocol, session, webContents, screen, safeStorage } = require('electron');
+const { ALLOWED_NATIVE_EDIT_ACTIONS, installMacApplicationMenu } = require('./macos-menu');
 const { runNativeFileDialogChildMode, createNativeFileDialogRunner } = require('./native-file-dialog');
 const IS_DIALOG_HELPER = runNativeFileDialogChildMode({ app, BrowserWindow, dialog });
 const path = require('path');
@@ -39,6 +40,7 @@ const { fileCommitCoordinator } = require('./file-commit-coordinator');
 const { createScreenshotOutput } = require('./screenshot-output');
 
 const { createIpcGuards, expectedExportExtension, mergeRendererConfig } = require('./ipc-guards');
+const { resolvePerformanceProfile } = require('../shared/performance-profile.cjs');
 const { createExportQueue, createExportAdmission, JOB_STATUS, reservesOutput, isRetryable, isLiveWork } = require('./export-queue');
 const { requestQueueConfirmation } = require('./queue-confirmation');
 const { createMpvHost } = require('./mpv-host');
@@ -91,6 +93,7 @@ app.commandLine?.appendSwitch?.('enable-blink-features', 'AudioVideoTracks');
 let mainWin = null;
 let _allowMainWindowClose = false;
 let _allowQueueWindowClose = false;
+let _quitAfterMainClose = false;
 let _isAppQuitting = false;
 let _mainHiddenForQueue = false;
 let _quitReady = false;
@@ -105,8 +108,13 @@ function prepareApplicationSharedLeaseRoot() {
   if (!IS_TRANSPORT_ACCEPTANCE) return ExportLease.prepareSharedLeaseRoot(app.getPath('appData'));
   const explicitProfile = app.commandLine.getSwitchValue('user-data-dir');
   const profile = app.getPath('userData');
-  const key = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
-  if (!explicitProfile || key(explicitProfile) !== key(profile)) {
+  const canonical = value => {
+    const resolved = path.resolve(value);
+    let real = resolved;
+    try { real = fs.realpathSync.native(resolved); } catch {}
+    return process.platform === 'win32' ? real.toLowerCase() : real;
+  };
+  if (!explicitProfile || canonical(explicitProfile) !== canonical(profile)) {
     throw new Error('桌面驗收缺少明確隔離的 userData 目錄，無法建立共用鎖');
   }
   return ExportLease.prepareAcceptanceSharedLeaseRoot(profile);
@@ -218,6 +226,7 @@ function createWindow() {
   win.on('maximize', reapplyMpv);
   win.on('unmaximize', reapplyMpv);
   win.on('restore', () => { mpvHost.showForParentRestore(); });
+  win.on('focus', () => { _quitAfterMainClose = false; });
   win.on('close', (e) => {
     if (!_allowMainWindowClose && !_isAppQuitting && !win.webContents.isDestroyed()) {
       e.preventDefault();
@@ -278,7 +287,12 @@ function isMainWindowSender(event) {
 }
 
 ipcMain.handle('app:close', () => {
-  if (!mainWin || mainWin.isDestroyed()) return false;
+  const shouldQuit = _quitAfterMainClose;
+  _quitAfterMainClose = false;
+  if (!mainWin || mainWin.isDestroyed()) {
+    if (shouldQuit) app.quit();
+    return false;
+  }
   // 監控視窗還在時保留 renderer 與未儲存專案，只隱藏主視窗；監控視窗可再叫回來。
   if (queueWin && !queueWin.isDestroyed()) return hideMainWindow();
   /* 還有工作正在轉檔時不結束程式：關閉主視窗會一路走到 app.quit() →
@@ -291,6 +305,7 @@ ipcMain.handle('app:close', () => {
   }
   _allowMainWindowClose = true;
   try { mainWin.close(); } finally { _allowMainWindowClose = false; }
+  if (shouldQuit && process.platform === 'darwin') app.quit();
   return true;
 });
 
@@ -301,6 +316,13 @@ ipcMain.handle('app:minimize', event => {
 });
 
 ipcMain.handle('app:showMainWindow', () => showMainWindow());
+
+ipcMain.handle('app:native-edit', (event, action) => {
+  if (!isMainWindowSender(event) || !ALLOWED_NATIVE_EDIT_ACTIONS.includes(action)) return false;
+  if (typeof event.sender[action] !== 'function') return false;
+  event.sender[action]();
+  return true;
+});
 
 async function deliverExternalProjectOpen(projectPath) {
   if (!projectOpenReady || !mainWin || mainWin.isDestroyed()) {
@@ -374,6 +396,32 @@ if (!IS_DIALOG_HELPER && !gotTheLock) {
     }
     void ensureVideoEncoder();
     try { QueueManager.restoreJobs(); } catch (e) { console.error('[Queue] 無法恢復匯出佇列：', e); }
+    installMacApplicationMenu({
+      Menu,
+      appName: 'SUB Tool',
+      isDev: process.argv.includes('--dev'),
+      onRequestQuit: () => {
+        if (mainWin && !mainWin.isDestroyed() && !_mainHiddenForQueue) {
+          _quitAfterMainClose = true;
+          mainWin.close();
+          return;
+        }
+        if (queueWin && !queueWin.isDestroyed()) {
+          queueWin.close();
+          return;
+        }
+        app.quit();
+      },
+      onEditAction: (action, focusedWin) => {
+        if (focusedWin && !focusedWin.isDestroyed() && focusedWin === mainWin) {
+          safeWinSend(mainWin, 'app:mac-edit-action', action);
+          return;
+        }
+        if (focusedWin && !focusedWin.isDestroyed() && ALLOWED_NATIVE_EDIT_ACTIONS.includes(action)) {
+          focusedWin.webContents?.[action]?.();
+        }
+      },
+    });
     createWindow();
     showExportRecoveryWarnings(recoveryWarnings);
     app.on('activate', () => { showMainWindow(); });
@@ -527,12 +575,19 @@ ipcMain.handle('ffmpeg:stopExport', (event, requestedJobId) => {
   const latestJobId = activeJobIds[activeJobIds.length - 1];
   return latestJobId ? QueueManager.stopJob(latestJobId) : false;
 });
-ipcMain.handle('app:status', async (_event, waitForEncoder) => ({
-  isDesktop: true, ffmpeg: !!FFMPEG, ffprobe: !!FFPROBE,
-  ffmpegPath: FFMPEG, ffprobePath: FFPROBE, venc: waitForEncoder === true ? await ensureVideoEncoder() : VENC,
-  platform: process.platform, arch: process.arch,
-  ffmpegDetection: FFMPEG_DETECTION, ffprobeDetection: FFPROBE_DETECTION,
-}));
+ipcMain.handle('app:status', async (_event, waitForEncoder) => {
+  const perf = currentPerformanceProfile();
+  return {
+    isDesktop: true, ffmpeg: !!FFMPEG, ffprobe: !!FFPROBE,
+    ffmpegPath: FFMPEG, ffprobePath: FFPROBE, venc: waitForEncoder === true ? await ensureVideoEncoder() : VENC,
+    platform: process.platform, arch: process.arch,
+    cpuCount: os.cpus().length,
+    totalMemBytes: os.totalmem(),
+    performanceMode: perf.mode,
+    lowSpec: perf.lowSpec,
+    ffmpegDetection: FFMPEG_DETECTION, ffprobeDetection: FFPROBE_DETECTION,
+  };
+});
 
 const processMonitor = createProcessMonitor({
   getAppMetrics: () => app.getAppMetrics(),
@@ -1185,6 +1240,7 @@ const mediaIntakeRuntime = createMediaIntakeRuntime({
   allowSidecarCache: !IS_TRANSPORT_ACCEPTANCE,
   fileAuthority,
   ffmpegExecution,
+  getPerformanceProfile: () => (typeof currentPerformanceProfile === 'function' ? currentPerformanceProfile() : null),
   getEncoder: () => VENC,
   readyEncoder: ensureVideoEncoder,
   describeVideo: async src => (await mediaProbe.describe(src,{reusePreview:true})).video,
@@ -1263,6 +1319,7 @@ const vocalWaveformRuntime = createVocalWaveformRuntime({
 });
 const sceneCutRuntime = createSceneCutRuntime({
   getFFmpegPath: () => FFMPEG,
+  getPerformanceProfile: () => (typeof currentPerformanceProfile === 'function' ? currentPerformanceProfile() : null),
   fingerprintSource: motherSourceFingerprint,
   withEffectCache: IS_TRANSPORT_ACCEPTANCE ? null : (src, work) => mediaIntakeRuntime.withAudioEffectCache(src, work),
   probe: (source, options) => {
@@ -1936,7 +1993,7 @@ ipcMain.handle('ffmpeg:proxy', async (e, { path: src, duration }) => {
   return mediaIntakeRuntime.produceTemporaryFile(tmpPath('mp4'), async (out, owner) => {
     const [description] = await Promise.all([mediaProbe.describe(src), VENC || ensureVideoEncoder()]);
     const video = description.video;
-    const args = buildIngestArgs({ src, needsProxy: true, proxyPath: out, encoder: VENC, isStream: false, video });
+    const args = buildIngestArgs({ src, needsProxy: true, proxyPath: out, encoder: VENC, isStream: false, video, performanceProfile: typeof currentPerformanceProfile === 'function' ? currentPerformanceProfile() : null });
     // faststart reopens the output by name and corrupts a seekable fd: output;
     // this legacy IPC returns only after completion, unlike streamIngest.
     const faststart = args.lastIndexOf('-movflags');
@@ -2372,6 +2429,16 @@ function getConfigPath() {
 
 const settingsFile = createSettingsFile({ filePath: getConfigPath });
 
+function currentPerformanceProfile() {
+  let mode = 'auto';
+  try { mode = settingsFile.read()?.performanceMode || 'auto'; } catch {}
+  return resolvePerformanceProfile({
+    mode,
+    cpuCount: os.cpus().length,
+    totalMemBytes: os.totalmem(),
+  });
+}
+
 ipcMain.handle('config:load', () => {
   try {
     return settingsFile.read();
@@ -2614,6 +2681,7 @@ const mpvHost = createMpvHost({
     if (!mediaProbe) throw new Error('找不到 ffprobe');
     return mediaProbe.describe(source);
   },
+  getPerformanceProfile: () => (typeof currentPerformanceProfile === 'function' ? currentPerformanceProfile() : null),
   onEvent: message => safeWinSend(mainWin, 'mpv:event', message),
   log: (...args) => console.error(...args),
 });

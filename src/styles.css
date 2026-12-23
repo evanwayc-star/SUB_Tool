@@ -714,8 +714,8 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
   animation: audioPulse 1.2s ease-in-out infinite !important;
 }
 @keyframes audioPulse {
-  0%, 100% { box-shadow: inset 0 0 0 1.5px rgba(56,189,248,0.7), 0 0 10px rgba(56,189,248,0.35); }
-  50% { box-shadow: inset 0 0 0 2px rgba(56,189,248,1), 0 0 20px rgba(56,189,248,0.75); }
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
 }
 @keyframes fxSpin {
   from { transform: rotate(0deg); }
@@ -3137,3 +3137,11 @@ button.icon.sub-active .scene-cut-badge{background:rgba(13,16,23,.82);border-col
 .sc-hover-tag.is-prev{background:rgba(29,78,216,.86);color:#eff6ff;border:1px solid rgba(147,197,253,.35)}
 .sc-hover-tag.is-curr{background:rgba(185,28,28,.88);color:#fef2f2;border:1px solid rgba(252,165,165,.35)}
 .sc-hover-tc{font-family:"JetBrains Mono","Cascadia Mono",Consolas,monospace;font-variant-numeric:tabular-nums;opacity:.95}
+.settings-perf-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 18px;border-bottom:1px solid var(--border);background:var(--panel2)}
+.settings-perf-label{font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap}
+.settings-perf-bar select{height:28px;padding:0 8px;border-radius:6px;border:1px solid var(--border2);background:var(--bg);color:var(--text);font-family:inherit;font-size:12.5px}
+.settings-perf-summary{font-size:12px;color:var(--text-dim);margin-left:auto}
+body.low-spec .menubar::before{backdrop-filter:none;background:rgba(13,16,23,0.98)}
+body.low-spec .sc-hover-tag{backdrop-filter:none}
+body.low-spec .sc-hover-card,body.low-spec .modal{box-shadow:0 4px 12px rgba(0,0,0,.45)}
+body.low-spec *{transition-duration:0s!important}
