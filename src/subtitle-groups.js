@@ -19,6 +19,7 @@ import audioGroups from '../shared/audio-groups.cjs';
 const {
   audioLanguageInfo,
   audioLanguageLabel,
+  subtitleLanguageLabel,
   normalizeAudioLanguage,
 } = audioGroups;
 
@@ -301,7 +302,7 @@ export function buildSubtitleGroups(tracks) {
   });
 
   const groups = [...groupMap.values()].map(grp => {
-    const subLabel = grp.subtitleLanguage ? audioLanguageLabel(grp.subtitleLanguage) : '';
+    const subLabel = grp.subtitleLanguage ? subtitleLanguageLabel(grp.subtitleLanguage) : '';
     const audLabel = grp.audioLanguage ? audioLanguageLabel(grp.audioLanguage) : '';
     let metaLabel = '';
     if (audLabel) metaLabel = `${audLabel}音`;

@@ -39,9 +39,11 @@ import {
 import audioGroups from '../shared/audio-groups.cjs';
 
 const {
+  SUBTITLE_LANGUAGES,
   AUDIO_LANGUAGES,
   audioLanguageInfo,
   audioLanguageLabel,
+  subtitleLanguageLabel,
   normalizeAudioLanguage,
   uiChannelLabels,
   sourceChannelGroupLabel,
@@ -363,7 +365,7 @@ function openSubtitleTrackLanguagePicker(meta){
   if(!meta) return;
   const parsed=parseSubtitleTrackName(meta.name||'');
   const curLang=normalizeAudioLanguage(meta.language||'');
-  const isPresetLang=AUDIO_LANGUAGES.some(l=>l.code===curLang);
+  const isPresetSubLang=SUBTITLE_LANGUAGES.some(l=>l.code===curLang);
   const curAudioLang=normalizeAudioLanguage(meta.audioLanguage||'');
   const isPresetAudioLang=AUDIO_LANGUAGES.some(l=>l.code===curAudioLang);
   const { groups:existingGroups } = buildSubtitleGroups(State.tracks);
@@ -372,14 +374,24 @@ function openSubtitleTrackLanguagePicker(meta){
   const curGroupVal=!hasExplicitGroup ? '__auto__'
     : meta.group==='' ? '__none__'
       : existingNames.includes(meta.group) ? `grp:${meta.group}` : '__custom__';
-  const mkLangOpts=(cur,isPreset,autoLabel)=>{
+  const mkSubLangOpts=(cur,autoLabel)=>{
+    const head=`<option value=""${!cur?' selected':''}>${escapeHTML(autoLabel)}</option>`;
+    const rest=SUBTITLE_LANGUAGES.map(l=>
+      `<option value="${escapeHTML(l.code)}"${l.code===cur?' selected':''}>${escapeHTML(l.label)}</option>`
+    ).join('');
+    const legacy=cur && !isPresetSubLang
+      ? `<option value="${escapeHTML(cur)}" selected>${escapeHTML(subtitleLanguageLabel(cur)||cur)}</option>`
+      : '';
+    return head+rest+legacy;
+  };
+  const mkAudioLangOpts=(cur,isPreset,autoLabel)=>{
     const head=`<option value=""${!cur?' selected':''}>${escapeHTML(autoLabel)}</option>`;
     const rest=AUDIO_LANGUAGES.filter(l=>l.code).map(l=>
-      `<option value="${escapeHTML(l.code)}"${l.code===cur?' selected':''}>${escapeHTML(l.label)}${l.code!==l.label?` (${l.code})`:''}</option>`
+      `<option value="${escapeHTML(l.code)}"${l.code===cur?' selected':''}>${escapeHTML(l.label)}</option>`
     ).join('');
-    return head+rest+`<option value="__custom__"${cur&&!isPreset?' selected':''}>自訂語言代碼／名稱…</option>`;
+    return head+rest+`<option value="__custom__"${cur&&!isPreset?' selected':''}>其他自己標注…</option>`;
   };
-  const autoSubHint=parsed.subtitleLanguage?`自動（依軌名：${audioLanguageLabel(parsed.subtitleLanguage)}）`:'自動／未指定';
+  const autoSubHint=parsed.subtitleLanguage?`自動（依軌名：${subtitleLanguageLabel(parsed.subtitleLanguage)}）`:'自動／未指定';
   const autoAudHint=parsed.audioLanguage?`自動（依軌名：${audioLanguageLabel(parsed.audioLanguage)}音）`:'自動（同字幕語言）';
   const autoGrpHint=parsed.group?`自動依軌名歸組（${parsed.group}）`:'自動依軌名歸組（目前未歸組）';
   const grpOpts=[
@@ -400,19 +412,15 @@ function openSubtitleTrackLanguagePicker(meta){
       </div>
       <div class="dlg-field">
         <label for="subTrackLangSel">字幕文字語言</label>
-        <select id="subTrackLangSel">${mkLangOpts(curLang,isPresetLang,autoSubHint)}</select>
-      </div>
-      <div class="dlg-field" id="subTrackLangCustomWrap" style="${curLang&&!isPresetLang?'':'display:none'}">
-        <label for="subTrackLangCustom">自訂字幕語言名稱或代碼</label>
-        <input id="subTrackLangCustom" type="text" value="${escapeHTML(curLang&&!isPresetLang?curLang:'')}" placeholder="例：法語、德語、印尼語">
+        <select id="subTrackLangSel">${mkSubLangOpts(curLang,autoSubHint)}</select>
       </div>
       <div class="dlg-field">
         <label for="subTrackAudLangSel">對應發音語言（監聽跟隨／多語交付配對音軌用）</label>
-        <select id="subTrackAudLangSel">${mkLangOpts(curAudioLang,isPresetAudioLang,autoAudHint)}</select>
+        <select id="subTrackAudLangSel">${mkAudioLangOpts(curAudioLang,isPresetAudioLang,autoAudHint)}</select>
       </div>
       <div class="dlg-field" id="subTrackAudLangCustomWrap" style="${curAudioLang&&!isPresetAudioLang?'':'display:none'}">
-        <label for="subTrackAudLangCustom">自訂發音語言名稱或代碼</label>
-        <input id="subTrackAudLangCustom" type="text" value="${escapeHTML(curAudioLang&&!isPresetAudioLang?curAudioLang:'')}" placeholder="例：英語、粵語、日語">
+        <label for="subTrackAudLangCustom">其他發音語言（自行標注）</label>
+        <input id="subTrackAudLangCustom" type="text" value="${escapeHTML(curAudioLang&&!isPresetAudioLang?(audioLanguageLabel(curAudioLang)||curAudioLang):'')}" placeholder="例：日語、韓語、臺語、法語">
       </div>
       <p class="dlg-hint">命名如 <code>CH_國語_對白01</code>、<code>CH_英語_字卡01</code>、<code>EN_英語_歌詞01</code> 會自動歸組並辨識發音語言；亦可於此手動指定。</p>
     </div>`,
@@ -421,12 +429,9 @@ function openSubtitleTrackLanguagePicker(meta){
         const grpSel=document.getElementById('subTrackGrpSel');
         const grpCustom=document.getElementById('subTrackGrpCustom');
         const sel=document.getElementById('subTrackLangSel');
-        const custom=document.getElementById('subTrackLangCustom');
         const audSel=document.getElementById('subTrackAudLangSel');
         const audCustom=document.getElementById('subTrackAudLangCustom');
-        const nextLang=sel?.value==='__custom__'
-          ? normalizeAudioLanguage(custom?.value||'')
-          : normalizeAudioLanguage(sel?.value||'');
+        const nextLang=normalizeAudioLanguage(sel?.value||'');
         const nextAudLang=audSel?.value==='__custom__'
           ? normalizeAudioLanguage(audCustom?.value||'')
           : normalizeAudioLanguage(audSel?.value||'');
@@ -456,7 +461,6 @@ function openSubtitleTrackLanguagePicker(meta){
       sel?.addEventListener('change',()=>{ if(wrap) wrap.style.display=sel.value==='__custom__'?'':'none'; });
     };
     bindToggle('subTrackGrpSel','subTrackGrpCustomWrap');
-    bindToggle('subTrackLangSel','subTrackLangCustomWrap');
     bindToggle('subTrackAudLangSel','subTrackAudLangCustomWrap');
   },0);
 }
@@ -1058,9 +1062,9 @@ function renderTrackRows(){
       const resolvedMeta=resolveSubtitleTrackMeta(meta);
       const badgeLangCode=resolvedMeta.audioLanguage || resolvedMeta.subtitleLanguage || '';
       const langInfo=badgeLangCode?audioLanguageInfo(badgeLangCode):null;
-      const subLabel=resolvedMeta.subtitleLanguage?audioLanguageLabel(resolvedMeta.subtitleLanguage):'';
+      const subLabel=resolvedMeta.subtitleLanguage?subtitleLanguageLabel(resolvedMeta.subtitleLanguage):'';
       const audLabel=resolvedMeta.audioLanguage?audioLanguageLabel(resolvedMeta.audioLanguage):'';
-      const badgeText=audLabel && subLabel && audLabel!==subLabel
+      const badgeText=audLabel && subLabel && resolvedMeta.audioLanguage!==resolvedMeta.subtitleLanguage
         ? `${subLabel.slice(0,1)}/${audLabel.slice(0,1)}音`
         : (audLabel || subLabel);
       const langTitle=badgeText

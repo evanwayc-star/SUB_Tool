@@ -31,12 +31,32 @@ const {
   defaultAudioGroupName,
   defaultLayoutForRole,
   formatAudioGroupName,
+  normalizeAudioLanguage,
   normalizeGroupRole,
   uiChannelLabels,
   inferSourceGroupsFromMap,
   buildSourceGroupsFromPreset,
   sourceChannelGroupLabel,
 } = audioGroups;
+
+const PRESET_AUDIO_LANG_CODES = new Set(AUDIO_LANGUAGES.map(l => l.code));
+function isCustomAudioLang(lang){
+  const code = String(lang || '').trim();
+  return !!code && code !== 'zxx' && !PRESET_AUDIO_LANG_CODES.has(code);
+}
+function audioLangOptionsHtml(language){
+  const cur = String(language || '').trim();
+  const isCustom = isCustomAudioLang(cur);
+  const selectedVal = cur === 'zxx' ? '' : (isCustom ? '__custom__' : cur);
+  return AUDIO_LANGUAGES.map(l =>
+    `<option value="${escapeHTML(l.code)}"${l.code === selectedVal ? ' selected' : ''}>${escapeHTML(l.shortLabel || l.label)}</option>`
+  ).join('') + `<option value="__custom__"${isCustom ? ' selected' : ''}>其他自己標注…</option>`;
+}
+function readRowAudioLang(sel, customInput, fallback = ''){
+  if(!sel) return fallback;
+  if(sel.value === '__custom__') return normalizeAudioLanguage(customInput?.value || '');
+  return normalizeAudioLanguage(sel.value || '');
+}
 
 function project(){
   State.audioProject=normalizeAudioProject(State.audioProject);
@@ -319,10 +339,9 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, { hasOt
       const roleOpts = AUDIO_GROUP_ROLES.map(r =>
         `<option value="${r.role}"${r.role === g.role ? ' selected' : ''}>${escapeHTML(r.label)}</option>`
       ).join('');
-      const langOpts = AUDIO_LANGUAGES.map(l =>
-        `<option value="${escapeHTML(l.code)}"${l.code === (g.language || '') ? ' selected' : ''}>${escapeHTML(l.shortLabel || l.label)}</option>`
-      ).join('') + (g.language && !AUDIO_LANGUAGES.some(l => l.code === g.language)
-        ? `<option value="${escapeHTML(g.language)}" selected>${escapeHTML(g.language)}</option>` : '');
+      const isCustomLang = isCustomAudioLang(g.language);
+      const langOpts = audioLangOptionsHtml(g.language);
+      const customLangVal = isCustomLang ? (audioLanguageLabel(g.language) || g.language) : '';
       const extraLayoutHtml = (g.role === 'HI' || g.role === 'VI-N')
         ? `<select class="audio-sg-layout" aria-label="素材群組 ${gIdx + 1} 聲道數">
             <option value="mono"${g.layout === 'mono' ? ' selected' : ''}>Mono (1ch)</option>
@@ -347,7 +366,12 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, { hasOt
             ${extraLayoutHtml}
           </div>
         </td>
-        <td><select class="audio-sg-lang" aria-label="素材群組 ${gIdx + 1} 語言">${langOpts}</select></td>
+        <td>
+          <div class="audio-lang-cell">
+            <select class="audio-sg-lang" aria-label="素材群組 ${gIdx + 1} 語言">${langOpts}</select>
+            <input type="text" class="audio-sg-lang-custom" aria-label="素材群組 ${gIdx + 1} 其他自訂發音語言" value="${escapeHTML(customLangVal)}" placeholder="輸入發音語言…"${isCustomLang ? '' : ' hidden'}>
+          </div>
+        </td>
         <td><input type="text" class="audio-sg-name" aria-label="素材群組 ${gIdx + 1} 名稱" value="${escapeHTML(g.name || '')}" placeholder="例：5.1FM-國語"></td>
         <td><select class="audio-sg-project-target" aria-label="指派素材群組 ${gIdx + 1} 至專案音軌">${targetOptionsForGroup(g)}</select></td>
         <td><button type="button" class="mini audio-sg-remove" aria-label="移除素材群組 ${gIdx + 1}" title="移除此素材群組">−</button></td>
@@ -382,7 +406,10 @@ function readSourceGroupsFromDialog(routes, existingGroups) {
     const role = row.querySelector('.audio-sg-role')?.value || prev.role || 'mono';
     const layoutSel = row.querySelector('.audio-sg-layout');
     const layout = layoutSel ? layoutSel.value : defaultLayoutForRole(role, prev.layout || 'mono');
-    const language = row.querySelector('.audio-sg-lang')?.value ?? (prev.language || '');
+    const langSel = row.querySelector('.audio-sg-lang');
+    const langCustom = row.querySelector('.audio-sg-lang-custom');
+    const rawLang = readRowAudioLang(langSel, langCustom, prev.language || '');
+    const language = !rawLang && role.endsWith('ME') && prev.language === 'zxx' ? 'zxx' : rawLang;
     const channelOrder = row.querySelector('.audio-sg-chorder')?.value || (layout === '7.1' ? (prev.channelOrder || 'smpte') : 'smpte');
     const name = (row.querySelector('.audio-sg-name')?.value || '').trim() || defaultAudioGroupName({ role, layout, language });
     const startIdx = Math.max(0, Math.min(Math.max(0, routes.length - 1), parseInt(row.querySelector('.audio-sg-start')?.value || '0', 10) || 0));
@@ -575,12 +602,13 @@ function openForRoutingSource(source, editor=null){
         const prev=inferSourceGroupsFromMap(curMap)[Number(tr?.dataset.sgIndex)];
         const nextRole=sel.value;
         const langSel=tr?.querySelector('.audio-sg-lang');
+        const langCustom=tr?.querySelector('.audio-sg-lang-custom');
         const nameInput=tr?.querySelector('.audio-sg-name');
-        if(langSel && nextRole.endsWith('ME') && !langSel.value) langSel.value='zxx';
+        const effectiveLang=readRowAudioLang(langSel, langCustom, '') || (nextRole.endsWith('ME') ? 'zxx' : '');
         const nextLayout=defaultLayoutForRole(nextRole, prev?.layout);
         if(nameInput && prev){
           if(isDefaultStyleGroupName(nameInput.value, prev)){
-            nameInput.value=defaultAudioGroupName({role:nextRole, layout:nextLayout, language:langSel?.value||''});
+            nameInput.value=defaultAudioGroupName({role:nextRole, layout:nextLayout, language:effectiveLang});
           }
         }
         commitSourceGroupsFromDom({rebuild:true});
@@ -589,6 +617,17 @@ function openForRoutingSource(source, editor=null){
     document.querySelectorAll('.audio-sg-lang').forEach(sel=>{
       sel.addEventListener('change',()=>{
         const tr=sel.closest('tr');
+        const customInput=tr?.querySelector('.audio-sg-lang-custom');
+        const isCustom=sel.value==='__custom__';
+        if(customInput){
+          customInput.hidden=!isCustom;
+          if(isCustom){
+            customInput.focus();
+            customInput.select();
+            return;
+          }
+          customInput.value='';
+        }
         const curMap=editor.current().sourceMaps?.[sourceId];
         const prev=inferSourceGroupsFromMap(curMap)[Number(tr?.dataset.sgIndex)];
         const roleSel=tr?.querySelector('.audio-sg-role');
@@ -602,6 +641,25 @@ function openForRoutingSource(source, editor=null){
           }
         }
         commitSourceGroupsFromDom({rebuild:true});
+      });
+    });
+    document.querySelectorAll('.audio-sg-lang-custom').forEach(input=>{
+      input.addEventListener('input',()=>{
+        const tr=input.closest('tr');
+        const curMap=editor.current().sourceMaps?.[sourceId];
+        const prev=inferSourceGroupsFromMap(curMap)[Number(tr?.dataset.sgIndex)];
+        const roleSel=tr?.querySelector('.audio-sg-role');
+        const layoutSel=tr?.querySelector('.audio-sg-layout');
+        const nameInput=tr?.querySelector('.audio-sg-name');
+        const nextLang=normalizeAudioLanguage(input.value||'');
+        if(nameInput && prev){
+          const role=roleSel?.value||prev.role;
+          const layout=layoutSel?.value||defaultLayoutForRole(role, prev.layout);
+          if(isDefaultStyleGroupName(nameInput.value, prev)){
+            nameInput.value=defaultAudioGroupName({role, layout, language:nextLang});
+          }
+        }
+        commitSourceGroupsFromDom({rebuild:false});
       });
     });
     document.querySelectorAll('.audio-sg-name').forEach(input=>{
@@ -760,9 +818,9 @@ function outputRowHtml(stream,index,buses=project().buses,delivery=false,streamL
   const roleOpts=AUDIO_GROUP_ROLES.map(r=>
     `<option value="${r.role}" ${r.role===role?'selected':''}>${escapeHTML(r.label)}</option>`
   ).join('');
-  const langOpts=AUDIO_LANGUAGES.map(l=>
-    `<option value="${escapeHTML(l.code)}" ${l.code===language?'selected':''}>${escapeHTML(l.shortLabel||l.label)}</option>`
-  ).join('')+(language && !AUDIO_LANGUAGES.some(l=>l.code===language)?`<option value="${escapeHTML(language)}" selected>${escapeHTML(language)}</option>`:'');
+  const isCustomLang=isCustomAudioLang(language);
+  const langOpts=audioLangOptionsHtml(language);
+  const customLangVal=isCustomLang?(audioLanguageLabel(language)||language):'';
   const showChOrder=['7.1','stereoFrom71','surround51From71'].includes(layout);
   const chOrderHtml=showChOrder
     ? `<select class="audio-output-chorder" aria-label="輸出 ${index+1} 7.1 聲道順序" title="7.1 聲道排列順序">
@@ -793,8 +851,9 @@ function outputRowHtml(stream,index,buses=project().buses,delivery=false,streamL
       </div>
       <div class="audio-output-meta-row">
         <select class="audio-output-role" data-dirty="0" aria-label="${streamLabel} ${index+1} 角色" title="音軌群組角色（含 HI / VI-N 輔助標記）">${roleOpts}</select>
-        <select class="audio-output-lang" data-dirty="0" aria-label="${streamLabel} ${index+1} 語言" title="語言標註（自動寫入封裝 language metadata）">${langOpts}</select>
+        <select class="audio-output-lang" data-dirty="0" aria-label="${streamLabel} ${index+1} 語言" title="影片發音語言標註（自動寫入封裝 language metadata）">${langOpts}</select>
       </div>
+      <input type="text" class="audio-output-lang-custom" aria-label="${streamLabel} ${index+1} 其他自訂發音語言" value="${escapeHTML(customLangVal)}" placeholder="輸入發音語言（如：日語、韓語）"${isCustomLang?'':' hidden'}>
     </td>
     <td data-label="聲道格式">
       <select class="audio-output-layout" aria-label="輸出 ${index+1} 聲道格式">${layoutOpts}</select>
@@ -821,7 +880,10 @@ function outputStreamsFromDialog(buses, existingStreams){
     const roleSel=row.querySelector('.audio-output-role');
     const role=roleSel?.dataset.dirty==='1' ? (roleSel.value||'') : (prev.role||'');
     const langSel=row.querySelector('.audio-output-lang');
-    const language=langSel?.dataset.dirty==='1' ? (langSel.value||'') : (prev.language||'');
+    const langCustom=row.querySelector('.audio-output-lang-custom');
+    const language=langSel?.dataset.dirty==='1'
+      ? readRowAudioLang(langSel, langCustom, '')
+      : (prev.language||'');
     const channelOrder=row.querySelector('.audio-output-chorder')?.value||prev.channelOrder||'smpte';
     const start=row.querySelector('.audio-output-start')?.value||'';
     const startIndex=buses.findIndex(bus=>String(bus.id)===String(start));
@@ -1111,16 +1173,17 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
         const nextRole=select.value;
         const layoutSel=row?.querySelector('.audio-output-layout');
         const langSel=row?.querySelector('.audio-output-lang');
+        const langCustom=row?.querySelector('.audio-output-lang-custom');
         const nameInput=row?.querySelector('.audio-output-name');
         const prevStream=editor.current().exportLayout.streams.find(s=>String(s.id)===row?.dataset.streamId);
         if(layoutSel){
           const nextLayout=defaultLayoutForRole(nextRole, layoutSel.value);
           layoutSel.value=nextLayout;
         }
-        if(langSel && nextRole.endsWith('ME') && !langSel.value){ langSel.value='zxx'; langSel.dataset.dirty='1'; }
+        const effectiveLang=readRowAudioLang(langSel, langCustom, '') || (nextRole.endsWith('ME') ? 'zxx' : '');
         if(nameInput){
           if(isDefaultStyleGroupName(nameInput.value, prevStream)){
-            nameInput.value=defaultAudioGroupName({role:nextRole, layout:layoutSel?.value||'mono', language:langSel?.value||''});
+            nameInput.value=defaultAudioGroupName({role:nextRole, layout:layoutSel?.value||'mono', language:effectiveLang});
           }
         }
         rerender();
@@ -1131,6 +1194,17 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
       select.addEventListener('change',()=>{
         select.dataset.dirty='1';
         const row=select.closest('tr');
+        const customInput=row?.querySelector('.audio-output-lang-custom');
+        const isCustom=select.value==='__custom__';
+        if(customInput){
+          customInput.hidden=!isCustom;
+          if(isCustom){
+            customInput.focus();
+            customInput.select();
+            return;
+          }
+          customInput.value='';
+        }
         const roleSel=row?.querySelector('.audio-output-role');
         const layoutSel=row?.querySelector('.audio-output-layout');
         const nameInput=row?.querySelector('.audio-output-name');
@@ -1138,6 +1212,26 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
         if(nameInput && prevStream){
           if(isDefaultStyleGroupName(nameInput.value, prevStream)){
             nameInput.value=defaultAudioGroupName({role:roleSel?.value||prevStream.role, layout:layoutSel?.value||prevStream.layout, language:select.value});
+          }
+        }
+        const current=editor.current();
+        editor.setStreams(outputStreamsFromDialog(current.buses,current.exportLayout.streams));
+      });
+    });
+
+    document.querySelectorAll('.audio-output-lang-custom').forEach(input=>{
+      input.addEventListener('input',()=>{
+        const row=input.closest('tr');
+        const langSel=row?.querySelector('.audio-output-lang');
+        if(langSel) langSel.dataset.dirty='1';
+        const roleSel=row?.querySelector('.audio-output-role');
+        const layoutSel=row?.querySelector('.audio-output-layout');
+        const nameInput=row?.querySelector('.audio-output-name');
+        const prevStream=editor.current().exportLayout.streams.find(s=>String(s.id)===row?.dataset.streamId);
+        const nextLang=normalizeAudioLanguage(input.value||'');
+        if(nameInput && prevStream){
+          if(isDefaultStyleGroupName(nameInput.value, prevStream)){
+            nameInput.value=defaultAudioGroupName({role:roleSel?.value||prevStream.role, layout:layoutSel?.value||prevStream.layout, language:nextLang});
           }
         }
         const current=editor.current();

@@ -90,9 +90,9 @@ class AssDocumentBuilder {
     const shadowTags = shadow > 0
       ? `\\shad${shadow}\\4c&H000000&\\4a&H26&`
       : '\\shad0';
-    const tags = `{\\an${backgroundMiddleAlignment(st)}\\q2\\pos(${x},${centerY})${rotate}`+
+    const tags = `{\\an${backgroundMiddleAlignment(st)}\\pos(${x},${centerY})${rotate}`+
       `\\1a&HFF&\\fscy100.00\\xbord${metrics.padX.toFixed(1)}`+
-      `\\ybord${yBorder.toFixed(1)}${shadowTags}}`;
+      `\\ybord${yBorder.toFixed(1)}${shadowTags}\\q2}`;
     return head + mergeAssOverrideBlocks(cueAssTags(backgroundShapingDiff(cueStyle), st), tags) + assEscapeText(line);
   }
 

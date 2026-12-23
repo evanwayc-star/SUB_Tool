@@ -12,7 +12,7 @@ import { Seq } from './sequence.js';
 import { AudioRouting } from './audio-routing.js';
 import { applyDeliveryAudioSpec, createDeliveryAudioSpec, normalizeDeliverySplitMode, planExportSegments, toggleDelivery51Downmix, toggleDeliveryDownmix, videoExportCapability } from './export-job-engine.js';
 import audioGroups from '../shared/audio-groups.cjs';
-const { audioLanguageLabel, isDownmixLayout, layoutOutputWidth, normalizeAudioLanguage, uiChannelLabels } = audioGroups;
+const { audioLanguageLabel, subtitleLanguageLabel, isDownmixLayout, layoutOutputWidth, normalizeAudioLanguage, uiChannelLabels } = audioGroups;
 import { buildExportSnapshot } from './delivery-job.js';
 import { anySourceSolo, sourceTrackAudible } from './project-audio.js';
 import { DELIVERY_FRAME_RATES, normalizeDeliveryFrameRate } from '../shared/delivery-frame-rate.cjs';
@@ -840,8 +840,8 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     const trackOpts = allTracks.map((t, tkIdx) => {
       const resolved = resolveSubtitleTrackMeta(t);
       const lang = resolved.audioLanguage && resolved.subtitleLanguage && resolved.audioLanguage !== resolved.subtitleLanguage
-        ? ` [${audioLanguageLabel(resolved.subtitleLanguage)}/${audioLanguageLabel(resolved.audioLanguage)}音]`
-        : (t?.language ? ` [${audioLanguageLabel(t.language)}]` : '');
+        ? ` [${subtitleLanguageLabel(resolved.subtitleLanguage)}/${audioLanguageLabel(resolved.audioLanguage)}音]`
+        : (t?.language ? ` [${subtitleLanguageLabel(t.language)}]` : '');
       return `<option value="track:${tkIdx}" ${subSelVal === `track:${tkIdx}` ? 'selected' : ''}>僅燒錄：${escapeHTML(t?.name || `軌道 ${tkIdx + 1}`)}${escapeHTML(lang)}</option>`;
     }).join('');
     const multiPickOptHtml = allTracks.length > 1

@@ -284,4 +284,24 @@ describe('多語分組字幕交付燒錄與專案存檔還原', () => {
       download.mockRestore();
     }
   });
+
+  it('字幕預設語言清單僅保留繁中／英文，影片發音清單僅保留國語／英語／粵語／原音（其餘歸入其他自己標注）', async () => {
+    const audioGroups = (await import('../shared/audio-groups.cjs')).default;
+    expect(audioGroups.SUBTITLE_LANGUAGES.map(l => [l.code, l.label])).toEqual([
+      ['cmn', '繁中'],
+      ['eng', '英文'],
+    ]);
+    expect(audioGroups.subtitleLanguageLabel('cmn')).toBe('繁中');
+    expect(audioGroups.subtitleLanguageLabel('eng')).toBe('英文');
+    expect(audioGroups.AUDIO_LANGUAGES.map(l => [l.code, l.label])).toEqual([
+      ['', '未指定'],
+      ['cmn', '國語'],
+      ['eng', '英語'],
+      ['yue', '粵語'],
+      ['und', '原音'],
+    ]);
+    // 舊專案與其他自訂發音語言仍可正規化並寫入標準語言代碼
+    expect(audioGroups.normalizeAudioLanguage('日語')).toBe('jpn');
+    expect(audioGroups.audioLanguageLabel('jpn')).toBe('日語');
+  });
 });

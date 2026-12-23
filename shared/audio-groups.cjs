@@ -13,12 +13,24 @@ const PROJECT_BUS_COUNT_PRESETS = Object.freeze([2, 4, 6, 8, 10, 12, 16, 18, 24,
 
 const INV_SQRT2 = 0.707107; // -3.01 dB
 
+const SUBTITLE_LANGUAGES = Object.freeze([
+  Object.freeze({ code: 'cmn', label: '繁中', shortLabel: '繁中', iso639_2: 'zho', color: '#f59e0b' }),
+  Object.freeze({ code: 'eng', label: '英文', shortLabel: '英文', iso639_2: 'eng', color: '#38bdf8' }),
+]);
+
+const SUBTITLE_LANGUAGE_BY_CODE = new Map(SUBTITLE_LANGUAGES.map(item => [item.code, item]));
+
 const AUDIO_LANGUAGES = Object.freeze([
   Object.freeze({ code: '', label: '未指定', shortLabel: '', iso639_2: '', color: '#94a3b8', aliases: Object.freeze([]) }),
-  Object.freeze({ code: 'cmn', label: '國語', shortLabel: '國語', iso639_2: 'zho', color: '#f59e0b', aliases: Object.freeze(['國語', '華語', '普通話', '中文', 'mandarin', 'cmn', 'zho', 'chi', 'zh-tw', 'zh-cn', 'zh', 'ch']) }),
-  Object.freeze({ code: 'yue', label: '粵語', shortLabel: '粵語', iso639_2: 'yue', color: '#f97316', aliases: Object.freeze(['粵語', '廣東話', 'cantonese', 'yue', 'zh-hk', 'hk']) }),
-  Object.freeze({ code: 'nan', label: '臺語', shortLabel: '臺語', iso639_2: 'nan', color: '#eab308', aliases: Object.freeze(['臺語', '台語', '閩南語', 'taiwanese', 'nan', 'tw']) }),
+  Object.freeze({ code: 'cmn', label: '國語', shortLabel: '國語', iso639_2: 'zho', color: '#f59e0b', aliases: Object.freeze(['國語', '華語', '普通話', '中文', '繁中', '繁體中文', 'mandarin', 'cmn', 'zho', 'chi', 'zh-tw', 'zh-cn', 'zh', 'ch']) }),
   Object.freeze({ code: 'eng', label: '英語', shortLabel: '英語', iso639_2: 'eng', color: '#38bdf8', aliases: Object.freeze(['英語', '英文', 'english', 'eng', 'en']) }),
+  Object.freeze({ code: 'yue', label: '粵語', shortLabel: '粵語', iso639_2: 'yue', color: '#f97316', aliases: Object.freeze(['粵語', '廣東話', 'cantonese', 'yue', 'zh-hk', 'hk']) }),
+  Object.freeze({ code: 'und', label: '原音', shortLabel: '原音', iso639_2: 'und', color: '#cbd5e1', aliases: Object.freeze(['原音', 'original', 'orig', 'und']) }),
+]);
+
+/* 舊專案、M&E 範本與使用者「其他自己標注」時仍可正規化與寫入標準 ISO-639-2，不直接列於預設選單 */
+const LEGACY_AUDIO_LANGUAGES = Object.freeze([
+  Object.freeze({ code: 'nan', label: '臺語', shortLabel: '臺語', iso639_2: 'nan', color: '#eab308', aliases: Object.freeze(['臺語', '台語', '閩南語', 'taiwanese', 'nan', 'tw']) }),
   Object.freeze({ code: 'jpn', label: '日語', shortLabel: '日語', iso639_2: 'jpn', color: '#f472b6', aliases: Object.freeze(['日語', '日文', 'japanese', 'jpn', 'ja', 'jp']) }),
   Object.freeze({ code: 'kor', label: '韓語', shortLabel: '韓語', iso639_2: 'kor', color: '#a78bfa', aliases: Object.freeze(['韓語', '韓文', 'korean', 'kor', 'ko', 'kr']) }),
   Object.freeze({ code: 'fra', label: '法語', shortLabel: '法語', iso639_2: 'fra', color: '#60a5fa', aliases: Object.freeze(['法語', '法文', 'french', 'fra', 'fre', 'fr']) }),
@@ -26,11 +38,11 @@ const AUDIO_LANGUAGES = Object.freeze([
   Object.freeze({ code: 'spa', label: '西語', shortLabel: '西語', iso639_2: 'spa', color: '#fb923c', aliases: Object.freeze(['西語', '西班牙語', 'spanish', 'spa', 'es']) }),
   Object.freeze({ code: 'tha', label: '泰語', shortLabel: '泰語', iso639_2: 'tha', color: '#34d399', aliases: Object.freeze(['泰語', '泰文', 'thai', 'tha', 'th']) }),
   Object.freeze({ code: 'vie', label: '越語', shortLabel: '越語', iso639_2: 'vie', color: '#2dd4bf', aliases: Object.freeze(['越語', '越南語', 'vietnamese', 'vie', 'vi']) }),
-  Object.freeze({ code: 'und', label: '原音', shortLabel: '原音', iso639_2: 'und', color: '#cbd5e1', aliases: Object.freeze(['原音', 'original', 'orig', 'und']) }),
   Object.freeze({ code: 'zxx', label: '通用 (M&E)', shortLabel: 'ME', iso639_2: 'zxx', color: '#22c55e', aliases: Object.freeze(['通用', 'zxx']) }),
 ]);
 
-const LANGUAGE_BY_CODE = new Map(AUDIO_LANGUAGES.map(item => [item.code, item]));
+const ALL_KNOWN_AUDIO_LANGUAGES = Object.freeze([...AUDIO_LANGUAGES, ...LEGACY_AUDIO_LANGUAGES]);
+const LANGUAGE_BY_CODE = new Map(ALL_KNOWN_AUDIO_LANGUAGES.map(item => [item.code, item]));
 
 const AUDIO_GROUP_ROLES = Object.freeze([
   Object.freeze({ role: 'mono',  label: 'Mono',               shortLabel: 'Mono',  defaultLayout: 'mono',   allowedLayouts: Object.freeze(['mono']),            kind: 'program',       disposition: '',                 color: '#94a3b8' }),
@@ -255,7 +267,7 @@ function normalizeAudioLanguage(raw) {
   if (LANGUAGE_BY_CODE.has(text)) return text;
   const lower = text.toLowerCase();
   if (LANGUAGE_BY_CODE.has(lower)) return lower;
-  for (const lang of AUDIO_LANGUAGES) {
+  for (const lang of ALL_KNOWN_AUDIO_LANGUAGES) {
     if (!lang.code) continue;
     if (lang.label.toLowerCase() === lower || lang.shortLabel.toLowerCase() === lower) return lang.code;
     if (lang.aliases.includes(lower)) return lang.code;
@@ -277,6 +289,14 @@ function audioLanguageLabel(raw) {
   return info.shortLabel || info.label || '';
 }
 
+function subtitleLanguageLabel(raw) {
+  const code = normalizeAudioLanguage(raw);
+  if (!code) return '';
+  const preset = SUBTITLE_LANGUAGE_BY_CODE.get(code);
+  if (preset) return preset.label;
+  return audioLanguageLabel(code);
+}
+
 function audioLanguageContainerCode(raw) {
   return audioLanguageInfo(raw).iso639_2 || '';
 }
@@ -285,7 +305,7 @@ function detectLanguageFromText(text) {
   const raw = typeof text === 'string' ? text.trim() : '';
   if (!raw) return '';
   const lower = raw.toLowerCase();
-  for (const lang of AUDIO_LANGUAGES) {
+  for (const lang of ALL_KNOWN_AUDIO_LANGUAGES) {
     if (!lang.code || lang.code === 'zxx' || lang.code === 'und') continue;
     for (const alias of lang.aliases) {
       if (/^[a-z-]+$/i.test(alias)) {
@@ -805,6 +825,7 @@ module.exports = {
   MAX_PROJECT_AUDIO_BUSES,
   PROJECT_BUS_COUNT_PRESETS,
   INV_SQRT2,
+  SUBTITLE_LANGUAGES,
   AUDIO_LANGUAGES,
   AUDIO_GROUP_ROLES,
   AUDIO_STREAM_LAYOUTS,
@@ -820,6 +841,7 @@ module.exports = {
   normalizeAudioLanguage,
   audioLanguageInfo,
   audioLanguageLabel,
+  subtitleLanguageLabel,
   audioLanguageContainerCode,
   detectLanguageFromText,
   normalizeGroupRole,

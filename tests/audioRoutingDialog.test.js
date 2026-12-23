@@ -578,3 +578,32 @@ it('輸出設定支援上下按鈕重排、衍生降混插入、4ch/10ch 無障�
   closeModal(); // 模擬按 Esc 或右上角 ×
   expect(back).toHaveBeenCalledWith({ saved: false });
 });
+
+it('影片發音語言選單僅列國語／英語／粵語／原音與其他自己標注，並支援即時自訂語言', () => {
+  AudioRouting.openOutputSettings();
+  vi.runAllTimers();
+  document.querySelector('.audio-delivery-preset[data-preset="8-fm"]').click();
+  vi.runAllTimers();
+
+  const row = document.querySelector('.audio-output-table tbody tr[data-stream-id]');
+  const langSel = row.querySelector('.audio-output-lang');
+  const customInput = row.querySelector('.audio-output-lang-custom');
+  expect([...langSel.options].map(o => o.textContent)).toEqual([
+    '未指定', '國語', '英語', '粵語', '原音', '其他自己標注…',
+  ]);
+  expect(customInput.hidden).toBe(true);
+
+  langSel.value = '__custom__';
+  langSel.dispatchEvent(new Event('change'));
+  expect(customInput.hidden).toBe(false);
+
+  customInput.value = '日語';
+  customInput.dispatchEvent(new Event('input'));
+  expect(row.querySelector('.audio-output-name').value).toBe('5.1FM-日語');
+
+  act('儲存輸出設定');
+  expect(State.audioProject.exportLayout.streams[0]).toMatchObject({
+    name: '5.1FM-日語',
+    language: 'jpn',
+  });
+});

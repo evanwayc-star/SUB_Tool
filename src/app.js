@@ -4,7 +4,7 @@ import { initMediaView } from './video-renderer.js';
 import { bindPlayerFullscreen } from './media-player-adapter.js';
 import { buildSubtitleGroups, shouldShowTimelineSubtitleGroups } from './subtitle-groups.js';
 import audioGroups from '../shared/audio-groups.cjs';
-const { audioLanguageLabel } = audioGroups;
+const { subtitleLanguageLabel } = audioGroups;
 /* ==============================================================================
    SUB Tool — 應用程式協調層與 UI 進入點 (App Layer / Entry Point)
    ==============================================================================
@@ -472,7 +472,7 @@ function renderListTrackSel(){
     }
     if(ungrouped.length){
       const opts=ungrouped.map(({trackIndex:i,track:t})=>{
-        const lang=t?.language?audioLanguageLabel(t.language):'';
+        const lang=t?.language?subtitleLanguageLabel(t.language):'';
         return `<option value="${i}">${escapeHTML(t?.name||`軌道 ${i+1}`)}${lang?` [${escapeHTML(lang)}]`:''}</option>`;
       }).join('');
       parts.push(`<optgroup label="其他字幕軌">${opts}</optgroup>`);
@@ -480,7 +480,7 @@ function renderListTrackSel(){
     sel.innerHTML=parts.join('');
   }else{
     sel.innerHTML=State.tracks.map((t,i)=>{
-      const lang=t.language?audioLanguageLabel(t.language):'';
+      const lang=t.language?subtitleLanguageLabel(t.language):'';
       return `<option value="${i}">${escapeHTML(t.name)}${lang?` [${escapeHTML(lang)}]`:''}</option>`;
     }).join('');
   }
