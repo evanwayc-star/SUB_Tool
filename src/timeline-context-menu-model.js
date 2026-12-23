@@ -66,6 +66,32 @@ export function waveOptionLabel(option, { menu = false } = {}) {
   return option.label;
 }
 
+const WAVE_GAIN_MENU_OPTIONS = [
+  { value: 1, label: '1×（原比例）' },
+  { value: 2, label: '2×（+6 dB）' },
+  { value: 4, label: '4×（+12 dB）' },
+  { value: 8, label: '8×（+18 dB）' },
+  { value: 16, label: '16×（+24 dB）' },
+  { value: 32, label: '32×（+30 dB）' },
+  { value: 'auto', label: '自動放大（依素材峰值）' },
+];
+
+function waveGainMenuItem(waveGain, actions) {
+  if (typeof actions?.setWaveGain !== 'function') return null;
+  const current = waveGain === 'auto' ? 'auto' : (Number(waveGain) || 1);
+  const currentLabel = current === 'auto' ? '自動' : `${current}×`;
+  return {
+    id: 'wave_gain_menu',
+    label: `📈 波形顯示放大（目前 ${currentLabel}）`,
+    submenu: WAVE_GAIN_MENU_OPTIONS.map(opt => action(
+      `wave_gain:${opt.value}`,
+      opt.label,
+      () => actions.setWaveGain(opt.value),
+      { checked: current === opt.value }
+    )),
+  };
+}
+
 function waveformItems(options, selected, actions, scope='此素材') {
   if (!options.length) {
     return [note('wave_preparing', '波形正在準備中…')];
@@ -179,6 +205,7 @@ export function buildAudioClipMenu(context, actions = {}) {
     enabled = true,
     waveOptions = [],
     selectedWave = 'mix',
+    waveGain = 1,
   } = context || {};
 
   const items = [heading(`${external ? '🎵' : '🔊'} ${name}`)];
@@ -208,6 +235,7 @@ export function buildAudioClipMenu(context, actions = {}) {
     action('audio_routing', '🎧 音訊配線…', actions.openAudioRouting),
   ]);
   appendGroup(items, waveformItems(waveOptions, selectedWave, actions));
+  appendGroup(items, [waveGainMenuItem(waveGain, actions)]);
 
   if (external && !locked) {
     appendGroup(items, [
@@ -226,6 +254,7 @@ export function buildAudioTrackMenu(context, actions = {}) {
     waveOptions = [],
     selectedWave = 'mix',
     waveSourceCount = 1,
+    waveGain = 1,
   } = context || {};
 
   const items = [heading(`${external ? '🎵' : '🔊'} ${name}`)];
@@ -238,5 +267,6 @@ export function buildAudioTrackMenu(context, actions = {}) {
     action('audio_routing', '🎧 音訊配線…', actions.openAudioRouting),
   ]);
   appendGroup(items, waveformItems(waveOptions, selectedWave, actions,waveSourceCount>1?'整列各片段':'此素材'));
+  appendGroup(items, [waveGainMenuItem(waveGain, actions)]);
   return items;
 }

@@ -372,6 +372,37 @@ it('對話框內的時碼右鍵選單接住 Enter 與 Escape，換窗同步移�
   expect(apply).not.toHaveBeenCalled();
 });
 
+it('對話框內不開放 Tab 移焦、不鎖定按鈕焦點，空白鍵不啟用控制項亦不外洩播放', async () => {
+  UI.openModal('表單', '<label><input id="modalChk" type="checkbox"> 啟用</label><input id="modalTxt" type="text">', [
+    { label: '取消', act: () => UI.closeModal() },
+    { label: '套用', primary: true, enterDefault: true, act: () => UI.closeModal({ committed: true }) },
+  ]);
+  const chk = document.getElementById('modalChk');
+  const applyBtn = document.querySelector('#modalFoot button.primary');
+  // 對話框開啟時焦點停在容器，不鎖定於按鈕；Tab / Shift+Tab 一律攔截
+  expect(document.activeElement).not.toBe(applyBtn);
+  expect(key(applyBtn, 'Tab').defaultPrevented).toBe(true);
+  expect(key(applyBtn, 'Tab', { shiftKey: true }).defaultPrevented).toBe(true);
+  // 空白鍵在對話框控制項上不會觸發按鈕／核取方塊，也不外洩至工作區播放
+  chk.focus();
+  expect(key(chk, ' ').defaultPrevented).toBe(true);
+  await Promise.resolve();
+  expect(Media.play).not.toHaveBeenCalled();
+  UI.closeModal();
+});
+
+it('操作工作區滑桿（seekbar / zoomBar）後放開指標即釋放焦點，空白鍵與方向鍵可即時播放或切換', async () => {
+  const zoomBar = document.getElementById('zoomBar');
+  expect(zoomBar).toBeTruthy();
+  zoomBar.focus();
+  expect(document.activeElement).toBe(zoomBar);
+  window.dispatchEvent(new Event('pointerup', { bubbles: true }));
+  expect(document.activeElement).not.toBe(zoomBar);
+  key(document.body, ' ');
+  await Promise.resolve();
+  expect(Media.play).toHaveBeenCalledTimes(1);
+});
+
 it('選取並聚焦字幕列表列時，上下鍵、Ctrl+上下鍵、Shift+上下鍵與 Ctrl+Shift+上下鍵皆正常觸發，且不干擾文字編輯游標', async () => {
   const { renderSubList } = await import('../src/subtitles.js');
   State.fps = 25;

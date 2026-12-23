@@ -41,6 +41,11 @@ const paths = {
   close:'<path d="m6 6 12 12 M18 6 6 18"/>',
   'arrow-up':'<path d="M12 20V4 M6 10l6-6 6 6"/>',
   'arrow-down':'<path d="M12 4v16 M6 14l6 6 6-6"/>',
+  'back-1s':'<path d="M11 6l-6 6 6 6V6Z M19 6l-6 6 6 6V6Z"/>',
+  'frame-back':'<path d="M7 6v12 M18 6l-7 6 7 6V6Z"/>',
+  'frame-fwd':'<path d="M17 6v12 M6 6l7 6-7 6V6Z"/>',
+  'fwd-1s':'<path d="M5 6l6 6-6 6V6Z M13 6l6 6-6 6V6Z"/>',
+  'safe-frame':'<rect x="3" y="4" width="18" height="16" rx="1.5"/><rect x="7" y="7.5" width="10" height="9" rx="0.5" stroke-dasharray="2.5 2"/>',
 };
 
 export function uiIcon(name) {

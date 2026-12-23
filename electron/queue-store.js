@@ -451,7 +451,9 @@ function audioSummary(payload) {
   const ids = buses.map(bus => bus?.id);
   if (new Set(ids).size !== ids.length || ids.some(id => !order.includes(id))) return undefined;
   const mapping = (selected, labels) => selected.map((id, index) => `${labels?.[index] || `Ch ${index + 1}`} ← A${order.indexOf(id) + 1}`).join('、');
-  if (payload.format === 'wav') {
+  const wavUsesStreamDownmix = payload.format === 'wav'
+    && Array.isArray(plan.streams) && plan.streams.some(stream => stream?.layout === 'stereoFrom51');
+  if (payload.format === 'wav' && !wavUsesStreamDownmix) {
     const title = ids.length === 1 ? 'Mono' : ids.length === 2 ? 'Stereo' : `${ids.length} 聲道`;
     return `${title} WAV · ${mapping(ids, ids.length === 2 ? ['左', '右'] : null)}`;
   }
@@ -460,6 +462,7 @@ function audioSummary(payload) {
     stereo: { title: 'Stereo', labels: ['左', '右'] },
     stereoLtRt: { title: 'LtRt', labels: ['Lt', 'Rt'] },
     '5.1': { title: '5.1', labels: ['L', 'R', 'C', 'LFE', 'Ls', 'Rs'] },
+    stereoFrom51: { title: '2.0（5.1 降混）', labels: ['L', 'R', 'C', 'LFE', 'Ls', 'Rs'] },
   };
   if (!Array.isArray(plan.streams) || !plan.streams.length || plan.streams.length > 32) return undefined;
   if (payload.format === 'mp3' && plan.streams.length !== 1) return undefined;
@@ -472,8 +475,15 @@ function audioSummary(payload) {
       || selected.some(id => !ids.includes(id) || assigned.has(id)) || new Set(selected).size !== selected.length) return undefined;
     selected.forEach(id => assigned.add(id));
     if (payload.format === 'mp3') {
-      const title = stream.layout === 'mono' ? 'Mono' : stream.layout === '5.1' ? 'Stereo（5.1 混音）' : layout.title;
+      const title = stream.layout === 'mono' ? 'Mono'
+        : stream.layout === '5.1' ? 'Stereo（5.1 混音）'
+          : stream.layout === 'stereoFrom51' ? 'Stereo（5.1 降混）' : layout.title;
       return `${title} MP3 · ${mapping(selected, layout.labels)}`;
+    }
+    if (payload.format === 'wav') {
+      const title = stream.layout === 'stereoFrom51' ? 'Stereo WAV（5.1 降混）' : `${layout.title} WAV`;
+      parts.push(`${title} · ${mapping(selected, layout.labels)}`);
+      continue;
     }
     const name = typeof stream.name === 'string' ? stream.name.trim().slice(0, 120) : '';
     parts.push(`${layout.title}${name ? `（${name}）` : ''} · ${mapping(selected, layout.labels)}`);

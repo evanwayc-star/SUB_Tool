@@ -5,10 +5,16 @@ import { buildXLSX } from './xlsx-export.js';
 import { measureSubtitleBackgroundLayouts } from './subtitle-background-layout.js';
 import { allocateExportFileNames } from './export-job-engine.js';
 import { secToEncore } from './time.js';
-import { encodeUTF16LE, bytesToB64, b64ToBytes, downloadBytes, baseName } from './util.js';
+import { encodeUTF16LE, encodeUTF8BOM, bytesToB64, b64ToBytes, downloadBytes, baseName } from './util.js';
 
 function textFile(name, text, ext, mime='text/plain;charset=utf-16le') {
   return {name, content:bytesToB64(encodeUTF16LE(text)), ext, mime};
+}
+
+// ASS 採業界標準 UTF-8 with BOM + CRLF，確保 MPC-HC／MPC-BE（VSFilter / ISR）、PotPlayer、mpv／libass 與 Aegisub 一致解碼。
+function assFile(name, text) {
+  const crlf = String(text || '').replace(/\r?\n/g, '\r\n');
+  return {name, content:bytesToB64(encodeUTF8BOM(crlf)), ext:'ass', mime:'text/plain;charset=utf-8'};
 }
 
 function subtitleFile(kind, cues, trackName, document) {
@@ -17,11 +23,11 @@ function subtitleFile(kind, cues, trackName, document) {
   if(kind==='srt') return textFile(`${prefix}.srt`,SubFormats.toSRT(cues),'srt');
   if(kind==='ass') {
     const vww = assPlayResX(document.canvasW, document.canvasH);
-    return textFile(`${prefix}.ass`,renderASS(cues,{
+    return assFile(`${prefix}.ass`,renderASS(cues,{
       fps:document.fps, dropFrame:document.dropFrame, tracks:document.tracks,
       vww, vwh:ASS_PLAY_RES.y,
       includeMetadata:true, backgroundLayouts:measureSubtitleBackgroundLayouts(cues,document.tracks,{vww,vwh:ASS_PLAY_RES.y}),
-    }),'ass');
+    }));
   }
   if(kind==='encore') return textFile(`${prefix}.txt`,SubFormats.toEncore(cues,document.fps,document.dropFrame),'txt');
   return textFile(`${prefix}-NoTC.txt`,SubFormats.toTXT(cues),'txt');

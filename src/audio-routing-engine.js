@@ -31,6 +31,7 @@ export const OUTPUT_LAYOUT_WIDTH = Object.freeze({
   stereo: 2,
   stereoLtRt: 2,
   '5.1': 6,
+  stereoFrom51: 6,
 });
 
 /**
@@ -206,10 +207,11 @@ export class MediaAudioRouter {
 }
 
 export const LAYOUTS = {
-  mono: { label: 'Mono', channels: 1 },
-  stereo: { label: 'Stereo (L, R)', channels: 2 },
-  stereoLtRt: { label: 'Stereo (Lt, Rt)', channels: 2 },
-  '5.1': { label: '5.1 (L, R, C, LFE, Ls, Rs)', channels: 6 }
+  mono: { label: 'Mono', channels: 1, outputChannels: 1 },
+  stereo: { label: 'Stereo (L, R)', channels: 2, outputChannels: 2 },
+  stereoLtRt: { label: 'Stereo (Lt, Rt)', channels: 2, outputChannels: 2 },
+  '5.1': { label: '5.1 (L, R, C, LFE, Ls, Rs)', channels: 6, outputChannels: 6 },
+  stereoFrom51: { label: '2.0 降混（5.1 → 2.0）', channels: 6, outputChannels: 2 },
 };
 export const MAX_AUDIO_BUSES = MAX_DELIVERY_AUDIO_BUSES;
 
@@ -223,6 +225,7 @@ export const DELIVERY_PRESETS = [
     { layout: 'stereo', name: '2.0-FM' }, { layout: 'stereo', name: '2.0-FM' }
   ]},
   { id: '6-fm', label: '６軌道｜5.1-FM', count: 6, streams: [{ layout: '5.1', name: '5.1-FM' }] },
+  { id: '6-downmix-20', label: '６軌道｜5.1 → 2.0-FM 降混', count: 6, streams: [{ layout: 'stereoFrom51', name: '2.0-FM' }] },
   { id: '6-bi-me', label: '６軌道(雙語_ME)｜2.0-FM + 2.0-FM + 2.0-ME', count: 6, streams: [
     { layout: 'stereo', name: '2.0-FM' }, { layout: 'stereo', name: '2.0-FM' }, { layout: 'stereo', name: '2.0-ME' }
   ]},
@@ -529,7 +532,7 @@ function createRoutingEdit(initialValue, makeAdapter, {
           }
           return true;
         });
-        if (!valid) return { saved: false, error: wav ? '每個 WAV 群組需要足夠且不重複的專案音訊軌。' : '每個 Stream 需要足夠且不重複的專案音訊軌。' };
+        if (!valid) return { saved: false, error: wav ? '每個 WAV 群組需要足夠且不重複的專案音訊軌。' : '每個輸出音軌需要足夠且不重複的專案音訊軌。' };
         if (wav) model.syncWavBusIds();
       }
       const result = snapshot();

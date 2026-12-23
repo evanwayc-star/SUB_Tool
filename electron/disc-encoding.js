@@ -23,8 +23,8 @@ function discAudioStreams(format, audioPlan) {
   }
   return streams.map(stream => {
     const channels = stream.layout === 'mono' ? 1 : stream.layout === '5.1' ? 6
-      : ['stereo', 'stereoLtRt'].includes(stream.layout) ? 2 : 0;
-    if (!channels) throw fail('INVALID_DISC_AUDIO', '光碟音訊僅支援 Mono、Stereo、LtRt 或 5.1 編組');
+      : ['stereo', 'stereoLtRt', 'stereoFrom51'].includes(stream.layout) ? 2 : 0;
+    if (!channels) throw fail('INVALID_DISC_AUDIO', '光碟音訊僅支援 Mono、Stereo、LtRt、5.1 或 5.1→2.0 降混編組');
     return { channels, layout: stream.layout };
   });
 }

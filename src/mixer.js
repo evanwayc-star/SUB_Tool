@@ -109,7 +109,9 @@ function bindVolumeRange(input,bus,index,display){
   const owns=captureBusOwnership(bus,input);
   let edit=null;
   const begin=()=>{if(!edit && owns()) edit=beginBusVolumeEdit(bus,index,input);return edit;};
+  input.addEventListener('pointerdown',event=>{event.stopPropagation();begin();});
   input.addEventListener('mousedown',event=>{event.stopPropagation();begin();});
+  input.addEventListener('pointercancel',()=>{if(edit){edit.cancel();edit=null;display();}});
   input.addEventListener('focus',begin);
   input.oninput=()=>{if(begin()?.preview(+input.value/100)) display();};
   input.addEventListener('change',()=>{

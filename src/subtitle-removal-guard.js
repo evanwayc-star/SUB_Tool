@@ -39,7 +39,7 @@ export function requestSubtitleRemoval({ targets, title = '移除字幕', detail
   const session = openModal(title,
     `<div class="dlg-stack">${detail ? `<p>${escapeHTML(detail)}</p>` : ''}<p>確定移除 <b>${removed.length}</b> 條既有字幕？</p></div>`,
     [{ label: '取消', act: () => session.close() },
-      { label: confirmLabel, primary: true, enterDefault: true, act: () => {
+      { label: confirmLabel, primary: true, danger: true, act: () => {
         if (settled || !session.isCurrent()) return false;
         if (!owns() || !isCurrent()) {
           showToast('字幕或專案已變更，請重新執行並確認');

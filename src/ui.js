@@ -136,6 +136,8 @@ function showToast(msg, kind) {
   const t = $('toast');
   if (!t) return;
   t.textContent = msg;
+  if (typeof kind === 'string' && kind) t.dataset.tone = kind;
+  else delete t.dataset.tone;
   t.classList.add('show');
   clearTimeout(toastT);
   toastT = setTimeout(() => t.classList.remove('show'), 3500);
@@ -180,13 +182,15 @@ function openModal(title, html, buttons, opts = {}) {
   const bodyEl = $('modalBody');
   if (bodyEl) bodyEl.innerHTML = html;
   const foot = $('modalFoot');
+  const buttonDefs = buttons || [{ label: '關閉', primary: true, act: closeModal }];
   if (foot) {
     foot.innerHTML = '';
-    (buttons || [{ label: '關閉', primary: true, act: closeModal }]).forEach(b => {
+    buttonDefs.forEach(b => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.textContent = b.label;
       if (b.primary) btn.className = 'primary';
+      if (b.danger) btn.className = (btn.className ? btn.className + ' ' : '') + 'danger';
       if (b.enterDefault) setEnterDefault(btn, true);
       if (b.id) btn.id = b.id;
       if (b.className) btn.className = (btn.className ? btn.className + ' ' : '') + b.className;
@@ -214,7 +218,7 @@ function openModal(title, html, buttons, opts = {}) {
     bodyEl.scrollTop = 0;
     bodyEl.scrollLeft = 0;
   }
-  modalEl?.focus({preventScroll:true});
+  modalEl?.focus({ preventScroll: true });
   if (Media.mpvMode) emit('mpv:sync');
   return session;
 }
@@ -710,7 +714,8 @@ async function openCacheDialog() {
         let clearing = false;
         const sourceLabel = `<p class="cache-path">${esc(displayedSource)}</p>`;
         const confirmation = openModal('清除快取？', `<div class="cache-dialog-content"><p>將清除${clearScope}。</p>` + sourceLabel + '<p class="cache-note">NAS 共享素材清除後，其他工作站亦需重新轉檔。</p><p id="cacheActionStatus" role="status" hidden></p><p id="cacheActionError" class="cache-unavailable" role="alert" hidden></p></div>', [
-          { label: '確定清除', primary: true, enterDefault: true, id:'cacheClearConfirm', act: async () => {
+          { label: '關閉', act: ()=>confirmation.close() },
+          { label: '確定清除', primary: true, danger: true, id:'cacheClearConfirm', act: async () => {
             if (!confirmation.isCurrent() || clearing || cacheClearOperations.has(displayedSource)) return;
             if (!ownsSource()) {
               confirmation.close();
@@ -728,7 +733,6 @@ async function openCacheDialog() {
             finally{clearing=false;}
             },
           },
-          { label: '關閉', act: ()=>confirmation.close() },
         ]);
       },
     },

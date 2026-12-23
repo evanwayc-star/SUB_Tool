@@ -154,8 +154,8 @@ it.each(['srt', 'ass', 'encore', 'txt', 'xlsx'])('單軌 %s 匯出等待背景�
   confirmButton().click();
 
   expect(desktop.exportSub).toHaveBeenCalledOnce();
-  // XLSX 的 store-mode ZIP 內是 UTF-8 XML，其餘格式為 UTF-16LE 文字。
-  const contents = Buffer.from(desktop.exportSub.mock.calls[0][1], 'base64').toString(format === 'xlsx' ? 'utf8' : 'utf16le');
+  // XLSX 的 store-mode ZIP 與 ASS 為 UTF-8，其餘文字格式為 UTF-16LE。
+  const contents = Buffer.from(desktop.exportSub.mock.calls[0][1], 'base64').toString((format === 'xlsx' || format === 'ass') ? 'utf8' : 'utf16le');
   expect(contents).toContain('單軌第一句');
   expect(contents).not.toContain('背景辨識新稿');
   expect(desktop.exportDirectory).not.toHaveBeenCalled();
@@ -257,7 +257,8 @@ it('字幕與備註同批匯出採用同份快照，不把 live 軌道樣式預�
     confirmButton().click();
     expect(desktop.exportDirectory).toHaveBeenCalledOnce();
     const files=desktop.exportDirectory.mock.calls[0][0];
-    const decode=file=>Buffer.from(file.content,'base64').subarray(2).toString('utf16le');
+    const {decodeText}=await import('../src/util.js');
+    const decode=file=>decodeText(Buffer.from(file.content,'base64'));
     const ass=SubFormats.parseASS(decode(files.find(file=>file.ext==='ass')));
     expect(ass.subtool.tracks[0].fontSize).toBe(48);
     expect(decode(files.find(file=>file.ext==='csv'))).toContain(originalNote);

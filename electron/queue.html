@@ -9,22 +9,24 @@
       --surface: #131722;
       --surface-raised: #181d29;
       --surface-hover: #1f2636;
-      --border: rgba(255, 255, 255, 0.08);
-      --border-strong: rgba(255, 255, 255, 0.16);
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.18);
       --text: #f1f5f9;
       --text-dim: #94a3b8;
       --text-muted: #8090a6;
       --accent: #f59e0b;
+      --accent-hover: #fbbf24;
       --accent-bg: rgba(245, 158, 11, 0.14);
-      --success: #10b981;
+      --success: #4ade80;
       --success-bg: rgba(16, 185, 129, 0.12);
       --warn: #f59e0b;
       --warn-bg: rgba(245, 158, 11, 0.12);
-      --error: #ef4444;
+      --error: #f87171;
       --error-bg: rgba(239, 68, 68, 0.12);
     }
 
     * { box-sizing: border-box; }
+    input[type="checkbox"] { accent-color: var(--accent); }
     html, body { width: 100%; min-height: 100%; }
     body {
       display: flex;
@@ -87,7 +89,7 @@
       font-family: inherit;
       font-size: 12px;
       font-weight: 600;
-      transition: all .15s ease;
+      transition: background-color .15s ease, border-color .15s ease, color .15s ease;
     }
     button:disabled, select:disabled { opacity: .5; cursor: default; }
     button:not(:disabled):hover { border-color: var(--border-strong); background: var(--surface-hover); color: #ffffff; }
@@ -239,15 +241,13 @@
     }
     .queue-empty {
       display: grid;
-      min-height: 108px;
+      min-height: 120px;
       place-items: center;
-      padding: 20px;
+      padding: 28px 20px;
       color: var(--text-muted);
-      border: 1px dashed var(--border-strong);
-      border-radius: 8px;
-      font-size: 12px;
+      font-size: 12.5px;
       text-align: center;
-      background: rgba(255, 255, 255, 0.01);
+      background: transparent;
     }
 
     .job {
@@ -262,7 +262,7 @@
       border: 1px solid var(--border);
       border-radius: 8px;
       background: var(--surface-raised);
-      transition: all .16s ease;
+      transition: border-color .16s ease, background-color .16s ease;
     }
     .job-grip {
       grid-area: grip;
@@ -430,7 +430,6 @@
     .progress-bar-fill {
       height: 100%;
       border-radius: 999px;
-      transition: width .32s ease;
     }
     .job-timing {
       display: flex;
@@ -450,13 +449,13 @@
     .job-timing-item b { color: var(--text-dim); font-weight: 700; }
     .job-actions { display: flex; grid-area: actions; flex-wrap: wrap; gap: 6px; justify-content: flex-end; align-items: center; }
     .job-actions button { min-height: 32px; padding: 5px 9px; font-size: 12px; }
-    .job-actions:has(.remove-question) > button { display: none; }
-    .remove-question { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-    .remove-question:focus, .job-editor:focus { outline: none; }
+    .job-actions:has(.remove-question, .stop-question) > button { display: none; }
+    .remove-question, .stop-question { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+    .remove-question:focus, .stop-question:focus, .job-editor:focus { outline: none; }
     button[data-enter-default]:not(:disabled)::after { content: "↵" / ""; margin-inline-start: .35em; font-size: .87em; opacity: .8; }
-    .remove-question p { flex-basis: 100%; font-size: 12px; overflow-wrap: anywhere; }
-    [data-remove="confirm"], [data-action="stop"] { color: #ffc5c5; border-color: #994d55; }
-    [data-remove="confirm"]:hover:not(:disabled), [data-action="stop"]:hover:not(:disabled) { background: #562e34; border-color: #ba6a73; }
+    .remove-question p, .stop-question p { flex-basis: 100%; font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+    [data-remove="confirm"], [data-stop="confirm"], [data-action="stop"] { color: #fecaca; border-color: rgba(239, 68, 68, 0.5); background: rgba(239, 68, 68, 0.14); }
+    [data-remove="confirm"]:hover:not(:disabled), [data-stop="confirm"]:hover:not(:disabled), [data-action="stop"]:hover:not(:disabled) { background: rgba(239, 68, 68, 0.28); border-color: rgba(248, 113, 113, 0.72); color: #ffffff; }
     .job-actions select {
       min-height: 28px;
       padding: 3px 6px;
@@ -610,7 +609,9 @@
     }
 
     @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+      html, body { scroll-behavior: auto; }
+      button, .job, .job-grip { transition: none; }
+      .status-running .status-icon { animation: none; opacity: 1; }
     }
   </style>
 </head>
@@ -1033,7 +1034,7 @@
           question.setAttribute('role', 'group');
           question.setAttribute('aria-label', '確認刪除工作');
           question.tabIndex = -1;
-          question.innerHTML = '<p></p><button type="button" data-remove="cancel">取消</button><button type="button" data-remove="confirm" data-enter-default aria-keyshortcuts="Enter">確定刪除</button>';
+          question.innerHTML = '<p></p><button type="button" data-remove="cancel">取消</button><button type="button" data-remove="confirm">確定刪除</button>';
           question.querySelector('p').textContent = `刪除「${outName}」後需重新送出交付。`;
           question.querySelector('[data-remove="cancel"]').onclick = () => question.remove();
           question.querySelector('[data-remove="confirm"]').onclick = () => {
@@ -1044,7 +1045,25 @@
           actions.appendChild(question);
           question.focus({ preventScroll: true });
         });
-        el.querySelector('[data-action="stop"]')?.addEventListener('click', () => window.queueAPI.stopJob(job.id));
+        el.querySelector('[data-action="stop"]')?.addEventListener('click', () => {
+          const actions = el.querySelector('.job-actions');
+          if (actions.querySelector('.stop-question')) return;
+          const question = document.createElement('div');
+          question.className = 'stop-question';
+          question.setAttribute('role', 'group');
+          question.setAttribute('aria-label', '確認停止轉檔');
+          question.tabIndex = -1;
+          question.innerHTML = '<p></p><button type="button" data-stop="cancel">取消</button><button type="button" data-stop="confirm">確定停止</button>';
+          question.querySelector('p').textContent = `停止轉檔「${outName}」？目前進度將中止。`;
+          question.querySelector('[data-stop="cancel"]').onclick = () => question.remove();
+          question.querySelector('[data-stop="confirm"]').onclick = () => {
+            if (!question.isConnected || !_jobs.some(current => current.id === job.id && current.status === 'running')) return;
+            question.remove();
+            window.queueAPI.stopJob(job.id);
+          };
+          actions.appendChild(question);
+          question.focus({ preventScroll: true });
+        });
         const refreshRetry = () => {
           const action = _retryActions.get(job.id);
           const current = action && sameRetryTarget(job, action) ? action : null;
@@ -1340,7 +1359,7 @@
 
       placeJobCards(UI.completedList, completed.map(cardFor));
       placeJobCards(UI.unfinishedList, unfinished.length > 0 ? unfinished.map(cardFor) : [emptyState(_jobs.length === 0
-        ? '目前沒有匯出工作。'
+        ? '目前沒有匯出工作。請於主視窗按「匯出影片」建立交付項目。'
         : '所有工作都已完成。')]);
     }
 
@@ -1486,18 +1505,23 @@
     document.addEventListener('keydown', e => {
       if (e.isComposing || e.keyCode === 229) return;
       const target = e.target;
-      const question = target.closest?.('.remove-question');
+      const question = target.closest?.('.remove-question, .stop-question');
       if (e.key === 'Escape' && question) {
         e.preventDefault();
         question.remove();
+        return;
+      }
+      const editor = target.closest?.('.job-editor');
+      if (e.key === 'Escape' && editor) {
+        e.preventDefault();
+        editor.querySelector('[data-f="cancel"]')?.click();
         return;
       }
       if (e.key === 'Tab' || e.key === 'Enter' || e.key === ' ') {
         if (e.key === ' ' && target.matches?.('input[type=number],textarea,[contenteditable=true]')) return;
         e.preventDefault();
         if (e.key === 'Enter' && !e.repeat && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
-          // Several cards can be open. Enter belongs to the current question or editor.
-          target.closest?.('.remove-question, .job-editor')?.querySelector('[data-enter-default]:not(:disabled)')?.click();
+          target.closest?.('.job-editor')?.querySelector('[data-enter-default]:not(:disabled)')?.click();
         }
         return;
       }

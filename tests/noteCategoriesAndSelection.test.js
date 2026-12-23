@@ -324,4 +324,33 @@ describe('影片匯出書籤：全部三類別皆納入書籤', () => {
     expect(State.notes[0].text).toBe('第一行\n第二行');
     expect(document.getElementById('modalBg').classList.contains('show')).toBe(false);
   });
+
+  it('「清除該類備註」在單一類別分頁只清除該類別備註並保留其他類別，在「全部」分頁則清除全部', () => {
+    State.notes = [
+      { id: 'c1', time: 1, text: '一般備註', done: false, category: 'note' },
+      { id: 'c2', time: 2, text: '字卡一', done: false, category: 'card' },
+      { id: 'c3', time: 3, text: '字卡二', done: false, category: 'card' },
+      { id: 'c4', time: 4, text: '翻譯一', done: false, category: 'translate' },
+    ];
+    History.reset();
+
+    // 切到「字卡用」後執行清除：僅刪 c2、c3，保留 c1 與 c4
+    Notes.setNoteCategoryFilter('card');
+    Notes.clearAllNotes();
+    expect(document.getElementById('modalTitle').textContent).toBe('清除「字卡用」備註');
+    expect(document.getElementById('modalBody').textContent).toContain('2 條備註');
+    document.querySelector('#modalFoot button.danger').click();
+    expect(State.notes.map(n => n.id)).toEqual(['c1', 'c4']);
+
+    // 再次於空的「字卡用」按清除：不彈窗
+    Notes.clearAllNotes();
+    expect(document.getElementById('modalBg').classList.contains('show')).toBe(false);
+
+    // 切回「全部」後執行清除：清除剩餘 c1、c4
+    Notes.setNoteCategoryFilter('all');
+    Notes.clearAllNotes();
+    expect(document.getElementById('modalTitle').textContent).toBe('清除所有備註');
+    document.querySelector('#modalFoot button.danger').click();
+    expect(State.notes).toEqual([]);
+  });
 });

@@ -142,9 +142,9 @@ export async function openProcessMonitorDialog({ openModal, closeModal, showToas
     `<div class="proc-hw-grid" id="procHwGrid">${renderHardwareSummaryCards(null)}</div>` +
     `<div tabindex="0" role="region" aria-labelledby="procTableCaption" class="proc-table-wrap" id="procTableWrap">` +
     `<table class="proc-table">` +
-    `<caption id="procTableCaption" class="proc-table-caption">讀取中…</caption>` +
+    `<caption id="procTableCaption" class="proc-table-caption">處理程序清單（每 2 秒自動更新）</caption>` +
     `<thead><tr>` +
-    `<th scope="col">程序_項目</th>` +
+    `<th scope="col">程序／項目</th>` +
     `<th scope="col" class="proc-col-num">PID</th>` +
     `<th scope="col" class="proc-col-num">CPU</th>` +
     `<th scope="col" class="proc-col-num">GPU</th>` +
@@ -152,7 +152,7 @@ export async function openProcessMonitorDialog({ openModal, closeModal, showToas
     `<th scope="col">狀態與效率</th>` +
     `</tr></thead>` +
     `<tbody id="procTableBody">` +
-    `<tr><td colspan="6" class="proc-empty">讀取中…</td></tr>` +
+    `<tr><td colspan="6" class="proc-empty">正在讀取處理程序資訊…</td></tr>` +
     `</tbody>` +
     `</table>` +
     `</div>` +
@@ -187,7 +187,7 @@ export async function openProcessMonitorDialog({ openModal, closeModal, showToas
     html,
     [
       { label: '立即更新', id: 'procRefreshBtn', act: () => { void refresh(); } },
-      { label: '關閉', primary: true, act: closeModal },
+      { label: '關閉', act: closeModal },
     ],
     { width: '900px', onDismiss: stopPolling, onReplaced: stopPolling },
   );

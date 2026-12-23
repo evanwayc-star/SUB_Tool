@@ -12,13 +12,14 @@ vi.mock('../src/util.js',async original=>({...await original(),downloadBytes:wri
 import { prepareSubtitleFileExport } from '../src/subtitle-file-export.js';
 import { buildXLSX } from '../src/xlsx-export.js';
 import { SubFormats } from '../src/formats.js';
+import { decodeText } from '../src/util.js';
 
 const {writeDirectoryFiles}=createRequire(import.meta.url)('../electron/directory-output.js');
 const snapshot=(names=['對白'])=>({mediaName:'影片.mov',fps:25,dropFrame:false,
   tracks:names.map(name=>({name})),notes:[],
   cues:names.map((_,track)=>({id:`cue-${track}`,track,start:track,end:track+1,text:`第 ${track+1} 軌完整內容`,timed:true})),
 });
-const text=file=>Buffer.from(file.content,'base64').subarray(2).toString('utf16le');
+const text=file=>decodeText(Buffer.from(file.content,'base64'));
 beforeEach(()=>{writer.desktop=true;writer.desk={};writer.download.mockReset();});
 
 describe('字幕檔案匯出的完整內容與完成結果',()=>{
@@ -108,7 +109,13 @@ describe('字幕檔案匯出的完整內容與完成結果',()=>{
     const files=writer.desk.exportDirectory.mock.calls[0][0];
     expect(files.every(file=>file.name.startsWith('ST_影片_'))).toBe(true);
     expect(text(files.find(file=>file.name.endsWith('.txt')))).toContain('00:00:01:12');
-    const ass=SubFormats.parseASS(text(files.find(file=>file.ext==='ass')));
+    const assFileEntry = files.find(file=>file.ext==='ass');
+    const assRawBytes = Buffer.from(assFileEntry.content, 'base64');
+    expect([...assRawBytes.subarray(0, 3)]).toEqual([0xEF, 0xBB, 0xBF]);
+    const assText = text(assFileEntry);
+    expect(assText).toContain('\r\n');
+    expect(assText.indexOf('PlayResX:')).toBeLessThan(assText.indexOf('; SUBTOOL-META:'));
+    const ass=SubFormats.parseASS(assText);
     expect(ass.subtool.fps).toBe(25);
     expect(ass.subtool.cues).toHaveLength(1);
     expect(ass.subtool.cues[0].text).toBe('第 1 軌完整內容');

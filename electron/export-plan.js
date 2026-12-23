@@ -31,7 +31,7 @@ const { deliveryFrameRateRatio, exactDeliveryFrameRate, deliveryFrameCount } = r
 const { normalizeDeliveryChapters } = require('../shared/delivery-chapters.cjs');
 const { deliveryResolution } = require('../shared/delivery-resolution.cjs');
 const { aacKbps, normalizeMp3Kbps, getDeliveryFormatPreset, normalizeDeliveryPresetAudio, deliveryPresetAudioProblem, bdVideoMode, isAudioDeliveryFormat } = require('../shared/delivery-formats.cjs');
-const { buildLimiterFilter, normalizeAudioLimiterSpec, audioLimiterFilter, HARD_LIMITER_PRESETS } = require('../shared/audio-loudness.cjs');
+const { buildLimiterFilter, normalizeAudioLimiterSpec, audioLimiterFilter, buildDownmix51To20Filter, HARD_LIMITER_PRESETS } = require('../shared/audio-loudness.cjs');
 const { airlineEncoding } = require('./airline-encoding');
 const { discEncoding } = require('./disc-encoding');
 const { sourceVideoClockSeek, sourceAudioClockFilter, sourceVideoTimestampFilter, sourceFrameSelectionFilter, timestampOffset } = require('./media-source-clock');
@@ -46,7 +46,19 @@ const _EXPORT_LAYOUTS = Object.freeze({
   // 注意：5.1 聲道在 FFmpeg 必須使用標準的 '5.1' 配置 (搭配 BL, BR) 而非 '5.1(side)' (搭配 SL, SR)。
   // 若使用 '5.1(side)'，AAC 編碼器會被迫啟用 PCE (Program Config Element) 標記非標準聲道位置，
   // 導致極多主流播放器與剪輯軟體（如 Premiere Pro）無法解碼而變成靜音。
-  '5.1':      { channels: 6, channelLayout: '5.1',        channelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR'], title: '5.1 (L, R, C, LFE, Ls, Rs)' },
+  '5.1':        { channels: 6, channelLayout: '5.1',        channelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR'], title: '5.1 (L, R, C, LFE, Ls, Rs)' },
+  // 5.1 降混 2.0：吃入 6 條單聲道專案 bus（L, R, C, LFE, Ls, Rs），依 ITU-R BS.775-3 Lo/Ro
+  // 混成 2 聲道 Stereo 並套用 4× 超取樣 -1.0 dBTP True-Peak 限制器防止爆音。
+  stereoFrom51: {
+    channels: 2,
+    inputChannels: 6,
+    channelLayout: 'stereo',
+    inputChannelLayout: '5.1',
+    inputChannelNames: ['FL', 'FR', 'FC', 'LFE', 'BL', 'BR'],
+    channelNames: ['FL', 'FR'],
+    downmix51To20: true,
+    title: '2.0-FM (5.1 Downmix)',
+  },
 });
 /* WAV 的多聲道檔本質上仍是一條 interleaved stream；保留 bus 順序並以 WAVEFORMATEXTENSIBLE
    可辨識的 channel mask 寫出。18 軌是使用者明確需要的情境，這份清單涵蓋到 32 軌。 */
@@ -183,7 +195,8 @@ function _normalizeAudioPlan(raw, { requireStreams = true } = {}) {
     const spec = _EXPORT_LAYOUTS[layout];
     if (!spec) _exportPlanError(`不支援的輸出格式：${layout || '（空白）'}。`);
     const busIds = Array.isArray(stream?.busIds) ? stream.busIds : [];
-    if (busIds.length !== spec.channels) _exportPlanError(`${spec.title} 需要 ${spec.channels} 條專案音軌。`);
+    const expectedBusCount = spec.inputChannels ?? spec.channels;
+    if (busIds.length !== expectedBusCount) _exportPlanError(`${spec.title} 需要 ${expectedBusCount} 條專案音軌。`);
     if (new Set(busIds).size !== busIds.length) _exportPlanError(`${spec.title} 不能重複使用同一條專案音軌。`);
     for (const busId of busIds) {
       if (!ids.has(busId)) _exportPlanError(`輸出 stream 引用了不存在的專案音軌：${String(busId)}`);
@@ -300,13 +313,19 @@ function _buildPlannedAudio(plan, inputs, fc, inputIndex, duration, reusableMast
       }
       return l;
     });
+    const loudnessOpts = plan.loudness || stream.loudness;
     let label;
-    if (stream.spec.channels === 1) label = inputLabels[0];
-    else {
+    if (stream.spec.downmix51To20) {
+      const rawLabel = `[apS${si}Raw]`;
+      label = `[apS${si}]`;
+      fc.push(_joinFilter(inputLabels, stream.spec.inputChannelLayout, stream.spec.inputChannelNames, rawLabel));
+      fc.push(`${rawLabel}${buildDownmix51To20Filter({ duration, applyLimiter: !loudnessOpts?.enabled })}${label}`);
+    } else if (stream.spec.channels === 1) {
+      label = inputLabels[0];
+    } else {
       label = `[apS${si}]`;
       fc.push(_joinFilter(inputLabels, stream.spec.channelLayout, stream.spec.channelNames, label));
     }
-    const loudnessOpts = plan.loudness || stream.loudness;
     if (loudnessOpts?.enabled) {
       const normLabel = `[apS${si}Norm]`;
       const filterRes = buildLimiterFilter(loudnessOpts);
@@ -330,6 +349,31 @@ function _buildWavOutput(busLabels, plan, fc) {
     fc.push(_joinFilter(labels, names.join('+'), names, label));
   }
   if (plan.loudness?.enabled && label) {
+    const normWav = '[wavNorm]';
+    const filterRes = buildLimiterFilter(plan.loudness);
+    fc.push(`${label}${filterRes.filter}${normWav}`);
+    label = normWav;
+  }
+  return { label, channels };
+}
+function _buildWavFromStreams(streamLabels, plan, fc) {
+  const channels = streamLabels.reduce((sum, item) => sum + item.stream.spec.channels, 0);
+  if (channels > _WAV_CHANNEL_ORDER.length)
+    _exportPlanError(`WAV 單檔目前最多可輸出 ${_WAV_CHANNEL_ORDER.length} 條獨立 mono 音軌。`);
+  if (streamLabels.length === 1) {
+    return { label: streamLabels[0].label, channels };
+  }
+  const names = _WAV_CHANNEL_ORDER.slice(0, channels);
+  const mappings = [];
+  let outIdx = 0;
+  streamLabels.forEach((item, streamIdx) => {
+    for (let ch = 0; ch < item.stream.spec.channels; ch++) {
+      mappings.push(`${streamIdx}.${ch}-${names[outIdx++]}`);
+    }
+  });
+  let label = '[wavOut]';
+  fc.push(`${streamLabels.map(item => item.label).join('')}join=inputs=${streamLabels.length}:channel_layout=${names.join('+')}:map=${mappings.join('|')}${label}`);
+  if (plan.loudness?.enabled) {
     const normWav = '[wavNorm]';
     const filterRes = buildLimiterFilter(plan.loudness);
     fc.push(`${label}${filterRes.filter}${normWav}`);
@@ -476,7 +520,10 @@ function prepareDeliveryPayload(spec = {}) {
   const normalizedAudio = normalizeDeliveryPresetAudio(spec.format, spec.audioPlan);
   const problem = deliveryPresetAudioProblem(spec.format, normalizedAudio);
   if (problem) throw new Error(problem);
-  const normalizedPlan = _normalizeAudioPlan(normalizedAudio, { requireStreams: spec.format !== 'wav' });
+  const wavUsesStreamDownmix = spec.format === 'wav'
+    && Array.isArray(normalizedAudio?.streams)
+    && normalizedAudio.streams.some(s => s?.layout === 'stereoFrom51');
+  const normalizedPlan = _normalizeAudioPlan(normalizedAudio, { requireStreams: spec.format !== 'wav' || wavUsesStreamDownmix });
   const bdMode = spec.format === 'bd-iso' ? bdVideoMode(spec.fps) : null;
   if (spec.format === 'bd-iso' && (!bdMode || (spec.projectFps != null && bdMode.fps + 0.001 < Number(spec.projectFps)))) {
     throw new Error('BD 輸出影格率必須是支援的光碟格式，且不得低於專案 FPS');
@@ -535,7 +582,9 @@ function buildDeliveryArgv(spec = {}, env = {}) {
     if (!audioPlan) _exportPlanError(`${format.toUpperCase()} 匯出需要專案音軌路由資料。`);
     const inputs = [], fc = [];
     const surroundMp3 = format === 'mp3' && audioPlan.streams[0].layout === '5.1';
-    const planned = _buildPlannedAudio(surroundMp3 ? { ...audioPlan, loudness: null } : audioPlan,
+    const wavUsesStreamDownmix = format === 'wav' && audioPlan.streams.some(s => s.spec?.downmix51To20);
+    const deferLoudnessToFinal = surroundMp3 || (wavUsesStreamDownmix && audioPlan.streams.length > 1);
+    const planned = _buildPlannedAudio(deferLoudnessToFinal ? { ...audioPlan, loudness: null } : audioPlan,
       inputs, fc, 0, D, null, env.audioVideoStartOffset, env.sourceClock);
     if (format === 'mp3') {
       const { stream, label } = planned.streamLabels[0];
@@ -556,7 +605,9 @@ function buildDeliveryArgv(spec = {}, env = {}) {
         duration: D, plannedEncoder: 'libmp3lame', isGpu: false, kbps: null, audioBitrates: [`${bitrate}k`], audioChannels: channels,
       };
     }
-    const wav = _buildWavOutput(planned.busLabels, audioPlan, fc);
+    const wav = wavUsesStreamDownmix
+      ? _buildWavFromStreams(planned.streamLabels, audioPlan, fc)
+      : _buildWavOutput(planned.busLabels, audioPlan, fc);
     return {
       args: ['-y', ...inputs, '-filter_complex', fc.join(';'), '-map', wav.label,
         '-map_chapters', '-1', '-ar', '48000', '-c:a', 'pcm_s24le', '-rf64', 'auto', outPath],

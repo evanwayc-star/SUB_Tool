@@ -802,6 +802,7 @@ function tlContextMenuHandler(e){
       enabled,
       waveOptions:wave.options,
       selectedWave:wave.selected,
+      waveGain:State.waveGain,
       hasLimiter,
       limiterLabel,
     },{
@@ -821,6 +822,7 @@ function tlContextMenuHandler(e){
       toggleAudio:()=>runExternalAudioMenuAction('toggleExternalAudioEnabled',[assetId]),
       openAudioRouting:()=>AudioRouting.openForSource(sourceId),
       selectWave,
+      setWaveGain: value => emit('timeline:waveGain', value),
       removeAudio:()=>runExternalAudioMenuAction('removeExternalAudio',[assetId],{clearSelection:true}),
     }));
     return;
@@ -844,6 +846,7 @@ function tlContextMenuHandler(e){
       waveOptions:wave.options,
       selectedWave:wave.selected,
       waveSourceCount:waveSourceIds.length,
+      waveGain:State.waveGain,
       hasLimiter,
       limiterLabel,
     },{
@@ -858,6 +861,7 @@ function tlContextMenuHandler(e){
       }),
       openAudioRouting:()=>AudioRouting.openForSource(sourceId),
       selectWave,
+      setWaveGain: value => emit('timeline:waveGain', value),
     }));
     return;
   }

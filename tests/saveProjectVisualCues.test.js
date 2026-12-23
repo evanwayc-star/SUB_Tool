@@ -28,21 +28,23 @@ describe('儲存專案視覺提示', () => {
     `;
   });
 
-  it('頂部儲存專案與匯出字幕使用完全相同的樣式', () => {
+  it('頂部儲存專案與匯出字幕維持統一中性工具列樣式（僅匯出影片保留琥珀 CTA）', () => {
     const saveStyle = getComputedStyle(document.querySelector('[data-act="save-project"]'));
     const exportStyle = getComputedStyle(document.querySelector('[data-act="exp-dialog"]'));
     expect(saveStyle.backgroundColor).toBe(exportStyle.backgroundColor);
     expect(saveStyle.borderColor).toBe(exportStyle.borderColor);
     expect(saveStyle.color).toBe(exportStyle.color);
     expect(saveStyle.fontWeight).toBe(exportStyle.fontWeight);
-    expect(css).toMatch(/button\[data-act="save-project"\]:hover,\s*button\[data-act="exp-dialog"\]:hover\s*\{/);
+    expect(css).toMatch(/button\[data-act="exp-video"\]\s*\{[^}]*background:var\(--accent\)/);
   });
 
-  it('toast 在原框外增加淺紅色外框', () => {
+  it('toast 採暗房高對比深底浮層與語意狀態（不再白紫閃光或外加亮粉紅外框）', () => {
     const style = getComputedStyle(document.querySelector('.toast'));
-    expect(style.outlineColor).toBe('rgb(252, 165, 165)');
-    expect(style.outlineStyle).toBe('solid');
-    expect(style.outlineWidth).toBe('2px');
-    expect(style.outlineOffset).toBe('2px');
+    expect(style.backgroundColor).toBe('rgb(24, 29, 41)');
+    expect(style.color).toBe('rgb(241, 245, 249)');
+    expect(style.borderStyle).toBe('solid');
+    expect(style.borderWidth).toBe('1px');
+    expect(css).toMatch(/\.toast\[data-tone="error"\]/);
+    expect(css).toMatch(/\.toast\[data-tone="ok"\]/);
   });
 });

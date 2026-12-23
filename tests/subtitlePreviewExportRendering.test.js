@@ -83,8 +83,10 @@ native('字幕預覽與 ASS 實際像素', () => {
       const failures=[];
       samples.forEach((s,index)=>{
         expect(results[index].fontLoaded).toBe(true);
-        const ass=Buffer.from(results[index].content,'base64').toString('utf16le').replace(/^\uFEFF/,'');
-        writeFileSync(path.join(directory,`${index}.ass`),ass);
+        const assRaw = Buffer.from(results[index].content, 'base64');
+        expect([...assRaw.subarray(0, 3)]).toEqual([0xEF, 0xBB, 0xBF]);
+        const ass = assRaw.subarray(3).toString('utf8');
+        writeFileSync(path.join(directory, `${index}.ass`), assRaw);
         const parsed=SubFormats.parseASS(ass).subtool;
         expect(parsed.cues).toHaveLength(1);
         expect(parsed.cues[0]).toMatchObject({id:s.cue.id,text:s.cue.text,start:0,end:2});

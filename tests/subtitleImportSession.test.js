@@ -213,7 +213,7 @@ describe('字幕匯入工作歸屬',()=>{
     const original=State.cues.map(({text,start,end,timed})=>({text,start,end,timed}));
     expect(original.map(cue=>cue.start)).toEqual([0,0.001,0.002]);
     const ass=fileData('ass',State.cues);
-    const text=Buffer.from(ass.content,'base64').subarray(2).toString('utf16le');
+    const text=Buffer.from(ass.content,'base64').subarray(3).toString('utf8');
     const parsed=subio._parseSubtitleText(text,'ass');
     expect(parsed.subtool.cues).toHaveLength(3);
     State.cues=[];State.tracks=[{name:'原軌',visible:true,locked:false}];
@@ -226,7 +226,7 @@ describe('字幕匯入工作歸屬',()=>{
     State.mediaName='video.mov';State.fps=25;
     const source=[{id:'source',start:1,end:2,text:'標準時間',track:0,timed:true}];
     const file=fileData('ass',source);
-    const ass=Buffer.from(file.content,'base64').subarray(2).toString('utf16le');
+    const ass=Buffer.from(file.content,'base64').subarray(3).toString('utf8');
     const metadata=structuredClone(subio._parseSubtitleText(ass,'ass').subtool);
     if(field==='startFrame') metadata.cues[0].startFrame=26;
     if(field==='endFrame') metadata.cues[0].endFrame=51;

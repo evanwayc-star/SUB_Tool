@@ -50,7 +50,7 @@ import { refreshAudioNormalizerDialog } from './audio-normalizer-dialog.js';
 import { bindPreviewStatusView, bindProxyStatusView } from './preview-status-view.js';
 import { renderProjectCanvasButton } from './project-canvas-preview.js';
 import { AudioRouting } from './audio-routing.js';
-import { RULER_H, ROW_H, tracksTop, tracksScrollTop, viewportW, layoutTimeline, drawRuler, niceStep, fmtTick, drawWave, renderTrackRows, renderCueBlocks, trackFromY, addTrack, removeTrack, moveSelectedToTrack, updatePlayhead, drawTimeline, setZoom, zoomFit, zoomFitVideo, refreshTrackGutterActive, refreshClipEffectBadges } from './timeline-renderer.js';
+import { RULER_H, ROW_H, tracksTop, tracksScrollTop, viewportW, layoutTimeline, drawRuler, niceStep, fmtTick, drawWave, renderTrackRows, renderCueBlocks, trackFromY, addTrack, removeTrack, moveSelectedToTrack, updatePlayhead, drawTimeline, setZoom, zoomFit, zoomFitVideo, refreshTrackGutterActive, refreshClipEffectBadges, setWaveGain, stepWaveGain, refreshWaveGainUI } from './timeline-renderer.js';
 import { renderSubList, renderCheckPanel, renderSubRow, selectCue, selectCueSingle, bindSubtitleJumpInput, refreshSelectionUI, updateTlSel, deleteSelected, refreshStyleSummaries, updateSearchCount, refreshSearchHighlights, subtitleRow, applyCueStylePatch } from './subtitles.js';
 import { addCue, addCueRelative, deleteCue, sortCues, trimTrackSpaces, snapAllCuesToFrames, hasActiveCueEdit } from './subtitle-model.js';
 import { searchUpdate, searchNav, searchReplace, searchSelectAll, setSelectCueHandler } from './subtitle-search.js';
@@ -394,6 +394,11 @@ $('fpsSel').addEventListener('change',e=>{
   e.target.blur();
 });
 $('zoomBar').addEventListener('input',e=>setZoom(+e.target.value));
+$('waveGainSel')?.addEventListener('change',e=>setWaveGain(e.target.value));
+$('waveGainCtrl')?.addEventListener('wheel',e=>{
+  e.preventDefault();
+  stepWaveGain(e.deltaY < 0 ? 1 : -1);
+},{passive:false});
 
 
 
@@ -590,21 +595,56 @@ function initUI(){
       setTimelineToolbarCollapsed({ button:$('tlToolbarToggle'), options:$('tlToolbarOptions') }, d.tc===true);
     }catch(_){}
   };
-  const dragSplit=(handle,onMove)=>{ handle.addEventListener('mousedown',e=>{ e.preventDefault();
-    handle.classList.add('dragging');
-    const mv=ev=>onMove(ev); const up=()=>{handle.classList.remove('dragging');document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);drawTimeline();saveLayout();};
-    document.addEventListener('mousemove',mv); document.addEventListener('mouseup',up); }); };
+  const dragSplit=(handle,onMove)=>{
+    let activeId=null;
+    const stop=()=>{
+      if(activeId===null) return;
+      if(handle.hasPointerCapture?.(activeId)) handle.releasePointerCapture(activeId);
+      activeId=null;
+      handle.classList.remove('dragging');
+      drawTimeline();saveLayout();
+    };
+    handle.addEventListener('pointerdown',e=>{
+      if(e.button!==0 || e.isPrimary===false) return;
+      e.preventDefault();
+      activeId=e.pointerId;
+      handle.setPointerCapture?.(e.pointerId);
+      handle.classList.add('dragging');
+    });
+    handle.addEventListener('pointermove',e=>{
+      if(e.pointerId!==activeId) return;
+      onMove(e);
+    });
+    handle.addEventListener('pointerup',e=>{ if(e.pointerId===activeId) stop(); });
+    handle.addEventListener('pointercancel',e=>{ if(e.pointerId===activeId) stop(); });
+    handle.addEventListener('lostpointercapture',stop);
+  };
   const right=$('rightPanel'), tl=$('timelinePanel');
   dragSplit($('splitV'),ev=>{ right.style.width=clamp(window.innerWidth-ev.clientX-3,220,window.innerWidth-360)+'px'; });
   dragSplit($('splitH'),ev=>{ const r=tl.getBoundingClientRect(); tl.style.height=clamp(r.bottom-ev.clientY,140,window.innerHeight-200)+'px'; drawTimeline(); });
   // 軌道欄寬度調整
   { const sp=$('tlGutterSplitter'), gt=$('tlGutter');
-    if(sp&&gt){ let sx=0,sw=0;
-      sp.addEventListener('mousedown',e=>{ e.preventDefault(); sx=e.clientX; sw=gt.offsetWidth;
+    if(sp&&gt){ let sx=0,sw=0,activeId=null;
+      const stop=()=>{
+        if(activeId===null) return;
+        if(sp.hasPointerCapture?.(activeId)) sp.releasePointerCapture(activeId);
+        activeId=null;
+        sp.classList.remove('dragging');
+        saveLayout();
+      };
+      sp.addEventListener('pointerdown',e=>{
+        if(e.button!==0 || e.isPrimary===false) return;
+        e.preventDefault(); sx=e.clientX; sw=gt.offsetWidth; activeId=e.pointerId;
+        sp.setPointerCapture?.(e.pointerId);
         sp.classList.add('dragging');
-        const mv=ev=>{ gt.style.width=clamp(sw+(ev.clientX-sx),60,360)+'px'; drawTimeline(); };
-        const up=()=>{ sp.classList.remove('dragging'); document.removeEventListener('mousemove',mv); document.removeEventListener('mouseup',up); saveLayout(); };
-        document.addEventListener('mousemove',mv); document.addEventListener('mouseup',up); });
+      });
+      sp.addEventListener('pointermove',e=>{
+        if(e.pointerId!==activeId) return;
+        gt.style.width=clamp(sw+(e.clientX-sx),60,360)+'px'; drawTimeline();
+      });
+      sp.addEventListener('pointerup',e=>{ if(e.pointerId===activeId) stop(); });
+      sp.addEventListener('pointercancel',e=>{ if(e.pointerId===activeId) stop(); });
+      sp.addEventListener('lostpointercapture',stop);
     }
   }
   $('tlToolbarToggle')?.addEventListener('click',()=>{
@@ -762,7 +802,7 @@ window.addEventListener('resize',()=>{
 document.addEventListener('change',(e)=>{
   const t=e.target;
   if(t.closest?.(WINDOW_CONTROLS)) return;
-  if(t.tagName==='SELECT' || (t.tagName==='INPUT' && t.type==='number')){
+  if(t.tagName==='SELECT' || (t.tagName==='INPUT' && (t.type==='number' || t.type==='range' || t.type==='color'))){
     setTimeout(()=>t.blur(),0);
   }
 });
@@ -802,6 +842,7 @@ function updateConfigUI() {
     const lbl = rippleBtn.querySelector('.lbl');
     if (lbl) lbl.textContent = on ? '連鎖移動' : '僅移選取';
   }
+  refreshWaveGainUI();
 }
 
 let _rafFrame = 0, _rafLastIdx = 0;

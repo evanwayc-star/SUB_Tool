@@ -39,6 +39,7 @@ import { openModal, closeModal, showToast } from './ui.js';
 import { requestConfirmation } from './confirmation-dialog.js';
 import { isTextEntry } from './dom.js';
 import { LAYOUTS, MAX_AUDIO_BUSES, DELIVERY_PRESETS, layoutWidth, AudioRoutingModel, resizeProjectAudioBuses } from './audio-routing-engine.js';
+import { renameStreamForDownmix } from './export-job-engine.js';
 
 
 function project(){
@@ -265,7 +266,7 @@ function openForSource(sourceKey){
   if(clip){ openForRoutingSource(clip); return; }
   showToast('找不到這個音訊來源');
 }
-function outputRowHtml(stream,index,buses=project().buses,delivery=false,streamLabel='輸出音軌'){
+function outputRowHtml(stream,index,buses=project().buses,delivery=false,streamLabel='輸出音軌',totalStreams=1){
   const layout=LAYOUTS[stream.layout]?stream.layout:'mono';
   const width=layoutWidth(layout);
   const firstId=stream.busIds?.[0]||'';
@@ -277,7 +278,11 @@ function outputRowHtml(stream,index,buses=project().buses,delivery=false,streamL
     const label=width===1?busName(bus,busIndex):`${busName(bus,busIndex)} – ${busName(end,busIndex+width-1)}`;
     return `<option value="${escapeHTML(bus.id)}" ${String(bus.id)===String(firstId)?'selected':''}>${escapeHTML(label)}</option>`;
   })].join('');
-  const channelNames=layout==='stereo'?['左聲道 L','右聲道 R']:layout==='stereoLtRt'?['左聲道 Lt','右聲道 Rt']:layout==='5.1'?['左 L','右 R','中央 C','低頻 LFE','左環繞 Ls','右環繞 Rs']:['單聲道'];
+  const channelNames=layout==='stereo'?['左聲道 L','右聲道 R']
+    :layout==='stereoLtRt'?['左聲道 Lt','右聲道 Rt']
+    :layout==='5.1'?['左 L','右 R','中央 C','低頻 LFE','左環繞 Ls','右環繞 Rs']
+    :layout==='stereoFrom51'?['左 L (0 dB)','右 R (0 dB)','中央 C (−3 dB 均分 L/R)','低頻 LFE (−6 dB 均分 L/R)','左環繞 Ls (−3 dB)','右環繞 Rs (−3 dB)']
+    :['單聲道'];
   const assignments=delivery?`<div class="audio-output-channels">${channelNames.map((name,channel)=>{
     const selected=String(stream.busIds?.[channel]||'');
     const options=['<option value="">— 未指定 —</option>',...buses.map((bus,busIndex)=>
@@ -285,18 +290,20 @@ function outputRowHtml(stream,index,buses=project().buses,delivery=false,streamL
     return `<label><span>${name}</span><select class="audio-output-bus" data-channel="${channel}" aria-label="輸出 ${index+1} ${name}">${options}</select></label>`;
   }).join('')}</div>`:`<select class="audio-output-start" aria-label="輸出 ${index+1} 的專案音軌">${busOpts}</select>`;
   const streamName=String(stream.name||'');
+  const soleStream = totalStreams <= 1;
   return `<tr data-stream-id="${escapeHTML(stream.id)}">
     <td data-label="${streamLabel}"><div class="audio-output-stream"><span class="audio-output-index">${index+1}</span><input class="audio-output-name" aria-label="${streamLabel} ${index+1} 名稱" value="${escapeHTML(streamName)}" placeholder="${streamLabel}名稱"></div></td>
     <td data-label="聲道格式"><select class="audio-output-layout" aria-label="輸出 ${index+1} 聲道格式">${layoutOpts}</select></td>
     <td data-label="${delivery?'輸出聲道 ← 專案音軌':'專案音軌'}">${assignments}</td>
-    <td><button type="button" class="audio-output-remove" aria-label="移除${streamLabel} ${index+1}" title="移除此${streamLabel}">−</button></td></tr>`;
+    <td><button type="button" class="audio-output-remove" aria-label="移除${streamLabel} ${index+1}" title="${soleStream?`至少保留一組${streamLabel}`:`移除此${streamLabel}`}"${soleStream?' disabled':''}>−</button></td></tr>`;
 }
 function outputStreamsFromDialog(buses, existingStreams){
   const streams=[];
-  const validIds=new Set((existingStreams||[]).map(stream=>String(stream.id)));
+  const existingById=new Map((existingStreams||[]).map(stream=>[String(stream.id),stream]));
   document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]').forEach(row=>{
     const id=row.dataset.streamId;
-    if(!validIds.has(String(id))) return;
+    const prev=existingById.get(String(id));
+    if(!prev) return;
     const layout=row.querySelector('.audio-output-layout')?.value||'mono';
     const start=row.querySelector('.audio-output-start')?.value||'';
     const startIndex=buses.findIndex(bus=>String(bus.id)===String(start));
@@ -306,7 +313,8 @@ function outputStreamsFromDialog(buses, existingStreams){
     const busIds=selections.length?Array.from({length:width},(_,channel)=>
       selections[channel]?.value ?? (firstIndex>=0?buses[firstIndex+channel]?.id||'':''))
       :startIndex>=0?buses.slice(startIndex,startIndex+width).map(bus=>bus.id):[];
-    const name=(row.querySelector('.audio-output-name')?.value||'').trim();
+    let name=(row.querySelector('.audio-output-name')?.value||'').trim();
+    if(prev.layout!==layout) name=renameStreamForDownmix(name,prev.layout,layout);
     streams.push({id,layout,busIds,...(name?{name}:{})});
   });
   return streams;
@@ -323,19 +331,50 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
   const mp3Delivery=deliveryFormat==='mp3';
   const streams=p.exportLayout.streams;
   const streamLabel=wavDelivery?'WAV 聲道群組':'輸出音軌';
-  const rows=streams.map((stream,index)=>outputRowHtml(stream,index,p.buses,delivery,streamLabel)).join('')||'<tr><td colspan="4" class="audio-route-empty">尚無可輸出的專案音訊軌。</td></tr>';
+  const rows=streams.map((stream,index)=>outputRowHtml(stream,index,p.buses,delivery,streamLabel,streams.length)).join('')||'<tr><td colspan="4" class="audio-route-empty">尚無可輸出的專案音訊軌。</td></tr>';
   const previousPresets=activeRoutingModal?.editor===editor && document.querySelector('.audio-output-presets');
   const presetsOpen=previousPresets ? previousPresets.open : !window.matchMedia?.('(max-width:620px)').matches;
-  const presetButtons=DELIVERY_PRESETS.map(preset=>{
+  const matchesPreset = preset => preset.streams.length === streams.length
+    && preset.streams.every((spec, idx) => streams[idx]?.layout === spec.layout);
+  const allMonoActive = streams.length === p.buses.length && streams.length > 0 && streams.every(s => s.layout === 'mono');
+  const presetBtn = preset => {
     let cls = 'audio-delivery-preset';
-    if(preset.label.includes('ME')) cls += ' preset-me';
+    if(preset.id === '6-downmix-20') cls += ' preset-downmix';
+    else if(preset.label.includes('ME')) cls += ' preset-me';
     else if(preset.label.includes('雙語')) cls += ' preset-bi';
-    const btn = `<button class="${cls}" type="button" data-preset="${preset.id}" title="${escapeHTML(preset.streams.map(stream=>stream.name).join(' + '))}">${escapeHTML(preset.label)}</button>`;
-    if (preset.id === '8-fm') {
-      return `<div style="flex-basis:100%;height:0;"></div>` + btn;
-    }
-    return btn;
+    const isActive = matchesPreset(preset);
+    if(isActive) cls += ' is-active';
+    return `<button class="${cls}" type="button" data-preset="${preset.id}" aria-pressed="${isActive}" title="${escapeHTML(preset.streams.map(stream=>stream.name).join(' + '))}">${escapeHTML(preset.label)}</button>`;
+  };
+  const presetById = id => DELIVERY_PRESETS.find(item => item.id === id);
+  const presetGroups = [
+    {
+      title: '基礎 / 2.0 立體聲',
+      extra: `<button id="audioOutputAllMono" class="${allMonoActive?'is-active':''}" type="button" aria-pressed="${allMonoActive}">全部專案音軌（Mono）</button>`,
+      ids: ['2-fm', '2-me', '4-me', '4-bi'],
+    },
+    {
+      title: '5.1 環繞 / 降混',
+      ids: ['6-fm', '6-downmix-20', '8-fm', '8-fm-rev'],
+    },
+    {
+      title: '多語 / ME 交付',
+      ids: ['6-bi-me', '10-me', '12-bi', '16-bi'],
+    },
+  ];
+  const presetGroupsHtml = presetGroups.map(group => {
+    const btns = (group.extra || '') + group.ids.map(presetById).filter(Boolean).map(presetBtn).join('');
+    return `<div class="audio-preset-group"><span class="audio-preset-group-label">${group.title}</span><div class="audio-delivery-presets">${btns}</div></div>`;
   }).join('');
+  const hasDownmix51=streams.some(stream=>stream?.layout==='stereoFrom51');
+  const downmixNote=hasDownmix51
+    ? `<div class="audio-downmix-note">
+        <div><b>5.1 → 2.0 降混聲道分配</b>（LFE 平均分配至左右聲道）：</div>
+        <div><b>輸出左 (L)</b> ← L (0 dB) + C (−3 dB) + LFE (−6 dB) + Ls (−3 dB)</div>
+        <div><b>輸出右 (R)</b> ← R (0 dB) + C (−3 dB) + LFE (−6 dB) + Rs (−3 dB)</div>
+        <div><b>防爆音保護</b>：32-bit 浮點混音 ＋ 4× 超取樣 −1.0 dBTP 真峰值限制器（左右連動，正常音量不壓縮）</div>
+      </div>`
+    : '';
   const outputHelp=mp3Delivery ? '選擇單一音軌輸出 MP3（5.1 自動混為 Stereo）。' : wavDelivery
     ? '依群組與聲道順序寫入同一多聲道 WAV（僅影響此輸出）。'
     : delivery?'指定此輸出檔案的音軌配置（僅影響此輸出）。'
@@ -357,8 +396,9 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
         <button class="audio-output-count-preset" type="button" data-count="16">16</button>
         <button class="audio-output-count-preset" type="button" data-count="18">18</button>
       </div>`}
-      ${mp3Delivery ? chooseMp3Stream : `<details class="audio-output-presets"${presetsOpen?' open':''}><summary>${delivery?'輸出配置':'預設輸出配置'}</summary><div class="audio-delivery-presets"><button id="audioOutputAllMono" type="button">全部專案音軌（Mono）</button>${presetButtons}</div></details>`}
+      ${mp3Delivery ? chooseMp3Stream : `<details class="audio-output-presets"${presetsOpen?' open':''}><summary>${delivery?'輸出配置':'預設輸出配置'}</summary><div class="audio-preset-groups">${presetGroupsHtml}</div></details>`}
       <div class="audio-output-table-wrap"><table class="audio-output-table"><thead><tr><th>${streamLabel}</th><th>聲道格式</th><th>${delivery?'輸出聲道 ← 專案音軌':'專案音軌'}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+      ${downmixNote}
       ${mp3Delivery ? '' : `<div class="audio-output-actions"><button id="audioOutputAdd" type="button">新增${wavDelivery?' WAV 聲道群組':'輸出音軌'}</button></div>`}
     </div>`,
     [{label:'儲存輸出設定',primary:true,enterDefault:true,act:()=>{
@@ -431,7 +471,7 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
     document.querySelectorAll('.audio-output-remove').forEach(button=>button.addEventListener('click',()=>{
       const row=button.closest('tr');
       const rows=[...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')];
-      if(rows.length<=1){ showToast('至少保留一個輸出 Stream。'); return; }
+      if(rows.length<=1){ showToast(`至少保留一組${streamLabel}。`); return; }
       const index=rows.indexOf(row),hadFocus=row?.contains(document.activeElement);
       row?.remove();
       const current=editor.current();
@@ -440,15 +480,22 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
         openOutputSettingsEditor(editor,onBack,{deliveryFormat,delivery});
         return;
       }
-      document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]').forEach((streamRow,index)=>{
+      const remaining=[...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')];
+      remaining.forEach((streamRow,idx)=>{
         const numberCell=streamRow.querySelector('.audio-output-index');
-        if(numberCell) numberCell.textContent=String(index+1);
+        if(numberCell) numberCell.textContent=String(idx+1);
         const nameInput=streamRow.querySelector('.audio-output-name');
-        if(nameInput) nameInput.setAttribute('aria-label',`Stream ${index+1} 名稱`);
-        streamRow.querySelector('.audio-output-layout')?.setAttribute('aria-label',`輸出 ${index+1} 聲道格式`);
+        if(nameInput) nameInput.setAttribute('aria-label',`${streamLabel} ${idx+1} 名稱`);
+        streamRow.querySelector('.audio-output-layout')?.setAttribute('aria-label',`輸出 ${idx+1} 聲道格式`);
         streamRow.querySelectorAll('.audio-output-bus').forEach(select=>{
-          select.setAttribute('aria-label',`輸出 ${index+1} ${select.closest('label')?.querySelector('span')?.textContent||'聲道'}`);
+          select.setAttribute('aria-label',`輸出 ${idx+1} ${select.closest('label')?.querySelector('span')?.textContent||'聲道'}`);
         });
+        const remBtn=streamRow.querySelector('.audio-output-remove');
+        if(remBtn){
+          remBtn.disabled=remaining.length<=1;
+          remBtn.setAttribute('aria-label',`移除${streamLabel} ${idx+1}`);
+          remBtn.title=remaining.length<=1?`至少保留一組${streamLabel}`:`移除此${streamLabel}`;
+        }
       });
       if(hadFocus)(rows[index+1]||rows[index-1])?.querySelector('.audio-output-name')?.focus();
     }));

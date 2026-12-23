@@ -15,13 +15,13 @@ function comparisonPayload(rowCount = 6) {
       id: `left-${index}`,
       startTimecode: `00:00:${String(index).padStart(2, '0')}:00`,
       endTimecode: `00:00:${String(index + 1).padStart(2, '0')}:00`,
-      text: `左側字幕 ${index + 1}`,
+      text: index === 0 ? `左側第一行字幕內容\n左側第二行較長字幕內容測試自動撐高\n左側第三行不重疊` : `左側字幕 ${index + 1}`,
     },
     right: {
       id: `right-${index}`,
       startTimecode: `00:00:${String(index).padStart(2, '0')}:00`,
       endTimecode: `00:00:${String(index + 1).padStart(2, '0')}:00`,
-      text: `右側字幕 ${index + 1}`,
+      text: index === 0 ? `右側第一行字幕內容\n右側第二行\n右側第三行` : `右側字幕 ${index + 1}`,
     },
     leftIndex: index + 1,
     rightIndex: index + 1,
@@ -41,8 +41,8 @@ function comparisonPayload(rowCount = 6) {
 
 async function run() {
   const win = new BrowserWindow({
-    width: 900,
-    height: 480,
+    width: 800,
+    height: 500,
     show: true,
     webPreferences: {
       preload: path.join(ROOT, 'electron', 'compare-preload.js'),
@@ -65,6 +65,8 @@ async function run() {
   const before = await win.webContents.executeJavaScript(`(() => {
     const container = document.getElementById('container');
     const rect = container.getBoundingClientRect();
+    const cells = [...document.querySelectorAll('.cell[data-cue-id]')];
+    const maxCellOverflow = Math.max(0, ...cells.map(cell => cell.scrollHeight - cell.clientHeight));
     return {
       bodyHeight: document.body.getBoundingClientRect().height,
       viewportHeight: window.innerHeight,
@@ -72,6 +74,7 @@ async function run() {
       scrollHeight: container.scrollHeight,
       scrollTop: container.scrollTop,
       overflowY: getComputedStyle(container).overflowY,
+      maxCellOverflow,
       x: Math.round(rect.left + rect.width / 2),
       y: Math.round(rect.top + Math.min(rect.height / 2, 160)),
     };

@@ -39,7 +39,7 @@ function requestQueueConfirmation(parent, question, signal) {
       child = new BrowserWindow({
         parent, modal:true, show:false, title:question.title, width:520, height:310,
         minWidth:360, minHeight:240, minimizable:false, maximizable:false, fullscreenable:false,
-        backgroundColor:'#161a22', autoHideMenuBar:true,
+        backgroundColor:'#0d1017', autoHideMenuBar:true,
         webPreferences:{sandbox:true, contextIsolation:true, nodeIntegration:false, devTools:false},
       });
       child.setMenu(null);
@@ -52,12 +52,8 @@ function requestQueueConfirmation(parent, question, signal) {
       contents.setWindowOpenHandler(() => ({action:'deny'}));
       contents.on('will-navigate', event => { event.preventDefault(); cancel(); });
       contents.on('before-input-event', (event, input) => {
-        if (['Tab','Enter',' ','Escape'].includes(input.key)) event.preventDefault();
+        if (['Tab', 'Enter', ' ', 'Escape'].includes(input.key)) event.preventDefault();
         if (input.type === 'keyDown' && input.key === 'Escape') cancel();
-        if (ready && input.type === 'keyDown' && input.key === 'Enter' && !input.isAutoRepeat &&
-            !input.isComposing && !(input.alt || input.control || input.shift || input.meta) && child.isVisible() && child.isFocused()) {
-          finish(true);
-        }
       });
       await child.loadFile(path.join(__dirname, 'queue-confirmation.html'));
       if (settled) return;

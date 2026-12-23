@@ -109,7 +109,8 @@ export function initPresetLibrary({ styleChanged }){
     managerSession = session;
     _renderPresetMgr();
   };
-  $('tsPresetMgr').addEventListener('click', openPresetMgr);
+  $('tsPresetMgr')?.addEventListener('click', openPresetMgr);
+  $('tsPresetMgrQuick')?.addEventListener('click', openPresetMgr);
   /* 判準只有 substyle.js 的 styleMatchesPreset 一份（v5.9.1 起）。
      以前這裡自己寫一份、subtitles.js 另有兩份，靠註解維持同步；
      而那些註解指名的函式早就改名了，註解沒跟上——這正是為什麼不能靠註解。 */

@@ -90,11 +90,11 @@ describe('字幕樣式跨路契約：CSS ↔ ASS', () => {
         expect(ass.PrimaryColour).toBe(hexToAssColor(st.color));
       });
 
-      it('粗體／斜體：CSS 700/400 ↔ ASS 1/0', () => {
+      it('粗體／斜體：CSS 700/400 ↔ ASS -1/0（符合 ASS v4+ 規範與 MPC-HC／PotPlayer GDI 權重）', () => {
         expect(cssProp(css, 'font-weight')).toBe(st.bold ? '700' : '400');
-        expect(ass.Bold).toBe(st.bold ? '1' : '0');
+        expect(ass.Bold).toBe(st.bold ? '-1' : '0');
         expect(cssProp(css, 'font-style')).toBe(st.italic ? 'italic' : 'normal');
-        expect(ass.Italic).toBe(st.italic ? '1' : '0');
+        expect(ass.Italic).toBe(st.italic ? '-1' : '0');
       });
 
       /* 旋轉方向相反：CSS 順時針為正，ASS \frz 逆時針為正。

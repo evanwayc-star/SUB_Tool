@@ -5,7 +5,7 @@
    純計算與格式編碼輔助函式庫（數值裁切、補零、字元編碼偵測、Base64 轉碼、HTML 跳脫）。
    文字編碼由 shared/text-encoding.cjs 供 renderer 與主程序共用。
    ============================================================================== */
-import { decodeText, encodeUTF16LE } from '../shared/text-encoding.cjs';
+import { decodeText, encodeUTF16LE, encodeUTF8BOM } from '../shared/text-encoding.cjs';
 
 /**
  * 數值區間裁切。
@@ -187,6 +187,7 @@ export {
   pad,
   decodeText,
   encodeUTF16LE,
+  encodeUTF8BOM,
   downloadBytes,
   readFile,
   pickFile,

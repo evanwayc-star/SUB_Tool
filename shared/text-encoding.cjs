@@ -59,4 +59,19 @@ function encodeUTF16LE(str) {
   return bytes;
 }
 
-module.exports = { decodeText, encodeUTF16LE };
+/**
+ * UTF-8 文字檔固定以 EF BB BF BOM 開頭（ASS 業界標準編碼，確保 MPC-HC／PotPlayer／VSFilter／libass／Aegisub 皆可正確辨識中文與版面標頭）。
+ * @param {string} str
+ * @returns {Uint8Array}
+ */
+function encodeUTF8BOM(str) {
+  const payload = new globalThis.TextEncoder().encode(String(str || ''));
+  const bytes = new Uint8Array(3 + payload.length);
+  bytes[0] = 0xEF;
+  bytes[1] = 0xBB;
+  bytes[2] = 0xBF;
+  bytes.set(payload, 3);
+  return bytes;
+}
+
+module.exports = { decodeText, encodeUTF16LE, encodeUTF8BOM };

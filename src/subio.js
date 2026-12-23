@@ -10,7 +10,7 @@ import { emit } from './events.js';
 import { prepareSubtitleFileExport } from './subtitle-file-export.js';
 import { Seq } from './sequence.js';
 import { AudioRouting } from './audio-routing.js';
-import { applyDeliveryAudioSpec, createDeliveryAudioSpec, normalizeDeliverySplitMode, planExportSegments, videoExportCapability } from './export-job-engine.js';
+import { applyDeliveryAudioSpec, createDeliveryAudioSpec, normalizeDeliverySplitMode, planExportSegments, toggleDelivery51Downmix, videoExportCapability } from './export-job-engine.js';
 import { buildExportSnapshot } from './delivery-job.js';
 import { anySourceSolo, sourceTrackAudible } from './project-audio.js';
 import { DELIVERY_FRAME_RATES, normalizeDeliveryFrameRate } from '../shared/delivery-frame-rate.cjs';
@@ -138,7 +138,10 @@ function showExportDialog() {
 
   if (showTrackChoices)
     html += sec('字幕軌道',
-      tracks.map((tk, i) => cb(`data-tk="${i}" checked`, `${escapeHTML(tk.name)} <span class="subtitle-export-count">(${State.cues.filter(c => (c.track || 0) === i).length} 條)</span>`)).join(''));
+      tracks.map((tk, i) => {
+        const count = State.cues.filter(c => (c.track || 0) === i).length;
+        return cb(`data-tk="${i}"${count > 0 ? ' checked' : ''}`, `${escapeHTML(tk.name)} <span class="subtitle-export-count">(${count} 條)</span>`);
+      }).join(''));
 
   if (State.notes.length)
     html += sec(`備註（${State.notes.length} 條）`,
@@ -161,20 +164,23 @@ function showExportDialog() {
   };
   const session = openModal('匯出字幕與備註', html, [
     {
-      label: '預設', act: () => {
+      label: '預設', className: 'mfoot-util', act: () => {
         if (!current()) return;
         const fmts = document.querySelectorAll('[data-fmt]');
         for (let i = 0; i < fmts.length; i++) fmts[i].checked = (fmts[i].getAttribute('data-fmt') === 'encore');
         for (const format of ['srt', 'ass']) { const merge=document.getElementById(`merge_${format}`); if(merge) merge.checked=false; }
         const tks = document.querySelectorAll('[data-tk]');
-        for (let i = 0; i < tks.length; i++) tks[i].checked = true;
+        for (let i = 0; i < tks.length; i++) {
+          const idx = Number(tks[i].getAttribute('data-tk'));
+          tks[i].checked = State.cues.some(c => (c.track || 0) === idx);
+        }
         const ne = document.getElementById('expNotesEdius'); if(ne) ne.checked = false;
         const ng = document.getElementById('expNotesGeneral'); if(ng) ng.checked = !hasSubtitles;
         updateSummary();
       }
     },
     {
-      label: '全選', act: () => {
+      label: '全選', className: 'mfoot-util mfoot-util-end', act: () => {
         if (!current()) return;
         const fmts = document.querySelectorAll('[data-fmt]');
         for (let i = 0; i < fmts.length; i++) fmts[i].checked = true;
@@ -455,16 +461,19 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     const ap = r.format === 'mp3' ? normalizeDeliveryPresetAudio(r.format, r.audioPlan) : r.audioPlan;
     let audioDesc = '依專案音軌順序';
     const streams = ap?.streams || ap?.groups;
-    const wavBusIds = isWav ? (Array.isArray(r.wavBusIds) ? r.wavBusIds
+    const has51Stream = Array.isArray(streams) && streams.some(g => g?.layout === '5.1' && Array.isArray(g.busIds) && g.busIds.length === 6);
+    const hasDownmix51 = Array.isArray(streams) && streams.some(g => g?.layout === 'stereoFrom51' && Array.isArray(g.busIds) && g.busIds.length === 6);
+    const wavBusIds = isWav && !hasDownmix51 ? (Array.isArray(r.wavBusIds) ? r.wavBusIds
       : Array.isArray(r.audioBuses) ? r.audioBuses.map(bus => bus.id) : null) : null;
     if (wavBusIds) {
       const count=wavBusIds.length;
       audioDesc=count===1 ? '已設定 Mono（1 軌）'
         : count===2 ? '已設定 Stereo（2 軌）'
         : `已設定 ${count} 軌（依選擇順序）`;
-    } else if (!isWav && Array.isArray(streams)) {
+    } else if ((!isWav || hasDownmix51) && Array.isArray(streams)) {
       const gCounts = streams.map(g => {
         if (g.layout === 'stereo' || g.layout === 'stereoLtRt') return '2.0';
+        if (g.layout === 'stereoFrom51') return '2.0（5.1 降混）';
         if (g.layout === '5.1') return '5.1';
         if (g.layout === 'mono') return '1.0';
         return g.layout || '2.0';
@@ -473,17 +482,45 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       audioDesc = gCounts.length ? `${gCounts.join(' + ')} (${tCount} 軌)` : '無';
     }
     if (r.format === 'mp3' && streams?.length === 1) {
-      audioDesc = streams[0].layout === 'mono' ? 'Mono' : streams[0].layout === '5.1' ? '5.1 降混為 Stereo' : 'Stereo';
+      audioDesc = streams[0].layout === 'mono' ? 'Mono'
+        : (streams[0].layout === '5.1' || streams[0].layout === 'stereoFrom51') ? '5.1 降混為 Stereo' : 'Stereo';
     }
     const projectBuses = data.audioProject?.buses || [];
     const busNames = new Map(projectBuses.map((bus, index) => [String(bus.id), `A${index + 1}`]));
-    const channelMapping = (ids, stereo = false) => ids.map((id, channel) =>
-      `${stereo ? ['左', '右'][channel] : `Ch ${channel + 1}`} ← ${busNames.get(String(id)) || '未指定'}`).join('、');
+    const busTag = id => busNames.get(String(id)) || '未指定';
+    const channelMapping = (ids, layout = '') => {
+      const labels = layout === 'stereo' ? ['左', '右']
+        : layout === 'stereoLtRt' ? ['Lt', 'Rt']
+        : layout === '5.1' ? ['L', 'R', 'C', 'LFE', 'Ls', 'Rs']
+        : null;
+      return ids.map((id, channel) =>
+        `${labels?.[channel] || `Ch ${channel + 1}`} ← ${busTag(id)}`).join('、');
+    };
+    const downmixStreams = Array.isArray(streams)
+      ? streams.filter(stream => stream?.layout === 'stereoFrom51' && Array.isArray(stream.busIds) && stream.busIds.length === 6)
+      : [];
     if (wavBusIds?.length) {
-      audioDesc += ` · ${channelMapping(wavBusIds, wavBusIds.length === 2)}`;
-    } else if (!isWav && (Array.isArray(r.audioBuses) || r.format === 'mp3') && streams?.length) {
-      audioDesc += ` · ${streams.map(stream => channelMapping(stream.busIds || [], stream.layout === 'stereo' || stream.layout === 'stereoLtRt')).join(' / ')}`;
+      audioDesc += ` · ${channelMapping(wavBusIds, wavBusIds.length === 2 ? 'stereo' : '')}`;
+    } else if ((Array.isArray(r.audioBuses) || r.format === 'mp3') && streams?.length && !hasDownmix51) {
+      audioDesc += ` · ${streams.map(stream => channelMapping(stream.busIds || [], stream.layout)).join(' / ')}`;
+    } else if (hasDownmix51 && streams?.length) {
+      const otherMappings = streams
+        .filter(stream => stream?.layout !== 'stereoFrom51')
+        .map(stream => `${stream.name || stream.layout}：${channelMapping(stream.busIds || [], stream.layout)}`);
+      if (otherMappings.length) audioDesc += ` · ${otherMappings.join(' / ')}`;
     }
+    const downmixDetailHtml = downmixStreams.length ? `<div class="delivery-downmix-detail">${downmixStreams.map((stream, sIdx) => {
+      const [l, rBus, c, lfe, ls, rs] = stream.busIds.map(busTag);
+      const title = downmixStreams.length > 1 ? `<div class="delivery-downmix-title">${escapeHTML(stream.name || `音軌 ${sIdx + 1}`)}（5.1 → 2.0 降混）</div>` : '';
+      return `${title}
+        <div class="delivery-downmix-row"><span class="delivery-downmix-ch">左 (L)</span><span>← ${escapeHTML(l)}(L) 0dB ＋ ${escapeHTML(c)}(C) −3dB ＋ ${escapeHTML(lfe)}(LFE) −6dB ＋ ${escapeHTML(ls)}(Ls) −3dB</span></div>
+        <div class="delivery-downmix-row"><span class="delivery-downmix-ch">右 (R)</span><span>← ${escapeHTML(rBus)}(R) 0dB ＋ ${escapeHTML(c)}(C) −3dB ＋ ${escapeHTML(lfe)}(LFE) −6dB ＋ ${escapeHTML(rs)}(Rs) −3dB</span></div>`;
+    }).join('')}<div class="delivery-downmix-limit">防爆音：4× 超取樣 −1.0 dBTP 真峰值限制（LFE 均分左右、低於上限不壓縮）${r.format === 'mod-fhd' ? ' · MOD 另依 −12 dBTP／−18 LUFS 規範' : ''}</div></div>` : '';
+    const downmixBtnHtml = has51Stream
+      ? `<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-downmix="1" title="將 5.1 降混為 2.0：L/R 0 dB、C/Ls/Rs −3 dB、LFE −6 dB 均分左右，並套用 −1.0 dBTP 真峰值限制防爆音">5.1 → 2.0 降混</button>`
+      : hasDownmix51
+        ? `<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-downmix="0" title="還原為原始 5.1（6 聲道）輸出">改回 5.1</button>`
+        : '';
 
     return `
       <section class="delivery-card" aria-label="輸出項目 ${i + 1}">
@@ -541,9 +578,10 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
           </div></div>` : ''}
         </div>
         <div class="delivery-card-options">
-          <div class="delivery-audio-line"><span class="delivery-options-label">音訊</span><span class="delivery-audio-info">${escapeHTML(audioDesc)}</span><button type="button" class="ev-audio-btn delivery-btn-audio" data-idx="${i}" title="獨立設定此輸出檔案的音軌與左右聲道">設定輸出音軌</button></div>
+          <div class="delivery-audio-line"><span class="delivery-options-label">音訊</span>${hasDownmix51 ? '<span class="delivery-downmix-badge">已啟用 2.0 降混</span>' : ''}<span class="delivery-audio-info">${escapeHTML(audioDesc)}</span>${downmixBtnHtml}<button type="button" class="ev-audio-btn delivery-btn-audio" data-idx="${i}" title="獨立設定此輸出檔案的音軌與左右聲道">設定輸出音軌</button></div>
           ${!audioDelivery ? `<div class="delivery-visual-options"><span class="delivery-sub-chip" title="${escapeHTML(activeSubs.length ? '將燒入字幕軌：'+activeSubs.join(', ') : '無字幕')}">${activeSubs.length ? '字幕：'+escapeHTML(activeSubs.join(', ')) : '無字幕'}</span>
             <label class="ev-tc-wrap delivery-tc-label" title="在畫面上燒入交付用時間碼"><input type="checkbox" class="ev-tc" data-idx="${i}" ${r.burnTimecode?'checked':''}> 畫面燒入時間碼</label></div>` : ''}
+          ${downmixDetailHtml}
           ${IS_DESKTOP && ['h264','prores'].includes(r.format) ? `<div class="delivery-chapter-options" role="group" aria-label="影片書籤">
             <span class="delivery-options-label">影片書籤</span>
             <label class="delivery-tc-label"><input type="checkbox" class="ev-chapter-notes" data-idx="${i}" aria-describedby="evChapterHelp${i}" ${r.chapterNotes?'checked':''}><span>備註</span></label>
@@ -651,6 +689,18 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     };
     $$('.ev-dir-btn').forEach(el => el.onclick = pickDir);
     $$('.ev-del').forEach(el => el.onclick = e => { list.removeAt(idxOf(e)); after(); });
+
+    $$('.ev-downmix-btn').forEach(el => el.onclick = e => {
+      const idx = idxOf(e);
+      const row = list.get(idx);
+      if (!row) return;
+      const toDownmix = e.currentTarget.dataset.downmix === '1';
+      const audioSpec = createDeliveryAudioSpec(data.audioProject, row);
+      const toggled = toggleDelivery51Downmix(audioSpec, toDownmix, { wav: row.format === 'wav' });
+      if (!toggled) return;
+      list.applyRow(idx, applyDeliveryAudioSpec(row, toggled));
+      after();
+    });
 
     $$('.ev-audio-btn').forEach(el => el.onclick = e => {
       const idx = idxOf(e);

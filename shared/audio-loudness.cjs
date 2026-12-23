@@ -10,6 +10,51 @@
 
 const LIMITER_DB_RANGE = Object.freeze({ min: -50, max: -1 });
 
+// 標準 5.1 → 2.0 (Lo/Ro + LFE 均分) 降混規範：
+//   Lo = 1.0*L + 0.707107*C + 0.5*LFE + 0.707107*Ls
+//   Ro = 1.0*R + 0.707107*C + 0.5*LFE + 0.707107*Rs
+// （L/R 0 dB、C/Ls/Rs −3 dB、LFE 各 −6 dB 平均分配至 L 與 R，同相低頻合計維持 0 dB）
+// 在 32-bit float 完成矩陣混音後，以 4× 超取樣（192 kHz）搭配零延遲補償的立體聲連動
+// Lookahead 限制器將真峰值鎖在 -1.0 dBTP（低於門檻的正常音訊維持 1:1 透傳不壓縮、不拉底噪）。
+const DOWNMIX_51_TO_20_SPEC = Object.freeze({
+  standard: 'ITU-R BS.775-3 (Lo/Ro + LFE 均分)',
+  coefficients: Object.freeze({
+    FL: 1,
+    FR: 1,
+    FC: 0.707107,
+    LFE: 0.5,
+    BL: 0.707107,
+    BR: 0.707107,
+  }),
+  truePeakCeilingDb: -1.0,
+  truePeakOversampleHz: 192000,
+  limiterAttackMs: 5,
+  limiterReleaseMs: 100,
+  limiterAscLevel: 0.5,
+});
+
+function buildDownmix51To20Filter({ duration = null, applyLimiter = true } = {}) {
+  const c = DOWNMIX_51_TO_20_SPEC.coefficients;
+  const limitLinear = dbToLinear(DOWNMIX_51_TO_20_SPEC.truePeakCeilingDb);
+  const parts = [
+    `pan=stereo|FL=${c.FL.toFixed(1)}*FL+${c.FC.toFixed(6)}*FC+${c.LFE.toFixed(6)}*LFE+${c.BL.toFixed(6)}*BL|FR=${c.FR.toFixed(1)}*FR+${c.FC.toFixed(6)}*FC+${c.LFE.toFixed(6)}*LFE+${c.BR.toFixed(6)}*BR`,
+  ];
+  if (applyLimiter) {
+    parts.push(
+      `aresample=${DOWNMIX_51_TO_20_SPEC.truePeakOversampleHz}`,
+      `alimiter=limit=${limitLinear.toFixed(6)}:attack=${DOWNMIX_51_TO_20_SPEC.limiterAttackMs}:release=${DOWNMIX_51_TO_20_SPEC.limiterReleaseMs}:asc=1:asc_level=${DOWNMIX_51_TO_20_SPEC.limiterAscLevel}:level=false:latency=true`,
+      'aresample=48000',
+    );
+  }
+  const dur = Number(duration);
+  if (Number.isFinite(dur) && dur > 0) {
+    const fixed = dur.toFixed(6);
+    parts.push(`apad=whole_dur=${fixed}`, `atrim=0:${fixed}`, 'asetpts=PTS-STARTPTS');
+  }
+  parts.push('aformat=sample_fmts=fltp:channel_layouts=stereo');
+  return parts.join(',');
+}
+
 // 可保存的來源效果；播放快取與工作進度永遠不屬於此快照。
 function normalizeAudioLimiterSpec(spec) {
   if (!spec || typeof spec !== 'object') return null;
@@ -425,6 +470,8 @@ module.exports = {
   audioMotherPath,
   audioLimiterFilter,
   LIMITER_DB_RANGE,
+  DOWNMIX_51_TO_20_SPEC,
+  buildDownmix51To20Filter,
   HARD_LIMITER_PRESETS,
   dbToLinear,
   linearToDb,

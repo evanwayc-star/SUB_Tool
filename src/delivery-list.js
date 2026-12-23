@@ -67,7 +67,7 @@ function audioTagFrom(audioPlan) {
   const parts = streams.map(g => {
     let raw = '';
     if (g.name && g.name.trim()) raw = g.name.trim();
-    else if (g.layout === 'stereo' || g.layout === 'stereoLtRt') raw = '20FM';
+    else if (g.layout === 'stereo' || g.layout === 'stereoLtRt' || g.layout === 'stereoFrom51') raw = '20FM';
     else if (g.layout === '5.1') raw = '51FM';
     else if (g.layout === 'mono') raw = '10FM';
     else raw = String(g.layout || '20') + 'FM';

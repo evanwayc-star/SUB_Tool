@@ -133,16 +133,21 @@ it('覆蓋計畫與model共用規則，預查不分配ID或改資料，部分裁
  State.overwriteMode=true;State.overwriteKeep=false;const before=structuredClone(State.cues);expect(Model.planContainedCueRemovals([{...State.cues[0],end:3.5}])).toEqual([]);expect(State.cues).toEqual(before);expect(Model.planContainedCueRemovals([{...State.cues[0],end:5}])).toEqual([State.cues[1]]);expect(State.cues).toEqual(before);expect(History.stack).toHaveLength(1);
 });
 
-it.each(['取消','確定刪除'])('刪除確認中 Enter 從「%s」執行此窗明示的刪除，長按時不重複確認',label=>{
+it.each(['取消','確定刪除'])('刪除確認屬於破壞性動作：不鎖定按鈕焦點，Enter 從「%s」不誤觸刪除，需明確點擊才移除',label=>{
  const before=structuredClone(State.cues);Subtitles.deleteSelected();
- const button=[...document.querySelectorAll('#modalFoot button')].find(item=>item.textContent===label);
- expect(document.querySelector('#modalFoot [data-enter-default]').textContent).toBe('確定刪除');
+ const cancelBtn=[...document.querySelectorAll('#modalFoot button')].find(item=>item.textContent==='取消');
+ const deleteBtn=[...document.querySelectorAll('#modalFoot button')].find(item=>item.textContent==='確定刪除');
+ expect(document.querySelector('#modalFoot [data-enter-default]')).toBeNull();
+ expect(deleteBtn.classList.contains('danger')).toBe(true);
+ expect(document.activeElement).not.toBe(cancelBtn);
+ expect(document.activeElement).not.toBe(deleteBtn);
+ const button=label==='取消'?cancelBtn:deleteBtn;
  button.focus();
  button.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',repeat:true,bubbles:true,cancelable:true}));
- expect(visible()).toBe(true);expect(State.cues).toEqual(before);
  const event=new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true});button.dispatchEvent(event);
- expect(event.defaultPrevented).toBe(true);expect(visible()).toBe(false);
- expect(State.cues).toEqual([before[1]]);expect(History.stack).toHaveLength(2);History.undo();expect(State.cues).toEqual(before);
+ expect(event.defaultPrevented).toBe(true);expect(visible()).toBe(true);expect(State.cues).toEqual(before);
+ deleteBtn.click();
+ expect(visible()).toBe(false);expect(State.cues).toEqual([before[1]]);expect(History.stack).toHaveLength(2);History.undo();expect(State.cues).toEqual(before);
 });
 
 it('樣式標為 primary 的儲存及有焦點的不儲存按鈕都不會自動執行',()=>{

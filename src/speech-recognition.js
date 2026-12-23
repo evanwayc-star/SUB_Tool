@@ -1148,7 +1148,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
   }
 
   if (clips.length === 0) {
-    showToast('⚠️ 目前時間軸上無任何音訊或視訊素材可供辨識。', 3500);
+    showToast('目前時間軸上無任何音訊或視訊素材可供辨識。', 'error');
     return;
   }
   const conf = getAsrConfig();

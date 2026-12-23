@@ -271,8 +271,11 @@ describe('匯出交付清單', () => {
         expect(overlay?.textContent).toContain('A.mp4');
         return overlay;
       });
-      expect([...dialog.querySelectorAll('[data-enter-default]')]).toEqual([dialog.querySelector('[data-approve]')]);
-      expect(dialog.querySelector('[data-approve]').getAttribute('aria-keyshortcuts')).toBe('Enter');
+      expect([...dialog.querySelectorAll('[data-enter-default]')]).toEqual([]);
+      expect(dialog.querySelector('[data-approve]').getAttribute('aria-keyshortcuts')).toBeNull();
+      expect(dialog.querySelector('[data-approve]').classList.contains('danger')).toBe(true);
+      expect(document.activeElement).not.toBe(dialog.querySelector('[data-approve]'));
+      expect(document.activeElement).not.toBe(dialog.querySelector('[data-cancel]'));
       expect(window.subtool.exportVideo).not.toHaveBeenCalled();
       expect(document.querySelector('.ev-name').value).toBe('A.mp4');
       dialog.querySelector('['+choice+']').click();
@@ -767,5 +770,49 @@ describe('匯出交付清單', () => {
     finishFonts();
     await opening;
     expect(spies.openModal).toHaveBeenCalledTimes(1);
+  });
+
+  it('已設定 5.1-FM 時可在匯出列一鍵切換「5.1 → 2.0 降混」，更新檔名與 MOD 交付資格並可改回 5.1', async () => {
+    ensureAudioBusCount(6);
+    const ids = State.audioProject.buses.map(b => b.id);
+    State.audioProject.exportLayout = {
+      streams: [{ id: 's51', name: '5.1-FM', layout: '5.1', busIds: ids }],
+    };
+
+    await showExportVideoDialog();
+    await vi.waitFor(() => expect(document.querySelector('.ev-downmix-btn')).not.toBeNull());
+
+    expect(document.querySelector('.ev-name').value).toContain('_51FM.mp4');
+    expect(document.querySelector('.ev-downmix-btn').textContent).toBe('5.1 → 2.0 降混');
+
+    // 一鍵切換為 5.1 → 2.0 降混
+    document.querySelector('.ev-downmix-btn').click();
+    expect(document.querySelector('.ev-name').value).toContain('_20FM.mp4');
+    expect(document.querySelector('.delivery-audio-info').textContent).toContain('2.0（5.1 降混） (2 軌)');
+    const detailText = document.querySelector('.delivery-downmix-detail')?.textContent || '';
+    expect(detailText).toContain('A1(L) 0dB');
+    expect(detailText).toContain('A3(C) −3dB');
+    expect(detailText).toContain('A4(LFE) −6dB');
+    expect(detailText).toContain('A5(Ls) −3dB');
+    expect(detailText).toContain('A2(R) 0dB');
+    expect(detailText).toContain('A6(Rs) −3dB');
+    expect(document.querySelector('.ev-downmix-btn').textContent).toBe('改回 5.1');
+
+    // 切為 MOD-FHD 時無阻擋錯誤，送出 job 帶入 stereoFrom51 與全部 6 條 bus
+    const fmt = document.querySelector('.ev-format');
+    fmt.value = 'mod-fhd';
+    fmt.dispatchEvent(new Event('change', { bubbles: true }));
+    const dir = document.querySelector('.ev-outdir');
+    dir.value = 'D:/交付';
+    dir.dispatchEvent(new Event('input', { bubbles: true }));
+    window.subtool.exportVideo.mockResolvedValue('dm-job-1');
+
+    await spies.openModal.mock.calls.at(-1)[2].find(b => b.id === 'evSubmitBtn').act();
+    expect(window.subtool.exportVideo).toHaveBeenCalledTimes(1);
+    const job = window.subtool.exportVideo.mock.calls[0][0];
+    expect(job.format).toBe('mod-fhd');
+    expect(job.audioPlan.streams).toEqual([
+      expect.objectContaining({ layout: 'stereoFrom51', name: '2.0-FM', busIds: ids }),
+    ]);
   });
 });

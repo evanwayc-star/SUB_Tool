@@ -540,9 +540,9 @@ let _tsDialDragging = false;
               if(existing) {
                 const update=capturePresetUpdate(existing);
                 const confirmSession=openModal('名稱已存在', `<div>此資料夾已有「${escapeHTML(nm)}」，是否覆蓋？</div>`, [
-                  {label:'覆蓋',primary:true,enterDefault:true,act:()=>doSave(confirmSession,()=>update({style}),nm)},
-                  {label:'更改名稱',act:()=>{if(confirmSession.isCurrent() && !saving) promptSaveModal(grp,nm);}},
                   {label:'取消',act:()=>confirmSession.close()},
+                  {label:'更改名稱',act:()=>{if(confirmSession.isCurrent() && !saving) promptSaveModal(grp,nm);}},
+                  {label:'覆蓋',primary:true,danger:true,act:()=>doSave(confirmSession,()=>update({style}),nm)},
                 ]);
               } else {
                 doSave(session,()=>savePresets([...getPresets(),{name:nm,group:grp,style}],{rollbackOnFailure:true}),nm,

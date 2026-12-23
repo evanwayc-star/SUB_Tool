@@ -437,3 +437,27 @@ it('History 投影的舊解除函式不清除較新 owner，restore/reset 會釋
   History.reset();
   expect(History.snap().audioProject).toEqual(initial);
 });
+
+it('5.1-FM 切換為 2.0 降混保留全部 6 軌 bus、自動更名 2.0-FM 並顯示防爆音規範', () => {
+  const initial=structuredClone(State.audioProject);
+  const ids=initial.buses.map(bus=>bus.id);
+  const spec=createDeliveryAudioSpec(initial,{audioPlan:{streams:[
+    {id:'mix',name:'5.1-FM',layout:'5.1',busIds:ids.slice(0,6)},
+  ]}});
+  const back=vi.fn();
+  AudioRouting.openDeliveryOutputSettings(spec,back,{deliveryFormat:'h264'}); vi.runAllTimers();
+  const layout=document.querySelector('.audio-output-layout');
+  layout.value='stereoFrom51'; layout.dispatchEvent(new Event('change')); vi.runAllTimers();
+  expect(document.querySelector('.audio-output-name').value).toBe('2.0-FM');
+  expect([...document.querySelectorAll('.audio-output-bus')].map(s=>s.value)).toEqual(ids.slice(0,6));
+  expect(document.querySelector('.audio-downmix-note')?.textContent).toContain('LFE (−6 dB)');
+  expect(document.body.textContent).toContain('低頻 LFE (−6 dB 均分 L/R)');
+  act('儲存輸出設定');
+  expect(back).toHaveBeenCalledWith(expect.objectContaining({
+    saved:true,
+    spec:expect.objectContaining({
+      streams:[expect.objectContaining({id:'mix',name:'2.0-FM',layout:'stereoFrom51',busIds:ids.slice(0,6)})],
+    }),
+  }));
+  expect(State.audioProject).toEqual(initial);
+});

@@ -312,13 +312,22 @@ export function showSettingsModal() {
   modal.id = 'settingsModal';
   modal.innerHTML = `
     <div class="settings-modal-content" role="dialog" aria-modal="true" aria-labelledby="settingsTitle" tabindex="-1">
-      <h2 id="settingsTitle">快捷鍵設定</h2>
+      <div class="mhead">
+        <h2 id="settingsTitle">快捷鍵設定</h2>
+        <button type="button" class="mclose" id="settingsCloseBtn" aria-label="關閉視窗" title="關閉視窗（Esc）">
+          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="m4 4 8 8m0-8-8 8"/></svg>
+        </button>
+      </div>
       <div class="settings-search-bar">
         <div class="settings-search-controls"><input id="settingsSearch" type="search" aria-label="搜尋快捷鍵" placeholder="搜尋動作或按鍵（如：播放、Ctrl+S）" autocomplete="off" aria-controls="settingsTbody" aria-describedby="settingsResultCount"><button id="settingsSearchClear" class="btn" type="button" hidden>清除</button></div>
         <span id="settingsResultCount" role="status" aria-live="polite"></span>
       </div>
       <p id="settingsKeyboardHelp" class="settings-keyboard-help">點擊欄位後按下按鍵、轉動旋鈕／滾輪（含水平滾輪、滑鼠中／側鍵、MIDI 旋鈕）即可錄製 · Delete／Backspace 清除 · Esc 結束 · 「固定」不可修改</p>
       <div id="settingsMidiStatus" class="settings-midi-status" role="status" aria-live="polite" hidden></div>
+      <div id="settingsRestoreNotice" class="settings-restore-notice" role="status" aria-live="polite" hidden>
+        <span>已將草稿重設為預設快捷鍵（按「儲存」才生效）。</span>
+        <button type="button" class="btn" id="settingsRestoreUndoBtn">復原剛才變更</button>
+      </div>
       <div class="settings-table-container">
         <table class="settings-table">
           <thead>
@@ -441,8 +450,14 @@ export function showSettingsModal() {
     modal.querySelector('#settingsEmpty').hidden=count!==0;
     modal.querySelector('#settingsSearchClear').hidden=!search.value;
   };
+  let restoreSnapshot = null;
+  const restoreNotice = modal.querySelector('#settingsRestoreNotice');
+  const hideRestoreNotice = () => {
+    restoreSnapshot = null;
+    if (restoreNotice) restoreNotice.hidden = true;
+  };
   const renderDraft = () => {renderSettingsTable(tbody, canEdit, () => {
-    draftRevision++;showError('');
+    draftRevision++;hideRestoreNotice();showError('');
     for(const input of tbody.querySelectorAll('[aria-invalid],.flash-duplicate')) {input.removeAttribute('aria-invalid');input.classList.remove('flash-duplicate');}
   }, message=>{
     for(const input of tbody.querySelectorAll('[aria-invalid],.flash-duplicate')) {input.removeAttribute('aria-invalid');input.classList.remove('flash-duplicate');}
@@ -462,8 +477,18 @@ export function showSettingsModal() {
 
   document.getElementById('settingsRestoreBtn').onclick = () => {
     if (!canEdit()) return;
+    restoreSnapshot = JSON.parse(JSON.stringify(tempKeymap));
     draftRevision++;
     tempKeymap = JSON.parse(JSON.stringify(State.defaultKeymap));
+    showError('');
+    renderDraft();
+    if (restoreNotice) restoreNotice.hidden = false;
+  };
+  modal.querySelector('#settingsRestoreUndoBtn').onclick = () => {
+    if (!canEdit() || !restoreSnapshot) return;
+    draftRevision++;
+    tempKeymap = restoreSnapshot;
+    hideRestoreNotice();
     showError('');
     renderDraft();
   };
@@ -530,6 +555,7 @@ export function showSettingsModal() {
   document.addEventListener('keydown', onEsc, true);
 
   document.getElementById('settingsCancelBtn').onclick = cancel;
+  document.getElementById('settingsCloseBtn').onclick = cancel;
 
   document.getElementById('settingsSaveBtn').onclick = async () => {
     if (!canEdit()) return;

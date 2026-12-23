@@ -223,6 +223,11 @@ Dialogue: 0,0:00:07.00,0:00:08.00,Imported,,0,0,0,,{\\t(0,100,\\fs100)}不套動
     const parsed = SubFormats.parseASS(ass);
 
     expect(ass).toMatch(/^; SUBTOOL-META:1:1\/\d+:/m);
+    expect(ass.indexOf('ScriptType: v4.00+')).toBeLessThan(ass.indexOf('; SUBTOOL-META:'));
+    expect(ass.indexOf('PlayResX: 1920')).toBeLessThan(ass.indexOf('; SUBTOOL-META:'));
+    expect(ass.indexOf('ScaledBorderAndShadow: yes')).toBeLessThan(ass.indexOf('; SUBTOOL-META:'));
+    expect(ass).toContain(',-1,-1,0,0,100.0,100.0,');
+    expect(ass).not.toMatch(/\}\{/);
     expect(ass).toContain('Dialogue:');
     expect(parsed.subtool).toMatchObject({
       version: 1,

@@ -403,6 +403,14 @@ function routeForChannel(audioSourceId, sourceStream=0, sourceChannel=0){
   )||null;
 }
 
+const WAVE_GAIN_PRESETS = Object.freeze([1, 2, 4, 8, 16, 32, 'auto']);
+function normalizeWaveGain(value) {
+  if (value === 'auto') return 'auto';
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 1) return 1;
+  return Math.min(32, Math.round(n * 100) / 100);
+}
+
 const State = {
   cues: [],            // {id,start,end,text,track}
   tracks: [],          // 字幕軌道
@@ -428,6 +436,7 @@ const State = {
   activeEdge: 'start', // 上下鍵步進中目前停在 start 或 end
   activeId: null,      // 目前播放位置對應的字幕
   pxPerSec: 80,
+  waveGain: 1,         // 時間軸音波視覺放大倍率：1..32 或 'auto'（僅影響顯示，不改變播放與匯出音量）
   viewStart: 0,        // 時間軸左緣對應秒數
   // 輸出範圍（播放器的 [In]／[Out]）；必須是可復原的專案狀態。
   exportIn: null,
@@ -568,6 +577,7 @@ function applyConfig(conf) {
     State.speechTailOutFrames = conf.speechTailOutFrames;
   }
   if (conf.previewMode === 'smooth' || conf.previewMode === 'original') State.previewMode = conf.previewMode;
+  if (conf.waveGain !== undefined) State.waveGain = normalizeWaveGain(conf.waveGain);
 }
 
 async function loadConfig() {
@@ -595,7 +605,8 @@ function saveConfig() {
     speechSnapRangeFrames: State.speechSnapRangeFrames,
     speechLeadInFrames: State.speechLeadInFrames,
     speechTailOutFrames: State.speechTailOutFrames,
-    previewMode: State.previewMode
+    previewMode: State.previewMode,
+    waveGain: normalizeWaveGain(State.waveGain),
   });
 }
 
@@ -893,6 +904,7 @@ function cuesHistorySuffix(cues, trk = null){
 export { State, newTrack, syncTrackCount, newVideoTrack, ensureVideoTrackCount, videoTrackVisible, resetVideoTracks,
   newAudioBus, normalizeAudioProject, resetAudioProject, ensureAudioBusCount, ensureAudioExportDefaults,
   ensureAudioSourceMap, registerAudioSource, routeForChannel, pruneRemovedAudioBuses,
+  WAVE_GAIN_PRESETS, normalizeWaveGain,
   FPS_SET, snapFps, applyFps, setFps, getFpsRevision, ensureTrackCount, trackVisible, newId, DESK, IS_DESKTOP, isSel, isClipSel,
   setSelection, clearSelection, deselect, pruneSelection, focusTrackKind, cueSuffix, cuesHistorySuffix,
   applyConfig, loadConfig, saveConfig, loadKeys, saveKeys };

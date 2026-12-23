@@ -85,5 +85,6 @@ describe('字幕比對視窗捲動', () => {
     expect(result.bodyHeight).toBeLessThanOrEqual(result.viewportHeight);
     expect(result.scrollHeight).toBeGreaterThan(result.clientHeight);
     expect(result.afterWheel).toBeGreaterThan(result.scrollTop);
+    expect(result.maxCellOverflow).toBeLessThanOrEqual(1);
   }, 15000);
 });

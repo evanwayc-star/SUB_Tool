@@ -1149,7 +1149,7 @@ function startNewProject() {
   const session=openModal('開新專案',
     `<p>確定清空目前專案（含 <b>${count}</b> 條既有字幕、備註與影音）？</p>`,
     [{ label: '取消', act: () => session.close() },
-     { label: '確定清空', primary: true, enterDefault: true, act: () => {
+     { label: '確定清空', primary: true, danger: true, act: () => {
        if(!session.isCurrent() || !ownsWorkspace() || !ownsSubtitles()) return;
        session.close({committed:true});
        return Project.startNewProject(async () => {

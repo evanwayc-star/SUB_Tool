@@ -195,7 +195,7 @@ function createWindow() {
   if (mainWin && !mainWin.isDestroyed()) return mainWin;
   const win = new BrowserWindow({
     width: 1480, height: 920, minWidth: 1024, minHeight: 640,
-    backgroundColor: '#1b1b1d',
+    backgroundColor: '#0d1017',
     title: `SUB TOOL v${app.getVersion()}`,
     icon: path.join(__dirname, 'logo.png'),
     webPreferences: {
@@ -1340,6 +1340,7 @@ function openQueueWindow() {
     height,
     minWidth: Math.min(960, availableWidth),
     minHeight: Math.min(600, availableHeight),
+    backgroundColor: '#0d1017',
     title: '匯出佇列監控',
     autoHideMenuBar: true,
     webPreferences: {

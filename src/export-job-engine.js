@@ -226,6 +226,57 @@ export function applyDeliveryAudioSpec(deliveryRecord = {}, spec = {}) {
   return next;
 }
 
+/**
+ * 在 5.1 與「5.1 → 2.0 降混」之間切換時，同步更新常見命名（例如 5.1-FM ↔ 2.0-FM），
+ * 若使用者填寫的是自訂名稱則原樣保留。
+ */
+export function renameStreamForDownmix(name, fromLayout, toLayout) {
+  const raw = typeof name === 'string' ? name.trim() : '';
+  if (fromLayout === '5.1' && toLayout === 'stereoFrom51') {
+    if (!raw) return '2.0-FM';
+    if (/5\.1/.test(raw)) return raw.replace(/5\.1/g, '2.0');
+    if (/51/.test(raw)) return raw.replace(/51/g, '20');
+    return raw;
+  }
+  if (fromLayout === 'stereoFrom51' && toLayout === '5.1') {
+    if (!raw) return '5.1-FM';
+    if (/2\.0/.test(raw)) return raw.replace(/2\.0/g, '5.1');
+    if (/20/.test(raw)) return raw.replace(/20/g, '51');
+    return raw;
+  }
+  return raw;
+}
+
+/**
+ * 一鍵切換交付列的 5.1 串流為「5.1 → 2.0 降混」（或還原回 5.1），保留原始 6 軌 bus 對應。
+ */
+export function toggleDelivery51Downmix(audioSpec, toDownmix, { wav = false } = {}) {
+  const spec = clone(audioSpec || { buses: [], streams: [], availableBuses: [] });
+  const fromLayout = toDownmix ? '5.1' : 'stereoFrom51';
+  const toLayout = toDownmix ? 'stereoFrom51' : '5.1';
+  let changed = false;
+  spec.streams = (Array.isArray(spec.streams) ? spec.streams : []).map(stream => {
+    if (!stream || stream.layout !== fromLayout || !Array.isArray(stream.busIds) || stream.busIds.length !== 6) {
+      return stream;
+    }
+    changed = true;
+    const renamed = renameStreamForDownmix(stream.name, fromLayout, toLayout);
+    return { ...stream, layout: toLayout, ...(renamed ? { name: renamed } : {}) };
+  });
+  if (!changed) return null;
+  const available = Array.isArray(spec.availableBuses) && spec.availableBuses.length
+    ? spec.availableBuses : (spec.buses || []);
+  const byId = new Map(available.map(bus => [String(bus?.id), bus]));
+  const seen = new Set();
+  const selectedIds = spec.streams
+    .flatMap(stream => Array.isArray(stream?.busIds) ? stream.busIds : [])
+    .map(id => String(id))
+    .filter(id => id && byId.has(id) && !seen.has(id) && (seen.add(id), true));
+  spec.buses = selectedIds.map(id => clone(byId.get(id)));
+  if (wav || Array.isArray(spec.wavBusIds)) spec.wavBusIds = selectedIds;
+  return spec;
+}
+
 export function isSingleDeliveryJobWavAudioOnly(job) {
   return job?.format === 'wav';
 }

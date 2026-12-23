@@ -28,7 +28,8 @@
 import { $, video, tlScroll, tlLayer, tlTracks, rulerCv } from './dom.js';
 import { fitScale } from './image-compositor-engine.js'; // 「符合視窗」與匯出共用同一條 contain 公式
 import { State, trackVisible, newTrack, syncTrackCount, isSel, isClipSel, cueSuffix, newVideoTrack, ensureVideoTrackCount, videoTrackVisible, resetVideoTracks, newId,
-  setSelection, deselect, pruneSelection, focusTrackKind, clearSelection } from './state.js';
+  setSelection, deselect, pruneSelection, focusTrackKind, clearSelection,
+  WAVE_GAIN_PRESETS, normalizeWaveGain, saveConfig } from './state.js';
 import { clamp, pad, escapeHTML, escapeHTMLWithSpaces } from './util.js';
 import { Media, Wave } from './media.js';
 import { selectCue, refreshSelectionUI, renderSubRow } from './subtitles.js';
@@ -77,6 +78,7 @@ function syncAudioClipSelectionClasses(){
   }
 }
 _onEvent('clip:blocksChanged', ()=>{ renderClipBlocks(); syncAudioClipSelectionClasses(); });
+_onEvent('timeline:waveGain', value => setWaveGain(value));
 
 /* ===== 5. 時間軸 ====================================================== */
 import * as L from './timeline-interaction-engine.js';
@@ -667,11 +669,61 @@ function renderClipBlocks(){
   paintClipBlocks(tlVtracks, displayList);
   emit('scenecuts:panelRefresh');
 }
+const waveformPeakMaxCache = new WeakMap();
+function waveformPeakMax(pk, live = false){
+  if(!pk?.length) return 0;
+  if(!live && waveformPeakMaxCache.has(pk)) return waveformPeakMaxCache.get(pk);
+  let maxAbs = 0;
+  const len = pk.length;
+  // 超過 200 萬點時以均勻步進抽樣，維持重繪 O(1) 體驗同時不漏掉峰值。
+  const stride = len > 2000000 ? Math.max(2, Math.floor(len / 1000000) * 2) : 2;
+  for(let i = 0; i < len; i += stride){
+    const a = Math.abs(pk[i]);
+    const b = i + 1 < len ? Math.abs(pk[i + 1]) : 0;
+    if(a > maxAbs) maxAbs = a;
+    if(b > maxAbs) maxAbs = b;
+  }
+  if(!live) waveformPeakMaxCache.set(pk, maxAbs);
+  return maxAbs;
+}
+/* 音波視覺顯示倍率：純畫面放大，絕不改變混音、監聽或匯出音量。
+   'auto' 模式依該段素材峰值將波峰拉至約 96% 軌道半高（最高 32× / +30 dB），不放大純靜音底噪也不縮小正常音量素材。 */
+export function resolveWaveformDisplayGain(pk, mode = State.waveGain, { live = false } = {}){
+  const normalized = normalizeWaveGain(mode);
+  if(normalized === 'auto'){
+    const maxAbs = waveformPeakMax(pk, live);
+    if(!(maxAbs > 0.0005)) return 1;
+    return clamp(0.40 / maxAbs, 1, 32);
+  }
+  return normalized;
+}
+export function refreshWaveGainUI(){
+  const sel = $('waveGainSel');
+  if(!sel) return;
+  const val = String(normalizeWaveGain(State.waveGain));
+  if(sel.value !== val) sel.value = val;
+  sel.classList.toggle('is-boosted', val !== '1');
+}
+export function setWaveGain(value, { persist = true } = {}){
+  const next = normalizeWaveGain(value);
+  State.waveGain = next;
+  refreshWaveGainUI();
+  if(persist) saveConfig();
+  drawTimeline();
+}
+export function stepWaveGain(delta){
+  const cur = normalizeWaveGain(State.waveGain);
+  let idx = WAVE_GAIN_PRESETS.indexOf(cur);
+  if(idx < 0) idx = 0;
+  const nextIdx = clamp(idx + (delta > 0 ? 1 : -1), 0, WAVE_GAIN_PRESETS.length - 1);
+  if(nextIdx !== idx) setWaveGain(WAVE_GAIN_PRESETS[nextIdx]);
+}
 /* 在片段區塊內畫該段音波：畫布覆蓋片段的【可視範圍】，x0abs＝畫布左緣的絕對時間軸 px；
    逐畫布像素以 xToTime 反推來源時間 → 取 peaks（縮放時畫布寬≤視窗，不會超過 canvas 上限）。 */
 function _drawClipWave(cv, c, pk, cvw, Hpx, x0abs, external=false){
   const hasLimiter = !!(c.hasAudioLimiter || c.asset?.hasAudioLimiter);
   const res = Wave.resolution, n = pk.length / 2;
+  const gain = resolveWaveformDisplayGain(pk, State.waveGain, { live: Wave.live && pk === Wave.peaks });
   const timeToXMap = new Float64Array(cvw + 1);
   for (let cx = 0; cx <= cvw; cx++) {
     const timelineTime=xToTime(x0abs + cx);
@@ -683,7 +735,8 @@ function _drawClipWave(cv, c, pk, cvw, Hpx, x0abs, external=false){
     startIn: c.in, startOffset: c.offset, x0abs,
     dpr: devicePixelRatio,
     timeToXMap,
-    hasLimiter
+    hasLimiter,
+    gain
   };
   paintClipWave(cv.getContext('2d'), displayList);
 }
@@ -900,11 +953,13 @@ function beginExternalAudioDrag(ev,asset,entry,block){
 const provisionalPainted=new WeakMap();
 function paintProvisionalRow(el,preview){
   const cv=el.firstChild,width=Math.max(1,Math.round(viewportW())),height=PROVISIONAL_WAVE_HEIGHT-6;
-  if(provisionalPainted.get(cv)===preview.peaks)return;
+  const gainKey=String(normalizeWaveGain(State.waveGain));
+  const prev=provisionalPainted.get(cv);
+  if(prev && prev.peaks===preview.peaks && prev.gainKey===gainKey)return;
   cv.width=Math.max(1,Math.round(width*devicePixelRatio));cv.height=Math.round(height*devicePixelRatio);
   cv.style.width=width+'px';cv.style.height=height+'px';
   _drawClipWave(cv,{in:0,out:preview.duration,offset:0,speed:1},preview.peaks,width,height,0);
-  provisionalPainted.set(cv,preview.peaks);
+  provisionalPainted.set(cv,{peaks:preview.peaks,gainKey});
 }
 function makeProvisionalRow(preview,gutter=false){
   const el=document.createElement('div');
@@ -1028,14 +1083,16 @@ function renderAudioTrackRows(){
       const paintEffect=()=>paintClipEffect(block,effectSource);
       clipEffectPainters.push(paintEffect);paintEffect();
       const vx0=Math.max(0,x1),cvw=Math.round(Math.min(vw,x2)-vx0),Hpx=Math.max(10,h-6);
-      let previousPeaks=null,cv=null;
+      let previousPeaks=null,previousGainKey=null,cv=null;
       const paintWave=()=>{
         const wave=sourceWaveDetail(c,external);
         const selection=wave.selection||'mix';
         if(block.dataset.waveSelection!==selection)block.dataset.waveSelection=selection;
         const peak=wave.peaks;
-        if(peak===previousPeaks && !(Wave.live&&peak===Wave.peaks))return;
+        const gainKey=String(normalizeWaveGain(State.waveGain));
+        if(peak===previousPeaks && gainKey===previousGainKey && !(Wave.live&&peak===Wave.peaks))return;
         previousPeaks=peak;
+        previousGainKey=gainKey;
         if(!peak?.length||cvw<1){cv?.remove();cv=null;return;}
         if(!cv){
           cv=document.createElement('canvas');cv.className='audio-clip-wave';
@@ -1223,7 +1280,7 @@ function removeVideoTrack(v,expectedTrack=State.videoTracks[v]){
     const session=openModal(`刪除視訊軌「${escapeHTML(State.videoTracks[v].name)}」`,
       `<p>此視訊軌有 <b>${clipsOn.length}</b> 段影片，刪除後一併移除。確定繼續？</p>`,
       [{label:'取消',act:()=>session.close()},
-       {label:'確定刪除',primary:true,enterDefault:true,act:()=>{ if(session.isCurrent() && doRemove()) session.close({committed:true}); }}]);
+       {label:'確定刪除',primary:true,danger:true,act:()=>{ if(session.isCurrent() && doRemove()) session.close({committed:true}); }}]);
   } else doRemove();
 }
 
@@ -2666,11 +2723,12 @@ export function paintSubtitleBlocks(trackRows, displayList) {
 
 export function paintClipWave(ctx, displayList) {
   const { Hpx, cvw, res, n, pk, dpr, timeToXMap, hasLimiter } = displayList;
+  const gain = Number.isFinite(displayList.gain) && displayList.gain > 0 ? displayList.gain : 1;
   
   ctx.save();
   ctx.scale(dpr, dpr);
   const mid = Hpx / 2;
-  const amp = Hpx * 1.2;
+  const amp = Hpx * 1.2 * gain;
   
   ctx.strokeStyle = hasLimiter ? 'rgba(165,180,252,0.95)' : 'rgba(190,230,255,.5)';
   ctx.lineWidth = hasLimiter ? 1.2 : 1;

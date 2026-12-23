@@ -132,7 +132,7 @@ function deliveryPresetAudioProblem(format, plan) {
   if (format === 'mp3') {
     const streams = normalizeDeliveryPresetAudio(format, plan)?.streams;
     const stream = Array.isArray(streams) && streams.length === 1 ? streams[0] : null;
-    const channels = { mono: 1, stereo: 2, stereoLtRt: 2, '5.1': 6 };
+    const channels = { mono: 1, stereo: 2, stereoLtRt: 2, '5.1': 6, stereoFrom51: 6 };
     if (stream && validStreamBuses(stream, channels[stream.layout])) return null;
     return 'MP3 需要一組音軌，請在「音軌」選擇 Mono、Stereo、Lt/Rt 或一組 5.1（混為立體聲）。';
   }
@@ -141,14 +141,16 @@ function deliveryPresetAudioProblem(format, plan) {
   const streams = normalized.streams;
   // 只有省略 plan 才能由主程序從母素材選取音訊；空或不合法的編組必須修正。
   if (preset.kind === 'disc') {
-    const channels = { mono: 1, stereo: 2, stereoLtRt: 2, '5.1': 6 };
+    const channels = { mono: 1, stereo: 2, stereoLtRt: 2, '5.1': 6, stereoFrom51: 6 };
     if (Array.isArray(streams) && streams.length > 0 && streams.length <= preset.maxAudioStreams
         && streams.every(stream => validStreamBuses(stream, channels[stream?.layout]))) return null;
-    return `${preset.label} 需要 1–${preset.maxAudioStreams} 條 Mono、Stereo、Lt/Rt 或 5.1 音訊串流；請在「音軌」設定完整的交付編組。`;
+    return `${preset.label} 需要 1–${preset.maxAudioStreams} 條 Mono、Stereo、Lt/Rt、5.1 或 5.1→2.0 降混音訊串流；請在「音軌」設定完整的交付編組。`;
   }
-  if (Array.isArray(streams) && streams.length === 1 && streams[0]?.layout === 'stereo'
-      && validStreamBuses(streams[0], 2)) return null;
-  return `${preset.label} 需要單一 Stereo（2 聲道）；請在「音軌」選擇要交付的兩條專案音軌。`;
+  if (Array.isArray(streams) && streams.length === 1 && (
+    (streams[0]?.layout === 'stereo' && validStreamBuses(streams[0], 2))
+    || (streams[0]?.layout === 'stereoFrom51' && validStreamBuses(streams[0], 6))
+  )) return null;
+  return `${preset.label} 需要單一 Stereo（2 聲道）；請在「音軌」選擇兩條專案音軌，或改用「5.1 → 2.0 降混」。`;
 }
 
 // Return a planning estimate in decimal bytes. Encoded payload, mux headers and
@@ -159,10 +161,11 @@ function estimateDeliveryBytes(spec) {
   const preset = getDeliveryFormatPreset(format);
   const streams = audioPlan?.streams ?? [{ layout: 'stereo' }];
   if (!Array.isArray(streams)) return null;
-  const channels = streams.map(s => ({ mono: 1, stereo: 2, stereoLtRt: 2, '5.1': 6 })[s?.layout] || 0);
+  const channels = streams.map(s => ({ mono: 1, stereo: 2, stereoLtRt: 2, stereoFrom51: 2, '5.1': 6 })[s?.layout] || 0);
   const bytes = kbps => Math.round(kbps * 125 * duration);
   if (format === 'wav') {
-    const count = audioPlan?.buses?.length;
+    const hasDownmix = Array.isArray(audioPlan?.streams) && audioPlan.streams.some(s => s?.layout === 'stereoFrom51');
+    const count = hasDownmix ? channels.reduce((sum, n) => sum + n, 0) : audioPlan?.buses?.length;
     return count > 0 ? bytes(48 * 24 * count) : null;
   }
   if (format === 'mp3') {

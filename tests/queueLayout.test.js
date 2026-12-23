@@ -73,6 +73,11 @@ describe('佇列更新與讀取恢復', () => {
     expect([...card.querySelectorAll('.job-timing .job-timing-item')].map(node => node.textContent.trim())).toEqual(['預計 00:30', '已 00:12', '剩 00:18']);
     expect([...card.querySelectorAll('.job-timing b')].map(node => node.textContent)).toEqual(['00:30', '00:12', '00:18']);
     stop.click();
+    expect(queueAPI.stopJob).not.toHaveBeenCalled();
+    const stopPrompt = card.querySelector('.stop-question');
+    expect(stopPrompt).not.toBeNull();
+    expect(document.activeElement).toBe(stopPrompt);
+    stopPrompt.querySelector('[data-stop="confirm"]').click();
     expect(queueAPI.stopJob).toHaveBeenCalledExactlyOnceWith('running');
   });
 
@@ -1170,7 +1175,7 @@ describe('鍵盤：. 切回主視窗', () => {
     return ev;
   };
 
-  it('一般工作按鈕不接受 Enter；開啟刪除提示後只能確認當前這筆', async () => {
+  it('一般工作按鈕攔截 Tab／Enter／空白鍵；開啟刪除提示後不鎖定按鈕焦點，Esc 關閉且 Enter 不誤刪', async () => {
     const jobs = ['first','second'].map(id => ({ id, status:'queued', payload:{} }));
     const { document, queueAPI } = await openQueueWindow(jobs);
     const button = document.querySelector('[data-action="delete"]');
@@ -1179,16 +1184,16 @@ describe('鍵盤：. 切回主視窗', () => {
     expect(document.querySelector('[data-remove="confirm"]')).toBeNull();
     button.click();
     const confirm = document.querySelector('.remove-question');
+    const removeBtn = confirm.querySelector('[data-remove="confirm"]');
     expect(document.activeElement).toBe(confirm);
+    expect(removeBtn.hasAttribute('data-enter-default')).toBe(false);
     expect(press(document,' ',confirm).defaultPrevented).toBe(true);
-    press(document,'Enter',confirm,{repeat:true});
+    press(document,'Enter',confirm);
     expect(queueAPI.clearJob).not.toHaveBeenCalled();
     press(document,'Escape',confirm);
     expect(document.querySelector('[data-remove="confirm"]')).toBeNull();
     for (const remove of document.querySelectorAll('[data-action="delete"]')) remove.click();
-    press(document,'Enter',document.getElementById('pauseToggleBtn'));
-    expect(queueAPI.clearJob).not.toHaveBeenCalled();
-    press(document,'Enter',document.activeElement);
+    document.querySelector('[data-job-id="second"] [data-remove="confirm"]').click();
     expect(queueAPI.clearJob).toHaveBeenCalledExactlyOnceWith('second');
     expect(document.querySelector('[data-job-id="first"] [data-remove="confirm"]')).not.toBeNull();
   });

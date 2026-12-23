@@ -266,22 +266,35 @@ function addNotesFromCues(cues, {category=DEFAULT_NOTE_CATEGORY}={}){
   return created.length;
 }
 function clearAllNotes(){
-  if(!State.notes.length){ showToast('沒有備註可清除'); return; }
-  const owner=captureNotes();
+  const filter=_noteCategoryFilter;
+  const isAll=filter==='all';
+  const label=isAll?null:getNoteCategoryMeta(filter).label;
+  const targets=isAll
+    ? State.notes.slice()
+    : State.notes.filter(note=>normalizeNoteCategory(note.category)===filter);
+  if(!targets.length){
+    showToast(isAll?'沒有備註可清除':`「${label}」沒有備註可清除`);
+    return;
+  }
+  const owner=captureNotes(targets);
   const ownsRemoval=captureNoteRemoval(owner);
+  const title=isAll?'清除所有備註':`清除「${label}」備註`;
+  const bodyHtml=isAll
+    ? `<p>確定要清除全部 <b>${targets.length}</b> 條備註嗎？</p>`
+    : `<p>確定要清除「<b>${escapeHTML(label)}</b>」的 <b>${targets.length}</b> 條備註嗎？其他類別的備註會保留。</p>`;
   // Fix #15：改用 openModal，風格一致且在 Electron 中不會被系統 confirm 截取
-  const session=openModal('清除所有備註',
-    `<p>確定要清除全部 <b>${State.notes.length}</b> 條備註嗎？</p>`,
+  const session=openModal(title,
+    bodyHtml,
     [{label:'取消',act:()=>session.close()},
-     {label:'確定清除',primary:true,enterDefault:true,act:()=>{
+     {label:'確定清除',primary:true,danger:true,act:()=>{
        if(!session.isCurrent()) return;
        if(!ownsRemoval()){session.close();showToast('備註已變更，請重新確認');return;}
        session.close({committed:true});
        const removed=new Set(owner.targets);
        State.notes=State.notes.filter(note=>!removed.has(note));
        renderNotes(); drawRuler();
-       recordHistory('清除所有備註');
-       showToast('已清除所有備註');
+       recordHistory(isAll?'清除所有備註':`清除${label}備註`);
+       showToast(isAll?'已清除所有備註':`已清除「${label}」備註（${targets.length} 條）`);
      }}]);
 }
 
@@ -588,7 +601,7 @@ function _showNoteCtx(x,y){
       const session=openModal(`刪除 ${cnt} 條備註`,
         `<p>確定要刪除選取的 <b>${cnt}</b> 條備註嗎？</p>`,
         [{label:'取消',act:()=>session.close()},
-         {label:'確定刪除',primary:true,enterDefault:true,act:()=>{
+         {label:'確定刪除',primary:true,danger:true,act:()=>{
            if(!session.isCurrent()) return;
            if(!ownsRemoval()){session.close();showToast('備註已變更，請重新確認');return;}
            session.close({committed:true}); removeNotes(owner.targets);

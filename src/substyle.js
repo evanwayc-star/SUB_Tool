@@ -303,9 +303,11 @@ export function styleToAssStyleLine(name, st, vwh){
   const outlineV = assBackgroundOutline(st);
   const shadowV = assShadow(st);
   const outlineCol = st.bgBox ? backCol : hexToAssColor(st.outlineColor);
-  // Fontname 走 assFontName()：ASS 要的是字型檔內部家族名，不是 UI 的資料夾名
+  // Fontname 走 assFontName()：ASS 要的是字型檔內部家族名，不是 UI 的資料夾名。
+  // Bold / Italic 在 [V4+ Styles] 必須依 ASS v4+ 規範寫 -1 / 0：
+  // VSFilter / MPC-HC / PotPlayer 會把 Bold=1 當作 GDI lfWeight=1（超細／常規字重），而非 FW_BOLD(700)。
   return `Style: ${name},${assFontName(st.font)},${assFontSize(st)},${hexToAssColor(st.color)},&H00FFFFFF,${outlineCol},${backCol},`+
-    `${st.bold ? 1 : 0},${st.italic ? 1 : 0},0,0,100.0,100.0,${st.vertical ? 0 : st.letterSpacing},${(-(st.angle || 0)).toFixed(1)},`+
+    `${st.bold ? -1 : 0},${st.italic ? -1 : 0},0,0,100.0,100.0,${st.vertical ? 0 : st.letterSpacing},${(-(st.angle || 0)).toFixed(1)},`+
     `${borderStyle},${outlineV},${shadowV},${alignN},135,135,${mv},1`;
 }
 
@@ -576,6 +578,11 @@ function fontMetricsOf(st){
   return font ? _fontMetrics.get(font.name) : null;
 }
 
+function roundAssNum(value){
+  const rounded = Math.round(Number(value) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
 function assFontSize(st){
   const metrics=fontMetricsOf(st);
   return metrics ? +(st.fontSize*0.75*(metrics.ascent+metrics.descent)).toFixed(6) : st.fontSize;
@@ -592,8 +599,9 @@ export function assHorizontalTextLayout(st, lines, vww, vwh){
   const baselineOffset=((font.cssAscent-font.cssDescent)-(font.ascent-font.descent))*metrics.fontSize/2;
   const padding=st.bgBox ? {x:metrics.padX,y:metrics.padY}
     : {x:(st.outline||0)*2+(st.shadow||0)+12,y:(st.outline||0)*2+(st.shadow||0)+12};
-  const origin={x:x+padding.x*(anchor.x/50-1),y:y+padding.y*(anchor.y/50-1)};
-  return {origin,lines:lines.map((_,index)=>({x,cy:top+(index+0.5)*metrics.lineHeight+baselineOffset,
+  const origin={x:roundAssNum(x+padding.x*(anchor.x/50-1)),y:roundAssNum(y+padding.y*(anchor.y/50-1))};
+  const rx=roundAssNum(x);
+  return {origin,lines:lines.map((_,index)=>({x:rx,cy:roundAssNum(top+(index+0.5)*metrics.lineHeight+baselineOffset),
     hAlign:{left:4,center:5,right:6}[st.align]||5}))};
 }
 

@@ -162,6 +162,12 @@ if (typeof window !== 'undefined') {
     if (scope?.hasAttribute('tabindex')) scope.focus({preventScroll:true});
     else control.blur();
   }, true);
+  window.addEventListener('pointerup', () => {
+    const ae = document.activeElement;
+    if (ae?.matches?.('input[type="range"]') && !ae.closest('[role="dialog"], dialog, .modal')) {
+      ae.blur();
+    }
+  }, true);
   window.addEventListener('blur', () => { _keysPressed.clear(); _wheelDetent.reset(); _suppressedAuxButton = null; });
   window.addEventListener('keyup', e => {
     _keysPressed.delete(e.key.toLowerCase());

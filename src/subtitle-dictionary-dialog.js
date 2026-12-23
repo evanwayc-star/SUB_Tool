@@ -26,7 +26,7 @@ export function openSubtitleDictionaryDialog() {
   dictionary ??= readDictionary();
   const session = openModal('編輯字庫', `
     <div class="subtitle-dictionary-editor">
-      <div class="dlg-row" style="justify-content:space-between"><label class="dlg-label" for="cpDictionaryEntries">字詞清單</label><p id="cpDictionaryHelp" class="dlg-hint">每行一詞</p></div>
+      <div class="dlg-row" style="justify-content:space-between"><label class="dlg-label" for="cpDictionaryEntries">字詞清單</label><p id="cpDictionaryHelp" class="dlg-hint">每行一詞 · <span id="cpDictionaryCount">0 詞</span></p></div>
       <textarea id="cpDictionaryEntries" aria-describedby="cpDictionaryHelp" placeholder="每行輸入一個字或詞" spellcheck="false"></textarea>
       <label class="dictionary-options"><input id="cpDictionaryOther" type="checkbox">
         <span>檢查外文與特殊字元（假名、韓文、俄文、零寬空白）</span>
@@ -43,15 +43,24 @@ export function openSubtitleDictionaryDialog() {
   const entries = $('cpDictionaryEntries');
   const other = $('cpDictionaryOther');
   const error = $('cpDictionaryError');
+  const countEl = $('cpDictionaryCount');
+
+  function updateCount() {
+    if (!countEl) return;
+    const count = new Set(entries.value.split('\n').filter(Boolean)).size;
+    countEl.textContent = `共 ${count} 詞`;
+  }
 
   function showDraft(value) {
-    // Leave the first line ready for an addition, even with the full built-in list below it.
-    entries.value = value.entries.length ? '\n' + value.entries.join('\n') : '';
+    entries.value = value.entries.join('\n');
     entries.setSelectionRange(0, 0);
     entries.scrollTop = 0;
     other.checked = value.includeUnsupported;
     error.hidden = true;
+    updateCount();
   }
+
+  entries.addEventListener('input', updateCount);
 
   function save() {
     const next = { entries: [...new Set(entries.value.split('\n').filter(Boolean))], includeUnsupported: other.checked };
