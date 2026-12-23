@@ -756,4 +756,43 @@ describe('匯出佇列 transaction seam', () => {
     expect(historyAppend).not.toHaveBeenCalled();
     expect(setup.state.get('clear-race')).toBeNull();
   });
+
+  it('前一份工作剛報 done 尚未結束 runner 收尾時，禁止同輸出路徑的新工作入列或並行啟動，收尾後才放行', async () => {
+    let queue;
+    let markTerminal;
+    let releaseRunner;
+    const terminalReached = new Promise(resolve => { markTerminal = resolve; });
+    const runnerReleased = new Promise(resolve => { releaseRunner = resolve; });
+    const runJob = vi.fn(async current => {
+      if (current.id === 'first-out') {
+        queue.reportProgress(current.id, { done: true });
+        markTerminal();
+        await runnerReleased;
+      } else {
+        queue.reportProgress(current.id, { done: true });
+      }
+    });
+    const setup = make({ runJob });
+    ({ queue } = setup);
+    queue.setConcurrency(2);
+    const first = { ...job('first-out', JOB_STATUS.QUEUED), payload: { format: 'h264', outPath: 'C:/out/master.mp4', clips: [] } };
+    const second = { ...job('second-out', JOB_STATUS.QUEUED), payload: { format: 'h264', outPath: 'C:/out/MASTER.MP4', clips: [] } };
+
+    queue.addJob(first);
+    await terminalReached;
+
+    // 即使 first-out 已變成 done 或已被清除，只要其 runner 仍在收尾，同路徑新工作不得入列
+    expect(() => queue.addJob(second)).toThrow(/收尾/);
+    expect(queue.clearCompleted()).toBe(1);
+    expect(() => queue.addJob(second)).toThrow(/收尾/);
+    expect(runJob).toHaveBeenCalledTimes(1);
+
+    // first-out runner 完全收尾後，second-out 才可正常入列並完成
+    releaseRunner();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    expect(() => queue.addJob(second)).not.toThrow();
+    await new Promise(resolve => setTimeout(resolve, 15));
+    expect(runJob).toHaveBeenCalledTimes(2);
+    expect(setup.state.get('second-out')?.status).toBe(JOB_STATUS.DONE);
+  });
 });

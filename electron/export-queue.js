@@ -273,6 +273,35 @@ function createExportQueue(deps) {
   /* watchdog 的 completion 只代表 child 已結束；delivery runner 還可能在寫 log、發 terminal
      progress，必須另外保有 queue runner promise，關機時才不會搶在終態前降回 queued。 */
   const activeQueueRunners = new Map();
+  /* 記錄仍在 runJob／finally 收尾中的輸出路徑鍵，防止前一份工作剛報 done/failed/stopped
+     或剛被清除、runner 尚未釋放時，針對同一輸出檔的新工作提前入列或並行啟動。 */
+  const activeRunnerOutputs = new Map();
+  const outputKeyOf = job => {
+    const outPath = job?.payload?.outPath;
+    if (typeof outPath !== 'string' || !outPath.trim()) return null;
+    if (typeof admission?.outputKey === 'function') {
+      try { return admission.outputKey(job); } catch (e) {}
+    }
+    const resolved = path.resolve(outPath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  const liveRunnerConflictFor = (job, excludeId = job?.id) => {
+    const key = outputKeyOf(job);
+    if (!key) return null;
+    for (const [runningId, runningKey] of activeRunnerOutputs.entries()) {
+      if (runningId === excludeId) continue;
+      if (runningKey === key) return runningId;
+    }
+    return null;
+  };
+  const assertNoLiveRunnerOutputConflict = (job, excludeId = job?.id) => {
+    const conflictingJobId = liveRunnerConflictFor(job, excludeId);
+    if (!conflictingJobId) return;
+    const error = new Error(`同一個輸出檔案的前一份工作仍在收尾中：${job?.payload?.outPath || ''}`);
+    error.code = 'OUTPUT_BUSY';
+    error.conflictingJobId = conflictingJobId;
+    throw error;
+  };
   /* 關機開始時已存在的 runner 必須自行收尾，或由它的 finally 以 durable snapshot
      轉回 queued；在此集合清空前，scheduler 不能開新工作。 */
   const shutdownPendingRunners = new Set();
@@ -697,7 +726,7 @@ function createExportQueue(deps) {
           assertDistinctSourceEntries(inspected.sourcePaths, candidate.payload.outPath);
         } catch (error) { return false; }
       }
-      try { admission.assertOutputAvailable(candidate); } catch (error) { return false; }
+      try { admission.assertOutputAvailable(candidate); assertNoLiveRunnerOutputConflict(candidate, jobId); } catch (error) { return false; }
       // 一般 retry 只能沿用入列時的完整目錄身分；上層目錄能力不能讓同名
       // 新子目錄自動取得這份工作。只有可信 picker 完成明確重選才能更新。
       if (captureOutputAuthority && !reauthorizedOutput && !confirmedOutput) {
@@ -1137,6 +1166,7 @@ function createExportQueue(deps) {
       const d = this.ensureDir();
       job.sourcePaths = store.collectSourcePaths(job.payload);
       admission.assertJobAdmissible(job);
+      assertNoLiveRunnerOutputConflict(job);
       admission.assertOutputAvailable(job);
       // Evidence comes from the trusted picker authority, never from renderer data.
       if (admittedOutput) {
@@ -1161,7 +1191,9 @@ function createExportQueue(deps) {
          未收尾 runner 時，不能開始任何新工作。 */
       if (shutdownPendingRunners.size) return;
       while (activeCount < concurrency) {
-        const job = state.nextQueued();
+        const job = state.jobs().find(
+          candidate => candidate.status === JOB_STATUS.QUEUED && !liveRunnerConflictFor(candidate),
+        ) || null;
         if (!job) break;
         if (!this.validateSources(job)) {
           /* 來源檢查成功寫成 terminal error 後才廣播；持久化失敗則保持 queued
@@ -1179,6 +1211,8 @@ function createExportQueue(deps) {
           return;
         }
         activeCount++;
+        const runnerOutputKey = outputKeyOf(job);
+        if (runnerOutputKey) activeRunnerOutputs.set(job.id, runnerOutputKey);
         onChanged();
 
         const runner = (async () => {
@@ -1203,6 +1237,7 @@ function createExportQueue(deps) {
                pending-delete journal 優先，不能讓晚到 finally 再寫回 history。 */
             if (!state.get(job.id)) {
               forgetJobRecovery(job.id);
+              activeRunnerOutputs.delete(job.id);
               if (!this.shuttingDown) this.processQueue();
               return;
             }
@@ -1210,6 +1245,7 @@ function createExportQueue(deps) {
                排程宣稱不存在的交易已完成。保留該筆工作，待磁碟可寫或重啟後再恢復。 */
             if (pendingTerminalMutations.has(job.id)) {
               pendingTerminalRunnerExited.add(job.id);
+              activeRunnerOutputs.delete(job.id);
               return;
             }
             try {
@@ -1233,8 +1269,10 @@ function createExportQueue(deps) {
               } else this.persistJob(job);
             } catch (e) {
               log(`無法更新工作 ${job.id} 的持久化狀態：`, e);
+              activeRunnerOutputs.delete(job.id);
               return;
             }
+            activeRunnerOutputs.delete(job.id);
             if (!this.shuttingDown) {
               onChanged();
               this.processQueue();
