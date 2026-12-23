@@ -775,14 +775,19 @@ describe('匯出佇列 transaction seam', () => {
     const setup = make({ runJob });
     ({ queue } = setup);
     queue.setConcurrency(2);
-    const first = { ...job('first-out', JOB_STATUS.QUEUED), payload: { format: 'h264', outPath: 'C:/out/master.mp4', clips: [] } };
-    const second = { ...job('second-out', JOB_STATUS.QUEUED), payload: { format: 'h264', outPath: 'C:/out/MASTER.MP4', clips: [] } };
+    const outPath = 'C:/out/master.mp4';
+    const first = { ...job('first-out', JOB_STATUS.QUEUED), payload: { format: 'h264', outPath, clips: [] } };
+    const second = { ...job('second-out', JOB_STATUS.QUEUED), payload: { format: 'h264', outPath, clips: [] } };
 
     queue.addJob(first);
     await terminalReached;
 
     // 即使 first-out 已變成 done 或已被清除，只要其 runner 仍在收尾，同路徑新工作不得入列
     expect(() => queue.addJob(second)).toThrow(/收尾/);
+    if (process.platform === 'win32') {
+      const upperAlias = { ...job('second-upper', JOB_STATUS.QUEUED), payload: { format: 'h264', outPath: 'C:/out/MASTER.MP4', clips: [] } };
+      expect(() => queue.addJob(upperAlias)).toThrow(/收尾/);
+    }
     expect(queue.clearCompleted()).toBe(1);
     expect(() => queue.addJob(second)).toThrow(/收尾/);
     expect(runJob).toHaveBeenCalledTimes(1);
