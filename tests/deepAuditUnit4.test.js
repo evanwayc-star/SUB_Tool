@@ -285,6 +285,7 @@ describe('Unit 4: Electron main queue confirmation, delivery updates, low-spec m
     const runner = createNativeFileDialogRunner({
       app: { getAppPath: () => process.cwd(), isPackaged: false },
       dialog: {},
+      platform: 'win32',
       spawnImpl: () => {
         const c = new EventEmitter();
         c.stdout = new EventEmitter();
