@@ -914,7 +914,7 @@ const SubFormats = {
     const vis = cues.filter(c => {
       if(c.timed === false) return false;
       const tk = c.track || 0;
-      if(tracks && tracks[tk] && tracks[tk].visible === false) return false;
+      if(!options?.includeHidden && tracks && tracks[tk] && tracks[tk].visible === false) return false;
       return true;
     });
 

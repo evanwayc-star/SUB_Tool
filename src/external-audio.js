@@ -226,10 +226,14 @@ class ExternalAudioLibrary {
     const t = nonNeg(timelineTime);
     const isStart = ['start', 'left', 'in', 'head'].includes(String(edge || '').toLowerCase());
     if (isStart) {
-      const newOffset = clamp(t, 0, range.offset + range.length - MIN);
+      const headSlack = range.reverse
+        ? (Number.isFinite(range.duration) && range.duration > 0 ? Math.max(0, range.duration - range.out) / range.speed : Infinity)
+        : Math.max(0, range.in) / range.speed;
+      const minOffset = Math.max(0, range.offset - headSlack);
+      const newOffset = clamp(t, minOffset, range.offset + range.length - MIN);
       if(range.reverse) asset.out=clamp(externalSourceTime(asset,newOffset),range.in+MIN*range.speed,range.duration||Infinity);
       else asset.in = clamp(externalSourceTime(asset,newOffset), 0, range.out - MIN*range.speed);
-      if(asset.fadeSourceLength!=null) asset.fadeSourceOffset=nonNeg(asset.fadeSourceOffset)+(newOffset-range.offset);
+      if(asset.fadeSourceLength!=null) asset.fadeSourceOffset=nonNeg(nonNeg(asset.fadeSourceOffset)+(newOffset-range.offset));
       asset.offset = newOffset;
     } else {
       if(range.reverse) asset.in=clamp(externalSourceTime(asset,t),0,range.out-MIN*range.speed);

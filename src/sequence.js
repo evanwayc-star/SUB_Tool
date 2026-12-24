@@ -235,7 +235,8 @@ const Seq = {
     delete metadata.id;
     return {
       left:{[c.reverse?'in':'out']:cut,fadeSourceOffset:origin,fadeSourceLength:length},
-      right:{...metadata,primary:false,peaks:c.peaks,web:c.web||null,[c.reverse?'out':'in']:cut,offset:t,
+      right:{...metadata,primary:false,peaks:c.peaks,web:c.web?{...c.web}:null,
+        ...(c.proxyUrl?{proxyUrl:c.proxyUrl}:{}),[c.reverse?'out':'in']:cut,offset:t,
         ...(this.isFrozen(c)?{freezeWeb:c.freezeWeb}:{}),
         fadeSourceOffset:origin+t-c.offset,fadeSourceLength:length},
     };
@@ -405,7 +406,8 @@ const Seq = {
     if(!Array.isArray(list)) return;
     const old = new Map(State.clips.map(c => [c.id, c]));
     const peaksBySrc = new Map();
-    for(const c of State.clips){ const k = c.path || (c.web && c.web.url); if(k && c.peaks && !peaksBySrc.has(k)) peaksBySrc.set(k, c.peaks); }
+    const proxyBySrc = new Map(), webBySrc = new Map();
+    for(const c of State.clips){ const k = c.path || (c.web && c.web.url); if(!k) continue; if(c.peaks && !peaksBySrc.has(k)) peaksBySrc.set(k, c.peaks); if(c.proxyUrl && !proxyBySrc.has(k)) proxyBySrc.set(k, c.proxyUrl); if(c.web && !webBySrc.has(k)) webBySrc.set(k, { ...c.web }); }
     State.clips.length = 0;
     for(const s of list){
       const ex = old.get(s.id);
@@ -415,7 +417,10 @@ const Seq = {
       }
       else{
         const k = s.path || (s.web && s.web.url);
-        const restored={ ...s, vtrack: s.vtrack || 0, web: s.web ? { url: s.web.url } : null, peaks: (k && peaksBySrc.get(k)) || null };
+        const savedWeb = k ? webBySrc.get(k) : null;
+        const web = s.web ? { ...(savedWeb || {}), url: s.web.url } : (savedWeb ? { ...savedWeb } : null);
+        const proxyUrl = s.proxyUrl || (k && proxyBySrc.get(k)) || null;
+        const restored={ ...s, vtrack: s.vtrack || 0, web, ...(proxyUrl ? { proxyUrl } : {}), peaks: (k && peaksBySrc.get(k)) || null };
         const evidence=sourceDurationsForUndo.get(s.id);
         if(evidence?.identity===sourceIdentity(restored)) sourceDurations.set(restored,evidence);
         State.clips.push(restored);

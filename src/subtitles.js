@@ -49,7 +49,7 @@ import {
 } from './subtitle-model.js';
 
 // Search imports
-import { searchSelectAll, txtHTML, isSearchHit, getSearchCountText, searchUpdate as _searchUpdate, searchNav as _searchNav, searchReplace as _searchReplace } from './subtitle-search.js';
+import { searchSelectAll, searchMatchRanges, txtHTML, isSearchHit, getSearchCountText, searchUpdate as _searchUpdate, searchNav as _searchNav, searchReplace as _searchReplace } from './subtitle-search.js';
 
 const _presetNameCache = new Map();
 const _customCodeMap = new Map();
@@ -346,15 +346,11 @@ function setCheckResult(id, html){
 }
 
 function renderCheckPanel(){
-  const panel=$('checkPanel'); if(!panel||!panel.classList.contains('show'))return;
+  const panel=$('checkPanel');
+  const checkBadge=$('checkPanelBadge');
+  const panelOpen=!!(panel && panel.classList.contains('show'));
+  if(!panelOpen && !checkBadge) return;
   const list=State.cues.filter(c=>(c.track||0)===State.listTrack);
-  panel.classList.toggle('empty-track', list.length === 0);
-  const summary=$('checkSummary');
-  if(summary){
-    const trackName=State.tracks[State.listTrack]?.name||'目前字幕軌';
-    const label=list.length?`${trackName} - 共 ${list.length} 句`:`${trackName}尚無字幕，請先匯入或新增字幕。`;
-    if(summary.textContent!==label)summary.textContent=label;
-  }
   const lenEl=$('cpLenInput');
   const previousLimit=_checkLenLimit;
   _checkLenLimit = lenEl ? (parseInt(lenEl.value)||0) : 0;
@@ -372,6 +368,31 @@ function renderCheckPanel(){
     doubleSpaceNums = [], bracketSymbolNums = [], bracketSpaceNums = [],
     overLenNums, containsNums, dictionaryIssues, noTimeNums, consecutiveIdenticalRanges=[],
   } = report;
+  const hasCuts = hasDetectedSceneCuts();
+  const cutTimes = hasCuts ? getActiveTimelineSceneCutTimes() : [];
+  const shotChangeIssues = cutTimes.length ? auditShotChanges({ cues: list, cutTimes, fps: State.fps }) : [];
+  if(!panelOpen){
+    if(checkBadge){
+      const dictNums=dictionaryIssues.map(item=>item.num);
+      const issueSet=new Set([
+        ...noTimeNums,...overlapNums,...multiNums,...trimNums,
+        ...doubleSpaceNums,...bracketSymbolNums,...bracketSpaceNums,
+        ...(_checkLenLimit?overLenNums:[]),...dictNums,
+        ...shotChangeIssues.map(item=>item.num),
+      ]);
+      const issueTotal=issueSet.size;
+      checkBadge.hidden=issueTotal===0;
+      checkBadge.textContent=issueTotal>99?'99+':String(issueTotal);
+    }
+    return;
+  }
+  panel.classList.toggle('empty-track', list.length === 0);
+  const summary=$('checkSummary');
+  if(summary){
+    const trackName=State.tracks[State.listTrack]?.name||'目前字幕軌';
+    const label=list.length?`${trackName} - 共 ${list.length} 句`:`${trackName}尚無字幕，請先匯入或新增字幕。`;
+    if(summary.textContent!==label)summary.textContent=label;
+  }
   
   const mkNums=nums=>nums.length?nums.map(n=>`<button type="button" class="cp-num" data-idx="${n}" aria-label="前往第 ${n} 句字幕">${n}</button>`).join(' '):'無';
   const formatPatternReadable=pat=>[...pat].map(ch=>ch===' '?'[半形空白]':ch==='\u3000'?'[全形空白]':ch).join('');
@@ -426,9 +447,6 @@ function renderCheckPanel(){
   if (inGapInput && document.activeElement !== inGapInput && inGapInput.value !== String(qcRules.inGapFrames)) {
     inGapInput.value = String(qcRules.inGapFrames);
   }
-  const hasCuts = hasDetectedSceneCuts();
-  const cutTimes = hasCuts ? getActiveTimelineSceneCutTimes() : [];
-  const shotChangeIssues = cutTimes.length ? auditShotChanges({ cues: list, cutTimes, fps: State.fps }) : [];
   if (!hasCuts) {
     setCheckResult('cpShotChange', '尚未偵測 <button type="button" class="mini cp-act" data-act="scene-cuts" title="開啟切鏡面板進行偵測">去偵測</button>');
   } else if (!cutTimes.length) {
@@ -486,7 +504,6 @@ function renderCheckPanel(){
     cpSrtFont:{label:'顏色 <font>',nums:fontNums},
     cpSrtPos:{label:'定位 {\\an}',nums:posNums},
   };
-  const checkBadge=$('checkPanelBadge');
   if(checkBadge){
     const issueSet=new Set([
       ...noTimeNums,...overlapNums,...multiNums,...trimNums,
@@ -723,9 +740,24 @@ function _rowClass(c){
   return classes.join(' ');
 }
 
+function _highlightSlice(text, start, end, ranges) {
+  let out = '', pos = start;
+  for (const [s, e] of ranges) {
+    if (e <= start) continue;
+    if (s >= end) break;
+    const cs = Math.max(s, start), ce = Math.min(e, end);
+    if (cs > pos) out += escapeHTMLWithSpaces(text.slice(pos, cs));
+    out += `<span class="search-match">${escapeHTMLWithSpaces(text.slice(cs, ce))}</span>`;
+    pos = ce;
+  }
+  if (pos < end) out += escapeHTMLWithSpaces(text.slice(pos, end));
+  return out;
+}
+
 function _lineLenHTML(line,limit){
-  if(line.length<=limit) return escapeHTMLWithSpaces(line);
-  return escapeHTMLWithSpaces(line.slice(0,limit))+`<span class="over-len">${escapeHTMLWithSpaces(line.slice(limit))}</span>`;
+  const ranges = searchMatchRanges(line);
+  if(line.length<=limit) return _highlightSlice(line, 0, line.length, ranges);
+  return _highlightSlice(line, 0, limit, ranges)+`<span class="over-len">${_highlightSlice(line, limit, line.length, ranges)}</span>`;
 }
 
 const LINE_BREAK_MARK_HTML = '<span class="line-break-mark" role="img" aria-label="換行" title="換行" data-symbol="↵"></span><br>';
@@ -1173,6 +1205,8 @@ sublist?.addEventListener?.('dblclick', async e => {
   }
   const row = e.target.closest('.sub-row');
   if (!row) return;
+  const existingTxt = row.querySelector('.txt');
+  if (existingTxt?.contentEditable === 'true' && (e.target === existingTxt || existingTxt.contains(e.target))) return;
   const c = State.cues.find(x => x.id === row.dataset.id);
   if (!c) return;
   const track=State.tracks[c.track||0];
@@ -1192,6 +1226,8 @@ sublist?.addEventListener?.('dblclick', async e => {
 sublist?.addEventListener?.('contextmenu', e => {
   const row = e.target.closest('.sub-row');
   if (!row) return;
+  const existingTxt = row.querySelector('.txt');
+  if (existingTxt?.contentEditable === 'true' && (e.target === existingTxt || existingTxt.contains(e.target))) return;
   const c = State.cues.find(x => x.id === row.dataset.id);
   if (!c) return;
 

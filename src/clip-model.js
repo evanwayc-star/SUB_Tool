@@ -56,8 +56,9 @@ export function setClipDuration(c,seconds){
   if(earliest<c.offset+frame-epsilon) earliest=snapTimeToFrame(earliest+frame,State.fps,State.dropFrame);
   if(latest<earliest-epsilon){ showToast('同軌鄰段之間沒有可用的一格長度'); return null; }
   const end=Math.min(latest,Math.max(earliest,snapTimeToFrame(c.offset+seconds,State.fps,State.dropFrame)));
-  if(c.reverse) c.in=(+c.out||0)-(end-c.offset)*(Number(c.speed)>0?Number(c.speed):1);
-  else c.out=(+c.in||0)+(end-c.offset)*(Number(c.speed)>0?Number(c.speed):1);
+  const speed=Number(c.speed)>0?Number(c.speed):1;
+  if(c.reverse) c.in=Math.max(0,(+c.out||0)-(end-c.offset)*speed);
+  else c.out=Math.min(Seq.sourceDuration(c),(+c.in||0)+(end-c.offset)*speed);
   Seq.commitSourceExtent(c);
   Seq.recomputeDuration(); recordHistory('修改持續時間：'+(c.name||''));
   Media.seek(Math.min(Media.displayTime(),State.duration||0)); refreshClipEdit();

@@ -29,7 +29,7 @@ import { Media } from './media.js';
 import { Seq } from './sequence.js';
 import { drawTimeline } from './timeline-renderer.js';
 import { History } from './history.js';
-import { snapAllCuesToFrames, snapshotProvisionalCueEnds, snapshotTimelineDuration } from './subtitle-model.js';
+import { snapAllCuesToFrames, snapshotProvisionalCueEnds, snapshotTimelineDuration, exitSubModeForProjectSwitch } from './subtitle-model.js';
 import { renderNotes } from './notes.js';
 import { normalizeNoteCategory } from './note-categories.js';
 import { emit } from './events.js';
@@ -928,6 +928,7 @@ const Project = {
     if(!data) return false;
     if(generation==null) ++_openRequestGeneration;
     clearAsrSession();
+    exitSubModeForProjectSwitch();
     State.presetEdit=null;
     _saveEpoch++;
     _notifyWorkspaceInvalidated();

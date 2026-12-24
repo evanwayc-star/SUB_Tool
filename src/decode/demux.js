@@ -351,7 +351,8 @@ export function presentationSamples(samples,info){
    視窗怎麼切、位移怎麼算、誰先被丟——全部在 sample-index.js（純函式，有測試）。
    這裡只剩「發 Range 請求」與「把位元組掛回視窗」這些真正需要 IO 的部分。 */
 export class SampleReader {
-  constructor(url, index, maxEnd){
+  constructor(url, index, maxEnd, { onReady = null } = {}){
+    this._onReady = typeof onReady === 'function' ? onReady : null;
     this.url = url; this.index = index; this.maxEnd = maxEnd;
     this.wins = new Map();  // startIdx → {from,to,bytes:Uint8Array|null,base,promise}
     this.order = [];        // LRU（最舊在前）
@@ -397,7 +398,10 @@ export class SampleReader {
         if(this.wins.get(from) !== w) return;
         w.error=e;
         console.warn('[WC] 取位元組失敗:', e && (e.message || e)); })
-      .finally(()=>{ if(this.wins.get(from) === w) w.promise=null; });
+      .finally(()=>{
+        if(this.wins.get(from) === w) w.promise=null;
+        if(!this._disposed) this._onReady?.();
+      });
     const { keep, drop } = evictWindows(this.order);
     for(const k of drop){
       const evicted = this.wins.get(k);

@@ -1772,9 +1772,10 @@ export function _openImportModal(title, parsed, kind, owns=Project.captureWorksp
           const s = Number.isFinite(Number(p.start)) ? Number(p.start) : 0;
           const e = Number.isFinite(Number(p.end)) ? Math.max(s, Number(p.end)) : s;
           const cue = { id: newId(), start: s, end: e, text: p.text || '', track: targetTk, timed: p.timed !== false && !(p.start === 0 && p.end === 0 && kind === 'txt') };
-          if (p.style && typeof p.style === 'object') cue.style = Object.assign({}, p.style);
-          else if (selVal !== 'new' && selectedPresetStyle) {
-            cue.style = Object.assign({}, selectedPresetStyle);
+          if (selVal !== 'new' && selectedPresetStyle) {
+            cue.style = Object.assign({}, selectedPresetStyle, p.style && typeof p.style === 'object' ? p.style : {});
+          } else if (p.style && typeof p.style === 'object') {
+            cue.style = Object.assign({}, p.style);
           }
           return cue;
         });

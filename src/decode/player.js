@@ -133,7 +133,7 @@ function demuxCached(url){
         const r = await demuxIndex(url, { signal: controller.signal });
         if(!r.index.length) throw new Error('無視訊樣本');
         return { config:r.config, index:presentationSamples(r.index,r.info), keyIdx:r.keyIdx,
-          createReader:()=>new SampleReader(url,r.index,r.maxEnd), streaming:true };
+          createReader:()=>new SampleReader(url,r.index,r.maxEnd,{ onReady: () => emit('ticker:wake') }), streaming:true };
       }catch(e){
         if(controller.signal.aborted) throw e;
         console.warn('[WC] 串流式索引失敗，退回整檔:', e && (e.message||e));
@@ -265,7 +265,7 @@ class SourceStream {
     // 如果目標所需的最早關鍵影格小於本輪餵入起點，代表絕對往回跳轉了 GOP；
     // 否則在同一個 GOP 內，只有當我們已經開始丟棄舊影格，且目標時間早於目前可達的最早影格時，才算是後退。
     const seekBack = (this._fedFrom != null && ki < this._fedFrom) ||
-                     (earliestTs != null && tUs < earliestTs - half && this._discarded);
+                     (earliestTs != null && tUs < earliestTs && this._discarded);
     if((this.fedIdx < 0 || seekBack || ki > this.fedIdx) && !this._reseek(tUs)) return null;
     this._trimFrames(tUs);
 
@@ -319,6 +319,7 @@ export const WCPreview = {
   canvas: null, ctx: null,
   sources: new Map(),           // url → SourceStream
   _sourceUse: new Map(),
+  _pruneTimer: null,
   _images: new Map(),
   _renderCanvas: null,
   _lastCompositeSig: '',
@@ -420,6 +421,7 @@ export const WCPreview = {
   },
 
   _pruneSources(keep){
+    if(this._pruneTimer){ clearTimeout(this._pruneTimer); this._pruneTimer=null; }
     const now=performance.now();
     const idle=[];
     for(const [key,ss] of this.sources){
@@ -431,6 +433,10 @@ export const WCPreview = {
     idle.sort((a,b)=>b.used-a.used);
     for(const {key} of idle.slice(1)){
       this.sources.get(key)?.dispose?.(); this.sources.delete(key); this._sourceUse.delete(key);
+    }
+    if(idle.length){
+      const remain=Math.max(20,2020-(now-idle[0].used));
+      this._pruneTimer=setTimeout(()=>{ this._pruneTimer=null; emit('ticker:wake'); },remain);
     }
     // failed 來源保留終態以免每幀重試，但不能繼續持有整檔 payload；
     // 同 URL 的其他 idle/loading/ready 層仍共用其索引與媒體資料。
@@ -684,6 +690,7 @@ export const WCPreview = {
       this._setTakeover(false);Media.setWebCodecsComposited(false); }
   },
   disposeAll(){
+    if(this._pruneTimer){ clearTimeout(this._pruneTimer); this._pruneTimer=null; }
     for(const ss of this.sources.values()) ss.dispose?.();
     this.sources.clear(); this._sourceUse.clear(); releaseUnusedDemux(new Set());
     for(const entry of this._images.values()){entry.image.onload=null;entry.image.onerror=null;entry.image.src='';}

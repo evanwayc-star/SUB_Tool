@@ -2592,7 +2592,9 @@ const Media = {
           const url=this.mpvMode
             ? (this._mpvPath&&DESK?.fileURL?await DESK.fileURL(this._mpvPath):null)
             : (video.currentSrc||video.src);
-          return sourceFrameWindow(url,sourceTime,getPlayerAdapter().sourceClock(url));
+          const adapter=getPlayerAdapter();
+          const clock=adapter.sourceClock(url)||(this.mpvMode&&this._mpvPath?adapter.sourceClock(this._mpvPath):null);
+          return sourceFrameWindow(url,sourceTime,clock);
         },
         presentationTarget:sourceTime=>Math.max(0,sourceTime-(this.mpvMode?this._mpvSeekOffset:0)),
         setPresentedSourceTime:sourceTime=>{
@@ -2727,7 +2729,12 @@ const Media = {
       if(!work.owns())return;
       this._nativeBuffering=null;
       this._playback.startFollowers(sourceTime,time,prepared);
-    }});
+    }}).finally(()=>{
+      if(this._nativeBuffering===work&&work.resuming&&!this._presenterStart?.owns()){
+        work.resuming=false;
+        if(!this._nativeNeedsBuffering()&&!this._hasNativeClockFollowers()) this._nativeBuffering=null;
+      }
+    });
   },
   presenterClockMoving(){
     return !!this.playing&&!this._seqSwitching&&!this.playbackTransitionPending();
@@ -3504,6 +3511,7 @@ const Media = {
   _enterNoVideoTimeline(playhead,wasPlaying=this.playing){
     const target=Math.min(Math.max(0,Number(playhead)||0),Math.max(0,State.duration||0));
     this.activeClipId=null;
+    this._applyClipRate(null);
     this._transport.enterGap(target,{running:wasPlaying});
     this.stopBufferSources(); this.stopElementSources();
     if(this.mpvMode){ getPlayerAdapter()?.pause?.().catch(()=>{}); emit('mpv:sync'); }
@@ -4353,6 +4361,9 @@ const Media = {
     const adapter=getPlayerAdapter(),active=this._activeClip();
     const source=()=>this.mpvMode?this._mpvPath:(video.currentSrc||video.src);
     const sourcePath=source(),ownsTarget=this.capturePlaybackTargetOwnership();
+    if(pauseBeforePrepare&&this.presenterClockMoving()){
+      this._transport.seek(this.tlTime(),{duration:State.duration,fps:State.fps,dropFrame:State.dropFrame});
+    }
     const request={phase:'preparing'};this._presenterStart=request;
     const owns=()=>this._presenterStart===request&&this.playing&&ownsTarget()&&upstreamOwns()
       &&getPlayerAdapter()===adapter&&this._activeClip()===active&&source()===sourcePath;
@@ -4463,7 +4474,8 @@ const Media = {
   async _reverseStartupDelay(work){
     const url=await DESK.fileURL(work.path);
     if(!work.owns()) return null;
-    const clock=getPlayerAdapter().sourceClock(url),frame=await sourceFrameWindow(url,work.sourceTime,clock);
+    const adapter=getPlayerAdapter();
+    const clock=adapter.sourceClock(url)||(work.path?adapter.sourceClock(work.path):null),frame=await sourceFrameWindow(url,work.sourceTime,clock);
     if(!work.owns()) return null;
     const previous=frame&&await sourceFrameWindow(url,frame.start-1e-6,clock);
     // 真正相鄰 PTS 支持 VFR 與低格率持格；平均 FPS 與 ACK 都不是進展證據。
@@ -4657,7 +4669,7 @@ const Media = {
       const sourceTime=this._transport.sourceTime(paused,c);
       const adapter=getPlayerAdapter();
       adapter.pause().catch(()=>{});
-      const restoringProxy=this._reverseProxyActive;
+      const restoringProxy=this._reverseProxyActive&&!c?.reverse;
       this._mpvTime=sourceTime;
       // 正向與母素材還原由同一個 promise 擁有；shuttle.stop() 也會呼叫此入口，
       // 但不得因此再送第二次 direction/loadfile。
@@ -5261,17 +5273,19 @@ const Media = {
   },
   _applyClipRate(clip){
     const rate=this._clipPlaybackRate(clip);
+    const htmlRate=clamp(rate,0.0625,16);
     // The hidden HTML mirror cannot represent every rate mpv can play.
     // Keep the native transport at the exact product of the clip and monitor rates.
-    try{ video.playbackRate=rate; }
-    catch(error){ if(!this.mpvMode||error.name!=='NotSupportedError') throw error; }
-    if('preservesPitch' in video) video.preservesPitch=rate>=0.25&&rate<=4;
+    try{ video.playbackRate=htmlRate; }
+    catch(error){ if(error?.name!=='NotSupportedError') throw error; }
+    if('preservesPitch' in video) video.preservesPitch=htmlRate>=0.25&&htmlRate<=4;
     getPlayerAdapter().rate(rate).catch(()=>{});
     for(const tr of this.tracks){
       if(tr.kind==='element'&&tr.el){
         const source=tr.source||'video';
-        const elementRate=this.audioSourceRate(source,this.displayTime());
-        tr.el.playbackRate=elementRate;
+        const elementRate=clamp(this.audioSourceRate(source,this.displayTime()),0.0625,16);
+        try{ tr.el.playbackRate=elementRate; }
+        catch(error){ if(error?.name!=='NotSupportedError') throw error; }
         if('preservesPitch' in tr.el) tr.el.preservesPitch=elementRate>=0.25&&elementRate<=4;
       }
     }
@@ -5463,7 +5477,7 @@ const Media = {
       if(!owns()) return false;
       if(await adapter.direction(clip?.reverse?'backward':'forward')===false) return false;
       if(!owns()) return false;
-      if(!await this._restoreReverseShuttleSource()) return false;
+      if(!clip?.reverse&&!await this._restoreReverseShuttleSource()) return false;
       if(!owns()) return false;
       this.syncMuteState();
       return true;

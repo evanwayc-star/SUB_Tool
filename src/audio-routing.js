@@ -27,6 +27,7 @@ const {
   AUDIO_LANGUAGES,
   AUDIO_GROUP_ROLES,
   SOURCE_GROUP_PRESETS,
+  audioGroupDisposition,
   audioLanguageLabel,
   defaultAudioGroupName,
   defaultLayoutForRole,
@@ -766,10 +767,12 @@ function openForRoutingSource(source, editor=null){
       const available=editor.current().buses.filter(bus=>!bus.locked);
       document.querySelectorAll('.audio-route-target').forEach((select,index)=>{ select.value=available[index]?.id||''; select.dataset.dirty='1'; });
       sync();
+      rerender();
     });
     document.getElementById('audioRouteClear')?.addEventListener('click',()=>{
       document.querySelectorAll('.audio-route-target').forEach(select=>{ select.value=''; select.dataset.dirty='1'; });
       sync();
+      rerender();
     });
     document.getElementById('audioRouteOutput')?.addEventListener('click',()=>{ sync(); const child=editor.output(); if(child) openOutputSettingsEditor(child,rerender); });
   },0);
@@ -895,12 +898,16 @@ function outputStreamsFromDialog(buses, existingStreams){
       :startIndex>=0?buses.slice(startIndex,startIndex+width).map(bus=>bus.id):[];
     let name=(row.querySelector('.audio-output-name')?.value||'').trim();
     if(prev.layout!==layout) name=renameStreamForDownmix(name,prev.layout,layout);
+    const disposition = roleSel?.dataset.dirty === '1'
+      ? audioGroupDisposition({ role })
+      : audioGroupDisposition({ role, disposition: prev.disposition });
     const entry={
       id,
       layout,
       busIds,
       ...(name?{name}:{}),
       ...(role?{role}:{}),
+      ...(disposition?{disposition}:{}),
       ...(language?{language}:{}),
       ...(['7.1','stereoFrom71','surround51From71'].includes(layout) && channelOrder==='sideFirst'?{channelOrder:'sideFirst'}:{}),
       ...(prev.muted?{muted:true}:{}),

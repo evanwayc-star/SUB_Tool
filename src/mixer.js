@@ -499,7 +499,9 @@ function syncMonitorToSubtitleTrack({ silent = false } = {}){
   if(!nextId) return false;
   if(monitor.mode === 'group' && monitor.groupIds.length === 1 && monitor.groupIds[0] === nextId) return false;
   State.audioProject.monitor = normalizeMonitorState({ ...monitor, mode: 'group', groupIds: [nextId] }, groups);
+  pruneSoloForMonitor(State.audioProject.monitor, groups, projectBuses());
   Media.applyGains();
+  emit('timeline:invalidate');
   if(!silent) showToast(`已跟隨字幕切換監聽：${formatAudioGroupName(preferred)}`);
   if($('mixerPanel')?.classList.contains('show')) renderMixer();
   return true;

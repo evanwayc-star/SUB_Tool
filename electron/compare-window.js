@@ -51,6 +51,9 @@ function createCompareWindow({ createWindow, document, preload, protectWindow, o
     isSender(sender) {
       return !!(current && live(current) && sender === current.window.webContents);
     },
+    close() {
+      if (current && live(current)) current.window.close();
+    },
   });
 }
 

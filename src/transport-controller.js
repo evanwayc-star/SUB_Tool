@@ -983,6 +983,10 @@ async function setOut() {
       cutHint = '（已貼齊收音）';
     }
   }
+  if (wasUntimed && t < 1 / getExactFps(intent.fps)) {
+    setStatus('終點不得在開頭 0 格', 'err');
+    return;
+  }
   if(!wasUntimed&&t<=c.start){setStatus('終點不得早於或等於起點','err');return;}
   const next={...c,end:t,timed:true};
   if(wasUntimed) next.start=snapTimeToFrame(Math.max(0,t-0.5),State.fps,State.dropFrame);
@@ -1136,7 +1140,7 @@ export function getFirstLastCue({ cues, listTrack, dir }) {
 
 export function getAdjacentCue({ cues, selectedId, listTrack, activeSubTrack, currentTime, isPlaying, dir }) {
   const sel = cues.find(c => c.id === selectedId);
-  const track = sel ? (sel.track || 0) : (activeSubTrack !== undefined ? activeSubTrack : listTrack);
+  const track = sel ? (sel.track || 0) : (listTrack !== undefined ? listTrack : (activeSubTrack || 0));
   const list = cues.filter(c => (c.track || 0) === track);
   if (!list.length) return null;
 

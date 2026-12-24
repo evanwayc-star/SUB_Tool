@@ -105,10 +105,13 @@ function readRaster(rawPath, renderedPath) {
   const pixel = (Math.floor(raw.height / 4) * raw.width + Math.floor(raw.width / 2)) * 4;
   const rgb = [...raw.data.subarray(pixel, pixel + 3)];
   let changed = 0;
-  for (let i = 0; i < raw.data.length; i += 4) {
-    const difference = Math.abs(raw.data[i] - shown.data[i]) + Math.abs(raw.data[i + 1] - shown.data[i + 1])
-      + Math.abs(raw.data[i + 2] - shown.data[i + 2]);
-    if (difference > 72) changed++;
+  for (let y = 2; y < raw.height - 2; y++) {
+    for (let x = 2; x < raw.width - 2; x++) {
+      const i = (y * raw.width + x) * 4;
+      const difference = Math.abs(raw.data[i] - shown.data[i]) + Math.abs(raw.data[i + 1] - shown.data[i + 1])
+        + Math.abs(raw.data[i + 2] - shown.data[i + 2]);
+      if (difference > 72) changed++;
+    }
   }
   return { rgb, changed };
 }

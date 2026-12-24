@@ -23,7 +23,7 @@ function validatedMixes(value) {
     ids.add(mix.busId);
     const inputs = [];
     for (const input of mix.inputs) {
-      if (!Number.isInteger(input?.sourceStream) || input.sourceStream < 0 || input.sourceStream >= 32
+      if (!Number.isInteger(input?.sourceStream) || input.sourceStream < 0 || input.sourceStream >= 64
         || !Number.isInteger(input.sourceChannel) || input.sourceChannel < 0 || input.sourceChannel >= 64
         || !Number.isFinite(input.gain) || input.gain < 0) return null;
       inputs.push({ sourceStream: input.sourceStream, sourceChannel: input.sourceChannel, gain: input.gain });
@@ -129,9 +129,9 @@ function createNativeAudioMeter({ spawn, ffmpeg, describeSource, now = Date.now,
       const info = await describeSource(session.path);
       if (!owns(session)) return;
       const audio = info?.audio;
-      if (!Array.isArray(audio) || !audio.length || audio.length > 32
+      if (!Array.isArray(audio) || !audio.length || audio.length > 64
         || audio.some(stream => !Number.isInteger(stream?.channels) || stream.channels < 1 || stream.channels > 64)
-        || audio.reduce((sum, stream) => sum + stream.channels, 0) > 128) {
+        || audio.reduce((sum, stream) => sum + stream.channels, 0) > 256) {
         if (owns(session)) { current = null; release(session); }
         return;
       }

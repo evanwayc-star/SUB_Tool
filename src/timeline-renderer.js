@@ -75,6 +75,7 @@ import {
   planCueGesturePreview,
   planClipGesturePreview,
   planClipGroupGesturePreview,
+  planClipRippleBounds,
   planAudioGesturePreview,
 } from './timeline-gesture-transaction.js';
 import { hideCtx, showCueMenu, refreshOpenWaveMenu } from './menus.js';
@@ -1023,10 +1024,10 @@ function fmtTick(s, step){
   const p=encoreParts(s, fps, State.dropFrame);
   // 格精度：step<1 且為格倍數（允許浮點誤差 1%）
   if(step!=null&&step<1&&Math.abs(step*fps-Math.round(step*fps))<0.01){
-    const fr=pad(p.ff);
-    if(p.hh>0)return`${p.hh}:${pad(p.mm)}:${pad(p.ss)}:${fr}`;
-    if(p.mm>0)return`${p.mm}:${pad(p.ss)}:${fr}`;
-    return`${p.ss}:${fr}`;
+    const fr=pad(p.ff), sep=p.df?';':':';
+    if(p.hh>0)return`${p.hh}:${pad(p.mm)}:${pad(p.ss)}${sep}${fr}`;
+    if(p.mm>0)return`${p.mm}:${pad(p.ss)}${sep}${fr}`;
+    return`${p.ss}${sep}${fr}`;
   }
   if(p.hh>0)return`${p.hh}:${pad(p.mm)}:${pad(p.ss)}`;
   if(p.mm>0)return`${p.mm}:${pad(p.ss)}`;
@@ -1471,7 +1472,7 @@ function renderClipBlocks(){
       vtrack: v,
       active: c.id === Media.activeClipId,
       selected: isClipSel(c.id),
-      locked: !!State.videoTracks[v]?.locked,
+      locked: Boolean(c.locked || State.videoTracks[v]?.locked),
       x: timeToX(s),
       w: timeToX(e) - timeToX(s),
       trimmed: c.in > 0.01 || c.out < Seq.sourceDuration(c) - 0.01,
@@ -2186,6 +2187,7 @@ function addVideoTrack(idx){
   idx=clamp(idx==null?State.videoTracks.length:idx, 0, State.videoTracks.length);
   State.videoTracks.splice(idx,0,newVideoTrack());
   for(const c of State.clips){ if((c.vtrack||0)>=idx) c.vtrack=(c.vtrack||0)+1; }
+  if(State.activeVtrack>=idx) State.activeVtrack=clamp(State.activeVtrack+1,0,State.videoTracks.length-1);
   Seq.sort(); drawTimeline(); recordHistory('新增視訊軌'); emit('render:videoSub');
 }
 /* 刪除指定視訊軌（連同其片段）；畫面列至少保留一軌，但主影片素材本身可被刪除。 */
@@ -2206,6 +2208,8 @@ function removeVideoTrack(v,expectedTrack=State.videoTracks[v]){
     for(const c of State.clips){ if((c.vtrack||0)>v) c.vtrack=(c.vtrack||0)-1; } // 上方軌下移一軌
     State.videoTracks.splice(v,1);
     if(!State.videoTracks.length) resetVideoTracks();
+    if(State.activeVtrack>v) State.activeVtrack-=1;
+    State.activeVtrack=clamp(State.activeVtrack||0,0,Math.max(0,State.videoTracks.length-1));
     Seq.sort(); Seq.recomputeDuration();
     drawTimeline(); recordHistory('刪除視訊軌'); emit('render:videoSub'); emit('mpv:refreshSubs');
     return true;
@@ -2423,10 +2427,19 @@ function renderAtrackGutter(){
           showToast(`疊聽群組：${[...next].map(gid=>formatAudioGroupName(groups.find(item=>String(item.id)===gid))).join(' + ')}`);
         }else{
           State.audioProject.monitor=normalizeMonitorState({...cur,mode:'group',groupIds:[row.groupId]}, groups);
-          const keepBuses=new Set((row.busIds||[]).map(String));
-          for(const item of groups) if(item.solo) item.solo=false;
-          for(const b of buses) if(b.solo && !keepBuses.has(String(b.id))) b.solo=false;
           showToast(`監聽群組：${row.groupName}`);
+        }
+        const nextMonitor=State.audioProject.monitor;
+        const activeGids=nextMonitor.mode==='group'?new Set(nextMonitor.groupIds.map(String)):null;
+        const singleGroup=nextMonitor.mode==='group'&&nextMonitor.groupIds.length<=1;
+        const keepBuses=new Set();
+        for(const item of groups){
+          const inMonitor=!activeGids||activeGids.has(String(item.id));
+          if((singleGroup||!inMonitor)&&item.solo) item.solo=false;
+          if(inMonitor) for(const bid of item.busIds||[]) keepBuses.add(String(bid));
+        }
+        if(activeGids){
+          for(const b of buses) if(b.solo&&!keepBuses.has(String(b.id))) b.solo=false;
         }
         emit('audio:busChanged',{busId:row.busIds?.[0]||null,field:'monitor',value:State.audioProject.monitor});
       });
@@ -2966,40 +2979,7 @@ function beginRendererGesture(mode,{targets=[],context={}}={}){
 }
 
 function collectClipRippleFollowers(grpClips){
-  const selSet = new Set(grpClips);
-  const byTrack = new Map();
-  for(const clip of grpClips){
-    const v = clip.vtrack || 0;
-    if(!byTrack.has(v)) byTrack.set(v, []);
-    byTrack.get(v).push(clip);
-  }
-  const followers = [];
-  let rippleMinDelta = -Infinity;
-  let rippleMaxDelta = Infinity;
-  for(const [v, selOnTrack] of byTrack){
-    const trackClips = Seq.trackClips(v).sort((a,b) => a.offset - b.offset);
-    const firstSelOffset = Math.min(...selOnTrack.map(c => c.offset));
-    let leftBound = 0;
-    for(const other of trackClips){
-      if(selSet.has(other)) continue;
-      if(other.offset < firstSelOffset - 1e-6){
-        leftBound = Math.max(leftBound, Seq.clipEnd(other));
-      }
-    }
-    rippleMinDelta = Math.max(rippleMinDelta, leftBound - firstSelOffset);
-
-    let lastMovingEnd = Math.max(...selOnTrack.map(c => Seq.clipEnd(c)));
-    for(const other of trackClips){
-      if(selSet.has(other) || other.offset < firstSelOffset - 1e-6) continue;
-      if(other.locked){
-        rippleMaxDelta = Math.min(rippleMaxDelta, other.offset - lastMovingEnd);
-        break;
-      }
-      followers.push(other);
-      lastMovingEnd = Math.max(lastMovingEnd, Seq.clipEnd(other));
-    }
-  }
-  return { followers, rippleMinDelta, rippleMaxDelta };
+  return planClipRippleBounds(grpClips, v => Seq.trackClips(v), c => Seq.clipEnd(c));
 }
 
 function startVideoClipPointerDown(e, c, clipEl){
@@ -3811,6 +3791,12 @@ window.addEventListener('mouseup',e=>{
 
 window.addEventListener('blur',cancelTimelineDrag);
 window.addEventListener('pointercancel',cancelTimelineDrag,true);
+window.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229) return;
+  if (drag) { e.preventDefault(); e.stopPropagation(); cancelTimelineDrag(); }
+  else if (_rowResize) { e.preventDefault(); e.stopPropagation(); cancelRowResize(); }
+  else if (_trackDrag) { e.preventDefault(); e.stopPropagation(); cancelTrackDrag(); }
+}, true);
 const _syncClipRippleShift = (e) => {
   if(e.key !== 'Shift' || !drag || drag.mode !== 'clip-move' || !drag.gesture?.hasMoved() || !drag.lastEvent) return;
   const nextShift = e.type === 'keydown';

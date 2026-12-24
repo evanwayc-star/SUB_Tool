@@ -533,6 +533,9 @@ export class AudioRoutingModel {
           return { ok: false, error: `追加後總軌數 (${p.buses.length + extraNeeded}) 超過專案上限 ${MAX_AUDIO_BUSES} 軌` };
         }
         if (extraNeeded > 0) this.setBusCount(p.buses.length + extraNeeded);
+        if (existingStreams.length === 0 || !Array.isArray(p.exportLayout?.streams)) {
+          p.exportLayout = { streams: [] };
+        }
 
         const pool = p.buses.filter(bus => !assignedIds.has(String(bus.id))).map(bus => bus.id);
         const usedStreamIds = new Set(existingStreams.map(s => String(s.id)));

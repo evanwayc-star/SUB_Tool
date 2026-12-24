@@ -552,13 +552,20 @@ function readHistory(queueDir) {
   }
   const seen = new Set();
   const entries = [];
+  let corrupted = false;
   for (const candidate of parsed.entries) {
-    const entry = toHistoryEntry(candidate);
+    let entry;
+    try {
+      entry = toHistoryEntry(candidate);
+    } catch {
+      corrupted = true;
+      continue;
+    }
     if (!entry || seen.has(entry.id)) continue;
     seen.add(entry.id);
     entries.push(entry);
   }
-  return { entries, raw, corrupted: false };
+  return { entries, raw, corrupted };
 }
 
 function loadHistory(queueDir) {

@@ -97,6 +97,10 @@ function notify(kind, index, field, phase, selectionChanged = false){
   if (kind === 'subtitle' && field === 'name') emit('render:listTrackSel');
   if (kind === 'subtitle' && index === State.listTrack && (field === 'locked' || field === 'name')) {
     emit('render:checkPanel');
+    if (field === 'locked') {
+      emit('render:trackStyle');
+      emit('render:searchCount');
+    }
   }
   if (selectionChanged) emit('render:all');
 }

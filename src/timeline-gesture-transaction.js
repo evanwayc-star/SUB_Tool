@@ -615,12 +615,63 @@ function beginTimelineGestureLifecycle({ mode, targets = [], context = {}, effec
   return lifecycle;
 }
 
+function clipEndOf(clip) {
+  const offset = Math.max(0, Number(clip?.offset) || 0);
+  const speed = Number(clip?.speed) > 0 ? Number(clip.speed) : 1;
+  const len = Number.isFinite(Number(clip?.length))
+    ? Math.max(0, Number(clip.length))
+    : Math.max(0, ((Number(clip?.out) || 0) - (Number(clip?.in) || 0)) / speed);
+  return offset + len;
+}
+
+function planClipRippleBounds(selectedClips, getTrackClips, getClipEnd = clipEndOf) {
+  const list = Array.isArray(selectedClips) ? selectedClips.filter(Boolean) : [];
+  const selSet = new Set(list);
+  const byTrack = new Map();
+  for (const clip of list) {
+    const v = clip.vtrack || 0;
+    if (!byTrack.has(v)) byTrack.set(v, []);
+    byTrack.get(v).push(clip);
+  }
+  const followers = [];
+  let rippleMinDelta = -Infinity;
+  let rippleMaxDelta = Infinity;
+  for (const v of byTrack.keys()) {
+    const trackClips = [...(getTrackClips(v) || [])].sort((a, b) => a.offset - b.offset);
+    let lastStaticEnd = 0;
+    let lastMovingEnd = -Infinity;
+    let seenSelected = false;
+    for (const clip of trackClips) {
+      const end = getClipEnd(clip);
+      if (selSet.has(clip)) {
+        rippleMinDelta = Math.max(rippleMinDelta, lastStaticEnd - clip.offset);
+        seenSelected = true;
+        lastMovingEnd = Math.max(lastMovingEnd, end);
+      } else if (!seenSelected) {
+        lastStaticEnd = Math.max(lastStaticEnd, end);
+      } else if (clip.locked) {
+        if (lastMovingEnd > -Infinity) {
+          rippleMaxDelta = Math.min(rippleMaxDelta, clip.offset - lastMovingEnd);
+        }
+        lastStaticEnd = Math.max(lastStaticEnd, end);
+        lastMovingEnd = -Infinity;
+        seenSelected = false;
+      } else {
+        followers.push(clip);
+        lastMovingEnd = Math.max(lastMovingEnd, end);
+      }
+    }
+  }
+  return { followers, rippleMinDelta, rippleMaxDelta };
+}
+
 export {
   beginTimelineGesture,
   beginTimelineGestureLifecycle,
   planCueGesturePreview,
   planClipGesturePreview,
   planClipGroupGesturePreview,
+  planClipRippleBounds,
   planAudioGesturePreview,
   ABSENT,
 };

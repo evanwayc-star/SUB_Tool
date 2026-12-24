@@ -1125,25 +1125,32 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
 
   // Keep live source references until Start. Background metadata completion may
   // still update their bounds; display-only channel snapshots do not accept work.
+  const mergedExternal = new Map();
+  for (const s of [...(State.externalAudioState || []), ...(Media.externalAudioSources || [])]) {
+    if (s) mergedExternal.set(s.audioSourceId || s.id, s);
+  }
+  const externalCandidates = [...mergedExternal.values()];
+  const playableVideoClips = (State.clips || []).filter(item => item && !isStillClip(item) && !item.audioDetached);
   const clips = [];
   const requested = Array.isArray(preferredSource) ? preferredSource : (preferredSource ? [preferredSource] : []);
   for (const source of requested) {
     if (source && typeof source === 'object' && !clips.includes(source)) clips.push(source);
   }
   if (clips.length === 0 && State.selectedClipId) {
-    const c = State.clips.find(item => item.id === State.selectedClipId);
+    const c = playableVideoClips.find(item => item.id === State.selectedClipId);
     if (c) clips.push(c);
   }
   if (clips.length === 0 && State.selectedAudioClipId) {
-    const c = (State.externalAudioState || []).find(item => item.id === State.selectedAudioClipId);
+    const c = externalCandidates.find(item => item.id === State.selectedAudioClipId);
     if (c && !clips.includes(c)) clips.push(c);
   }
 
   if (clips.length === 0) {
-    if (State.clips && State.clips.length > 0) {
-      clips.push(State.clips[0]);
-    } else if (State.externalAudioState && State.externalAudioState.length > 0) {
-      clips.push(State.externalAudioState[0]);
+    if (playableVideoClips.length > 0) {
+      clips.push(playableVideoClips[0]);
+    } else {
+      const enabledExt = externalCandidates.find(item => item.enabled !== false) || externalCandidates[0];
+      if (enabledExt) clips.push(enabledExt);
     }
   }
 
@@ -1215,9 +1222,12 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
   const initialSourceSummary = sourceSummary(initialPlan.clips, initialPlan.range);
 
   const allAvailableClips = [
-    ...(Array.isArray(State.clips) ? State.clips : []),
-    ...(Array.isArray(State.externalAudioState) ? State.externalAudioState : [])
+    ...playableVideoClips,
+    ...externalCandidates,
   ];
+  for (const c of clips) {
+    if (c && !allAvailableClips.some(item => item.id === c.id)) allAvailableClips.unshift(c);
+  }
   const clipChoicesHtml = allAvailableClips.map(c => {
     const isVideo = (State.clips || []).includes(c);
     const typeLabel = isVideo ? '視訊音訊' : '外部音軌';
@@ -1743,7 +1753,9 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
                   if(!source)throw new Error('目前無法取得這段音訊。');
                   try{
                     const fresh=await transcribeAudioStream({audioBuffer:source,checkpoints:recognitionCheckpoints,channelSelection:selection,
-                      inT:base+start,outT:base+end,provider,language,taskMode:mode,openaiTiming,projectTerms,apiKey,azureRegion,signal});
+                      inT:base+start,outT:base+end,provider,language,taskMode:mode,
+                      ...(preferredBuiltinModel ? { preferredBuiltinModel } : {}),
+                      openaiTiming,projectTerms,apiKey,azureRegion,signal});
                     const candidates=fresh.filter(timed).map(s=>({...s,start:s.start+start,end:s.end+start}));
                     const overlap=s=>Math.min(s.end,selected.end)-Math.max(s.start,selected.start);
                     return candidates.sort((a,b)=>timed(selected)?overlap(b)-overlap(a):Math.abs(a.start-anchor)-Math.abs(b.start-anchor))[0]||null;

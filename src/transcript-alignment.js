@@ -94,8 +94,9 @@ function alignTokenSequences(transcriptTokens, evidenceTokens, onProgress) {
 
   const longest = Math.max(transcriptLength, evidenceLength);
   const requestedBand = Math.max(64, Math.ceil(longest * 0.08));
+  const stepBand = Math.ceil(evidenceLength / transcriptLength);
   const cellLimitedBand = Math.max(32, Math.floor(MAX_ALIGNMENT_CELLS / (2 * (transcriptLength + 1))));
-  const band = Math.min(longest, requestedBand, cellLimitedBand);
+  const band = Math.min(longest, Math.max(requestedBand, stepBand), cellLimitedBand);
   const rowStarts = new Int32Array(transcriptLength + 1);
   const directions = new Array(transcriptLength + 1);
 

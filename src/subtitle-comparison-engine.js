@@ -221,9 +221,37 @@ export function createSubtitleCompareSession({
     return true;
   }
 
+  function remapTrackIndex(prevIndex, prevTracks, nextTracks) {
+    if (!Array.isArray(prevTracks) || !Array.isArray(nextTracks) || prevTracks.length === nextTracks.length) return prevIndex;
+    if (!Number.isInteger(prevIndex) || prevIndex < 0 || prevIndex >= prevTracks.length) return prevIndex;
+    const target = prevTracks[prevIndex];
+    if (!target) return prevIndex;
+    // Match by track name order.
+    const prevName = target.name || '';
+    const sameNamePrevBefore = prevTracks.slice(0, prevIndex).filter(t => (t?.name || '') === prevName).length;
+    let seen = 0;
+    for (let i = 0; i < nextTracks.length; i++) {
+      if ((nextTracks[i]?.name || '') === prevName) {
+        if (seen === sameNamePrevBefore) return i;
+        seen++;
+      }
+    }
+    return Math.min(prevIndex, Math.max(0, nextTracks.length - 1));
+  }
+
   function sync(snapshot) {
     if (!isOpen) return false;
-    currentSnapshot = cloneSnapshot(snapshot);
+    const prevTracks = currentSnapshot?.tracks || null;
+    const nextSnapshot = cloneSnapshot(snapshot);
+    if (selection && prevTracks && prevTracks.length !== nextSnapshot.tracks.length) {
+      const nextLeft = remapTrackIndex(selection.leftTrack, prevTracks, nextSnapshot.tracks);
+      let nextRight = remapTrackIndex(selection.rightTrack, prevTracks, nextSnapshot.tracks);
+      if (nextSnapshot.tracks.length >= 2 && nextLeft === nextRight) {
+        nextRight = nextLeft === 0 ? 1 : 0;
+      }
+      selection = { ...selection, leftTrack: nextLeft, rightTrack: nextRight };
+    }
+    currentSnapshot = nextSnapshot;
     revision += 1;
     bridge.sync(payload());
     return true;

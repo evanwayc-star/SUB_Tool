@@ -144,6 +144,7 @@ function openSettings(source, settings, failure = '') {
           <output id="ocrRegionDim" class="ocr-region-dim" aria-live="polite"></output>
         </div>
         <div id="ocrRegionList" class="ocr-region-list" hidden></div>
+        <p id="ocrCloudRegionNote" class="asr-helper ocr-cloud-region-note" role="status" hidden></p>
         <div class="ocr-test-bar">
           <button type="button" id="ocrTestFrameBtn" class="ocr-test-frame-btn" disabled>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6M10 3v5.4L5.2 17a2.5 2.5 0 0 0 2.2 3.7h9.2a2.5 2.5 0 0 0 2.2-3.7L14 8.4V3M8.5 14h7"/></svg>
@@ -367,6 +368,15 @@ function openSettings(source, settings, failure = '') {
         const pct=Math.max(1,Math.round(regionsCoverageRatio(visual)*100));
         regionDim.textContent=`已選 ${visual.length} 個區域 · 涵蓋 ${pct}%`;
       }
+    }
+    const cloudRegionNote = $('ocrCloudRegionNote');
+    if (cloudRegionNote) {
+      const pureCloud = provider.value === 'openai' || provider.value === 'gemini';
+      const showCloudRegionWarn = pureCloud && visual.length > 1;
+      cloudRegionNote.hidden = !showCloudRegionWarn;
+      cloudRegionNote.textContent = showCloudRegionWarn
+        ? '純雲端引擎僅裁切單一外接矩形，多區域或排除遮罩將掃描外接大框；如需精準遮罩請改用「本機離線」或「混合高精度」。'
+        : '';
     }
     for(const btn of regionPresetButtons){
       const spec=REGION_PRESETS.find(item=>item.id===btn.dataset.preset);
@@ -1316,6 +1326,7 @@ function openSettings(source, settings, failure = '') {
           ? (customModel.value.trim() || defaultModels[provider.value])
           : model.value;
         const keyProv = cloudKeyProviderFor(provider.value);
+        const regionPayload = getRegionPayload();
         const saved = await window.subtool.saveScreenTextSettings({
           provider: provider.value,
           ...(keyProv ? { keyProvider: keyProv } : {}),
@@ -1325,6 +1336,7 @@ function openSettings(source, settings, failure = '') {
           frameWidth: Number(width.value) || defaults.frameWidth,
           smartAccuracy: smart.checked,
           contentMode: $('ocrContentMode').value,
+          ...regionPayload,
           apiKey: rawKey,
         });
         if (!session.isCurrent()) return;
@@ -1347,6 +1359,7 @@ function openSettings(source, settings, failure = '') {
     renderModels(modelDrafts[activeProvider]);
     clearKey();
     updateKeyStatus();
+    updateRegionMeta();
   });
   model.addEventListener('change', () => {
     updateCustomModel();

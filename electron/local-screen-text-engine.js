@@ -32,6 +32,7 @@ const {
   isSubtitleSignatureUnchanged,
   temporalMedianRgb24,
   areRgb24BoxesUnchanged,
+  hasNewStrokeClusterOutsideBoxes,
   captionSimilarity,
   groupFrameLinesBySlot,
   stitchLocalCaptionTimeline,
@@ -504,16 +505,23 @@ async function extractWindowRgbFramesWithFallback(ffmpegPath, videoPath, winStar
   }
 }
 
-async function extractPreviewJpegBase64(ffmpegPath, videoPath, previewTime, width, height, onSpawn, { spawnChild = spawn } = {}) {
+async function extractPreviewJpegBase64(ffmpegPath, videoPath, previewTime, width, height, onSpawn, {
+  spawnChild = spawn,
+  streamIndex = null,
+  timestampOffset = 0,
+} = {}) {
   const maxWidth = Math.max(320, Math.min(1920, Math.round(Number(width) || 960)));
   const vf = width && height
     ? `scale=${width}:${height}:flags=bicubic`
     : `scale='min(iw,${maxWidth})':-2:flags=bicubic`;
+  const tsOffset = Number.isFinite(timestampOffset) ? timestampOffset : 0;
   const runAt = async time => {
+    const seekTime = Math.max(0, time - tsOffset);
     const buf = await runProcessBuffer(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error',
-      '-ss', Math.max(0, time).toFixed(6),
+      '-ss', seekTime.toFixed(6),
       '-i', videoPath,
+      ...(Number.isInteger(streamIndex) && streamIndex >= 0 ? ['-map', `0:${streamIndex}`] : []),
       '-frames:v', '1',
       '-vf', vf,
       '-q:v', '3',
@@ -608,7 +616,11 @@ async function runLocalScreenTextJob({
 
   if (planOnly) {
     const previewTime = Math.min(request.end, request.start + Math.min(0.5, (request.end - request.start) * 0.5));
-    const previewJpeg = await extractPreviewJpegBase64(ffmpegPath, request.path, previewTime, previewDims.width, previewDims.height, registerChild, { spawnChild });
+    const previewJpeg = await extractPreviewJpegBase64(ffmpegPath, request.path, previewTime, previewDims.width, previewDims.height, registerChild, {
+      spawnChild,
+      streamIndex: srcDims.streamIndex,
+      timestampOffset: srcDims.timestampOffset,
+    });
     const planStage = isHybrid
       ? `混合高精度 (PP-OCRv5 Det. + ${request.provider === 'hybrid-gemini' ? 'Gemini' : 'OpenAI'} Rec.)`
       : (request.model === 'ppocr-v5-server' ? '本機離線 (PP-OCRv5 Server)' : '本機離線');
@@ -865,7 +877,7 @@ async function runLocalScreenTextJob({
         await resolveHeldRunsExact(midRes.events, items.slice(midIdx + 1), rightEvents);
       };
 
-      const evaluateAnchorAndFlushHeld = async (startIdx, endIdx, cleanRgb) => {
+      const evaluateAnchorAndFlushHeld = async (startIdx, endIdx, cleanRgb, sig = null) => {
         const batch = heldRuns.splice(0);
         if (cleanRgb === null) {
           const rightEvents = [];
@@ -879,7 +891,7 @@ async function runLocalScreenTextJob({
             }
           }
           writeRunFrames(startIdx, endIdx, rightEvents);
-          anchorState = { events: rightEvents, rgb: null, boxes: [] };
+          anchorState = { events: rightEvents, rgb: null, boxes: [], sig: null };
           return;
         }
 
@@ -900,6 +912,7 @@ async function runLocalScreenTextJob({
           events: rightRes.events,
           rgb: rightRes.events.length > 0 && rightRes.boxes.length > 0 ? cleanRgb : null,
           boxes: rightRes.boxes,
+          sig: rightRes.events.length > 0 && rightRes.boxes.length > 0 ? sig : null,
         };
       };
 
@@ -933,11 +946,12 @@ async function runLocalScreenTextJob({
           run.candRgb = null;
 
           // 高格率動態背景下，若已有前一錨點且目前為短區段 (spanLen <= 2)：
-          // 1. 若前一錨點有字幕框但緊密框 SSIM 已跌破門檻，代表本區段發生換句／消失，立即做為新錨點結算！
+          // 1. 若前一錨點有字幕框但緊密框 SSIM 已跌破門檻，或框外出現新連續筆畫群（突發字卡），立即做為新錨點結算！
           // 2. 否則最多暫存 maxBatchHold 個微區段（< 0.14 秒，小於最短有效字幕時長），再由下一錨點透過遞迴二分回補精準鎖定邊界。
           const isLockedActive = anchorState !== null
             && anchorState.boxes.length > 0
-            && areRgb24BoxesUnchanged(anchorState.rgb, cleanRgb, streamW, streamH, anchorState.boxes, 0.92);
+            && areRgb24BoxesUnchanged(anchorState.rgb, cleanRgb, streamW, streamH, anchorState.boxes, 0.92)
+            && (contentMode !== 'variety' || !hasNewStrokeClusterOutsideBoxes(anchorState.sig, run.sig, streamW, streamH, anchorState.boxes));
           const allowedHold = anchorState === null
             ? 0
             : (anchorState.boxes.length > 0 ? (isLockedActive ? maxLockedBatchHold : 0) : maxEmptyBatchHold);
@@ -955,7 +969,7 @@ async function runLocalScreenTextJob({
             for (const h of heldRuns.splice(0)) h.rgb = null;
             return;
           }
-          await evaluateAnchorAndFlushHeld(run.startIdx, run.endIdx, cleanRgb);
+          await evaluateAnchorAndFlushHeld(run.startIdx, run.endIdx, cleanRgb, run.sig);
         } else {
           run.firstRgb = null;
           run.midRgb = null;
@@ -1062,17 +1076,24 @@ async function runLocalScreenTextJob({
  * 單格即時測試：擷取指定時間點單一畫格，依目前設定與框選區域直接跑本機 PP-OCRv5 推論，
  * 讓使用者在啟動整段掃描前即時確認框選範圍、語系與辨識效果。
  */
-async function extractSingleFrameRgb24(ffmpegPath, videoPath, time, width, height, cropSpec, onSpawn, { spawnChild = spawn } = {}) {
+async function extractSingleFrameRgb24(ffmpegPath, videoPath, time, width, height, cropSpec, onSpawn, {
+  spawnChild = spawn,
+  streamIndex = null,
+  timestampOffset = 0,
+} = {}) {
   const vfParts = [`scale=${width}:${height}:flags=bicubic`];
   if (cropSpec) vfParts.push(`crop=${cropSpec.w}:${cropSpec.h}:${cropSpec.x}:${cropSpec.y}`);
   const outW = cropSpec ? cropSpec.w : width;
   const outH = cropSpec ? cropSpec.h : height;
   const expectedBytes = outW * outH * 3;
+  const tsOffset = Number.isFinite(timestampOffset) ? timestampOffset : 0;
   const runAt = async targetTime => {
+    const seekTime = Math.max(0, targetTime - tsOffset);
     const buf = await runProcessBuffer(ffmpegPath, [
       '-hide_banner', '-loglevel', 'error',
-      '-ss', Math.max(0, targetTime).toFixed(6),
+      '-ss', seekTime.toFixed(6),
       '-i', videoPath,
+      ...(Number.isInteger(streamIndex) && streamIndex >= 0 ? ['-map', `0:${streamIndex}`] : []),
       '-frames:v', '1',
       '-vf', vfParts.join(','),
       '-pix_fmt', 'rgb24',
@@ -1114,7 +1135,7 @@ async function testLocalScreenTextFrame({
     dims.height,
     cropSpec,
     registerChild,
-    { spawnChild },
+    { spawnChild, streamIndex: srcDims.streamIndex, timestampOffset: srcDims.timestampOffset },
   );
   if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
   if (excludedRows) maskRgb24OutsideRects(frame.rgb, frame.width, frame.height, excludedRows);
@@ -1228,6 +1249,7 @@ module.exports = {
   extractPreviewJpegBase64,
   extractSingleFrameRgb24,
   extractWindowRgbFramesWithFallback,
+  probeVideoDimensions,
   resolveLocalOcrMaxWidth,
   runLocalScreenTextJob,
   testLocalScreenTextFrame,

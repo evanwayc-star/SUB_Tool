@@ -31,7 +31,7 @@ vi.mock('../src/subtitle-model.js', () => ({
   trackLocked: () => false, cueTrackLocked: () => false, splitCue: vi.fn(), finalizeProvisionalCueEnds: vi.fn(),
 }));
 vi.mock('../src/subtitle-search.js', () => ({
-  searchSelectAll: vi.fn(), txtHTML: value => String(value ?? ''), isSearchHit: () => false,
+  searchSelectAll: vi.fn(), txtHTML: value => String(value ?? ''), searchMatchRanges: () => [], isSearchHit: () => false,
   getSearchCountText: () => '', searchUpdate: vi.fn(), searchNav: vi.fn(), searchReplace: vi.fn(),
   setSelectCueHandler: vi.fn(), getSelectCueHandler: vi.fn(), searchNext: vi.fn(), searchPrev: vi.fn(),
 }));

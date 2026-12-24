@@ -38,16 +38,16 @@ export function getSelectCueHandler() {
 
 export function escRe(s){ return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); }
 
-export function txtHTML(text){
+export function searchMatchRanges(text){
   const raw = text||'';
-  if(!_searchTerms.length) return escapeHTMLWithSpaces(raw);
+  if(!_searchTerms.length || !raw) return [];
   const ranges=[];
   for(const term of _searchTerms){
     if(!term) continue;
     const re = new RegExp(escRe(term),'gi');
     let m; while((m=re.exec(raw))){ if(!m[0].length){ re.lastIndex++; continue; } ranges.push([m.index, m.index+m[0].length]); }
   }
-  if(!ranges.length) return escapeHTMLWithSpaces(raw);
+  if(!ranges.length) return [];
   ranges.sort((a,b)=>a[0]-b[0]);
   const merged=[ranges[0].slice()];
   for(let i=1;i<ranges.length;i++){
@@ -55,6 +55,13 @@ export function txtHTML(text){
     if(ranges[i][0]<=last[1]) last[1]=Math.max(last[1],ranges[i][1]);
     else merged.push(ranges[i].slice());
   }
+  return merged;
+}
+
+export function txtHTML(text){
+  const raw = text||'';
+  const merged = searchMatchRanges(raw);
+  if(!merged.length) return escapeHTMLWithSpaces(raw);
   let out='', pos=0;
   for(const [s,e] of merged){
     out+=escapeHTMLWithSpaces(raw.slice(pos,s))+`<span class="search-match">${escapeHTMLWithSpaces(raw.slice(s,e))}</span>`;
@@ -108,6 +115,8 @@ export function searchReplace(all, repText){
   refreshSearch(true);
   if(trackLocked(State.listTrack, '取代字幕內容')) return;
   const pattern = new RegExp(_searchTerms.map(escRe).join('|'), 'gi');
+  const prevIdx = _searchIdx;
+  const replacedId = !all && prevIdx >= 0 ? _searchMatches[prevIdx] : null;
   const cues=all
     ? State.cues.filter(c=>(c.track||0)===State.listTrack)
     : (_searchIdx>=0?[State.cues.find(c=>c.id===_searchMatches[_searchIdx])].filter(Boolean):[]);
@@ -120,7 +129,22 @@ export function searchReplace(all, repText){
   }
   if(count){ 
     recordHistory(all?'全部取代':'取代字幕'); 
-    searchUpdate(_searchTerms.join('||')); // This triggers emit('render:all') basically
+    refreshSearch(true);
+    if(_searchMatches.length){
+      if(all){
+        _searchIdx = 0;
+      } else if(replacedId && _searchMatches[prevIdx] === replacedId){
+        _searchIdx = (prevIdx + 1) % _searchMatches.length;
+      } else {
+        _searchIdx = Math.min(Math.max(0, prevIdx), _searchMatches.length - 1);
+      }
+      emit('render:searchHighlights');
+      if(_selectCueHandler) _selectCueHandler(_searchMatches[_searchIdx], { seek: false });
+    } else {
+      _searchIdx = -1;
+      emit('render:searchHighlights');
+    }
+    emit('render:searchCount');
     emit('render:all'); 
   }
 }

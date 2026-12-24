@@ -17,15 +17,27 @@ export async function openSpeechWaveSource(file, { signal, owns = () => true, re
     return new DataView(bytes);
   };
   const header = await read(0, 12);
-  if (header.getUint32(0) !== 0x52494646 || header.getUint32(8) !== 0x57415645) return null;
-  const limit = Math.min(file.size, header.getUint32(4, true) + 8);
-  let fmt;
+  const headerId = header.getUint32(0);
+  const isRf64 = headerId === 0x52463634;
+  if ((headerId !== 0x52494646 && !isRf64) || header.getUint32(8) !== 0x57415645) return null;
+  let limit = isRf64 ? file.size : Math.min(file.size, header.getUint32(4, true) + 8);
+  let fmt, rf64DataSize = 0;
   for (let offset = 12, count = 0; offset + 8 <= limit && count < 1024; count++) {
     const chunk = await read(offset, offset + 8);
     const id = chunk.getUint32(0),
-      size = chunk.getUint32(4, true),
+      rawSize = chunk.getUint32(4, true),
       start = offset + 8;
-    if (start + size > limit) return null;
+    const size = id === 0x64617461 && isRf64 && rawSize === 0xffffffff ? rf64DataSize : rawSize;
+    if (!Number.isSafeInteger(size) || start + size > limit) return null;
+    if (id === 0x64733634 && isRf64 && size >= 28) {
+      const ds = await read(start, start + 28);
+      const bigRiffSize = ds.getBigUint64(0, true);
+      const bigDataSize = ds.getBigUint64(8, true);
+      if (bigRiffSize > BigInt(Number.MAX_SAFE_INTEGER) || bigDataSize > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+      const riffSize = Number(bigRiffSize);
+      if (riffSize > 0) limit = Math.min(file.size, riffSize + 8);
+      rf64DataSize = Number(bigDataSize);
+    }
     if (id === 0x666d7420 && size >= 16) {
       const f = await read(start, start + Math.min(size, 40));
       let type = f.getUint16(0, true);

@@ -492,14 +492,16 @@ function createLocalVisionGpuEngine({
 
         let activeJobKey = null;
         let cachedVariant = 'mobile';
+        let cachedConfigKey = '';
         let cachedBoxEntries = [];
         let cachedDims = null;
         let hangulHits = 0;
         let nonHangulHighConf = 0;
 
-        function resetJobCache(nextKey, nextVariant = 'mobile') {
+        function resetJobCache(nextKey, nextVariant = 'mobile', nextConfigKey = '') {
           activeJobKey = nextKey;
           cachedVariant = nextVariant;
+          cachedConfigKey = nextConfigKey;
           cachedBoxEntries = [];
           cachedDims = null;
           hangulHits = 0;
@@ -560,8 +562,10 @@ function createLocalVisionGpuEngine({
           detectOnly = false,
           jobKey = null,
         }) {
-          if ((jobKey && jobKey !== activeJobKey) || cachedVariant !== modelVariant) {
-            resetJobCache(jobKey || activeJobKey, modelVariant);
+          const cacheable = Boolean(jobKey);
+          const configKey = \`\${modelVariant}|\${sourceLang}|\${smartRescue ? 1 : 0}|\${fastMode ? 1 : 0}\`;
+          if (cacheable && (jobKey !== activeJobKey || cachedConfigKey !== configKey)) {
+            resetJobCache(jobKey, modelVariant, configKey);
           }
           const rgbaData = rgba || (rgb ? rgb24ToRgbaCrop(rgb, width, height, null).data : null);
           if (!rgbaData) return { lines: [], boxes: [], backend: gpuDesc };
@@ -590,8 +594,10 @@ function createLocalVisionGpuEngine({
             return { lines: [], boxes, backend: gpuDesc };
           }
           if (!boxes.length) {
-            cachedBoxEntries = [];
-            cachedDims = { width, height };
+            if (cacheable) {
+              cachedBoxEntries = [];
+              cachedDims = { width, height };
+            }
             return { lines: [], boxes: [], backend: gpuDesc };
           }
 
@@ -605,7 +611,7 @@ function createLocalVisionGpuEngine({
             const currPatch = extractBoxPatch(rgbaData, width, height, rect);
             let reusedLine = null;
 
-            if (cachedDims && cachedDims.width === width && cachedDims.height === height) {
+            if (cacheable && cachedDims && cachedDims.width === width && cachedDims.height === height) {
               for (const prev of cachedBoxEntries) {
                 if (boxIoU(prev.rect, rect) >= 0.65
                   && Math.abs(prev.rect.w - rect.w) <= Math.max(16, prev.rect.w * 0.14)
@@ -633,8 +639,10 @@ function createLocalVisionGpuEngine({
             if (recognizedCount % 2 === 0) await paceGpu();
           }
 
-          cachedBoxEntries = nextCache;
-          cachedDims = { width, height };
+          if (cacheable) {
+            cachedBoxEntries = nextCache;
+            cachedDims = { width, height };
+          }
           return { lines, boxes, backend: gpuDesc };
         }
 

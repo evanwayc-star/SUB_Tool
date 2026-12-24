@@ -605,6 +605,7 @@ export async function _loadViaMpv(ctx, p, info, projectRestore=null, intakeToken
       fps:info?.video?.fps||0,
     },projectRestore);
     if(sourceUrl) adapter.registerSourceClock(sourceUrl,info?.video);
+    if(p && info?.video) adapter.registerSourceClock(p,info.video);
     // An explicit composition can request picture-only work while the
     // waveform-first background job is still reading a long source.
     ctx._deferredPrimaryProxy={path:p,duration:dur,primary};

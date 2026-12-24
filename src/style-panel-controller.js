@@ -22,10 +22,10 @@ let fontImportRequest = 0;
 
 
 function styleDisplayTarget(){
-  const i=State.listTrack, trk=State.tracks[i];
-  if(!trk) return null;
   // 編輯常用樣式期間：攔截樣式目標，導向獨立的草稿 (draft)
   if(State.presetEdit) return { i: State.presetEdit.trackIdx, trk: State.presetEdit.draft, cues: [], cue: null };
+  const i=State.listTrack, trk=State.tracks[i];
+  if(!trk) return null;
   const ids=State.selectedIds && State.selectedIds.length ? State.selectedIds
           : (State.selectedId ? [State.selectedId] : []);
   const cues=ids.length ? State.cues.filter(c=>(c.track||0)===i && ids.includes(c.id)) : [];

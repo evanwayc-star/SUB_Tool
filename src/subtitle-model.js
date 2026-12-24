@@ -142,6 +142,11 @@ export function mergeAdjacentCues(id, dir){
     if (start !== cue1.start || end !== cue1.end) delete cue1._tempEnd;
     cue1.start = start;
     cue1.end = end;
+  } else if (cue1.timed === false && cue2.timed !== false) {
+    cue1.start = cue2.start;
+    cue1.end = cue2.end;
+    cue1.timed = true;
+    delete cue1._tempEnd;
   }
   
   const idx2 = State.cues.findIndex(c => c.id === cue2.id);
@@ -554,11 +559,18 @@ export function editCue({ cueId, operation, value, baseline }) {
   if (operation === 'text-preview' || operation === 'text') {
     if (cueTrackLocked(cue, '編輯字幕')) return { ok: false, reason: 'track-locked' };
     const nextText = String(value ?? '');
+    const prevLiveText = String(cue.text ?? '');
     const changed = operation === 'text'
       ? nextText !== String(baseline ?? cue.text ?? '')
-      : nextText !== String(cue.text ?? '');
+      : nextText !== prevLiveText;
     cue.text = nextText;
-    if (!changed) return { ok: true, changed: false, cue };
+    if (!changed) {
+      if (operation === 'text' && prevLiveText !== nextText) {
+        emit('render:all');
+        emit('mpv:refreshSubs');
+      }
+      return { ok: true, changed: false, cue };
+    }
     if (operation === 'text-preview') {
       emit('render:videoSub');
       emit('mpv:refreshSubs');
@@ -632,8 +644,13 @@ export function beginCueEdit(cue, { preview = false } = {}) {
   ], ownsIdentity,()=>{cancel();emit('render:subList');}) : null;
   const release = () => { releasePreview?.(); active=false; activeCueEditors.delete(ownsEditing); };
   const cancel = () => {
+    const reverted = preview && ownsText() && String(cue.text ?? '') !== baseline.text;
     if (preview && ownsText()) cue.text=baseline.text;
     release();
+    if (reverted) {
+      emit('render:all');
+      emit('mpv:refreshSubs');
+    }
   };
   // 一般確認與切句共用樣式草稿准入；未修改欄位保留期間的背景提交。
   const resolveStyle = style => {
@@ -852,6 +869,7 @@ export function alignTrackShotChanges() {
     if (!cue) continue;
     cue.start = u.start;
     cue.end = u.end;
+    delete cue._tempEnd;
     applied++;
   }
   if (applied) {
@@ -1102,6 +1120,26 @@ export function removeSrtTags() {
   }
 }
 
+export function exitSubModeForProjectSwitch() {
+  if (!State.subMode) return false;
+  State.subMode = false;
+  const smb = document.getElementById('subModeBtn');
+  if (smb) smb.classList.remove('sub-active');
+  document.body?.classList?.remove('sub-mode-on');
+  if (State._prevAutoSelect !== undefined && State.autoSelect !== State._prevAutoSelect) {
+    toggleAutoSelect({ force: true, persist: false });
+  }
+  if (State._prevOverwriteMode !== undefined && State.overwriteMode !== State._prevOverwriteMode) {
+    toggleOverwriteMode({ force: true, persist: false });
+  }
+  if (State._prevOverwriteKeep !== undefined && State.overwriteKeep !== State._prevOverwriteKeep) {
+    toggleOverwriteKeep({ force: true, persist: false });
+  }
+  delete State._subModeSequence;
+  delete State._subModeTouchedIds;
+  return true;
+}
+
 export function toggleSubMode(force = false) {
   State.subMode = !State.subMode;
   const smb = document.getElementById('subModeBtn');
@@ -1112,18 +1150,19 @@ export function toggleSubMode(force = false) {
     State._prevAutoSelect = State.autoSelect;
     State._prevOverwriteMode = State.overwriteMode;
     State._prevOverwriteKeep = State.overwriteKeep;
-    if (State.autoSelect) toggleAutoSelect({ force: true });
-    if (State.overwriteMode) toggleOverwriteMode({ force: true });
-    if (!State.overwriteKeep) toggleOverwriteKeep({ force: true });
+    if (State.autoSelect) toggleAutoSelect({ force: true, persist: false });
+    if (State.overwriteMode) toggleOverwriteMode({ force: true, persist: false });
+    if (!State.overwriteKeep) toggleOverwriteKeep({ force: true, persist: false });
 
     State._subModeSequence = State.cues.map(c => c.id);
     setStatus('🎯 上字幕模式 ON — I 設起點，O 設終點後自動前進', 'ok');
   } else {
-    if (State._prevAutoSelect !== undefined && State.autoSelect !== State._prevAutoSelect) toggleAutoSelect({ force: true });
-    if (State._prevOverwriteMode !== undefined && State.overwriteMode !== State._prevOverwriteMode) toggleOverwriteMode({ force: true });
-    if (State._prevOverwriteKeep !== undefined && State.overwriteKeep !== State._prevOverwriteKeep) toggleOverwriteKeep({ force: true });
+    if (State._prevAutoSelect !== undefined && State.autoSelect !== State._prevAutoSelect) toggleAutoSelect({ force: true, persist: false });
+    if (State._prevOverwriteMode !== undefined && State.overwriteMode !== State._prevOverwriteMode) toggleOverwriteMode({ force: true, persist: false });
+    if (State._prevOverwriteKeep !== undefined && State.overwriteKeep !== State._prevOverwriteKeep) toggleOverwriteKeep({ force: true, persist: false });
 
     finalizeProvisionalCueEnds();
+    delete State._subModeSequence;
     delete State._subModeTouchedIds;
     sortCues();
     emit('render:all');
@@ -1138,8 +1177,9 @@ export function toggleSubMode(force = false) {
  * 
  * @param {object} [options]
  * @param {boolean} [options.force=false] 是否忽略 subMode 限制強制切換
+ * @param {boolean} [options.persist=true] 是否寫入設定檔
  */
-export function toggleAutoSelect({ force } = {}) {
+export function toggleAutoSelect({ force, persist = true } = {}) {
   if (State.subMode && !force) { setStatus('上字幕模式中強制關閉自動選取', 'err'); return; }
   State.autoSelect = !State.autoSelect;
   document.querySelectorAll('.auto-select-btn').forEach(btn => {
@@ -1147,7 +1187,7 @@ export function toggleAutoSelect({ force } = {}) {
     btn.classList.toggle('on', State.autoSelect);
   });
   setStatus(`播放時自動選取：${State.autoSelect ? '開' : '關'}`, 'ok');
-  saveConfig();
+  if (persist) saveConfig();
 }
 
 /**
@@ -1157,8 +1197,9 @@ export function toggleAutoSelect({ force } = {}) {
  * 
  * @param {object} [options]
  * @param {boolean} [options.force=false] 是否忽略 subMode 限制強制切換
+ * @param {boolean} [options.persist=true] 是否寫入設定檔
  */
-export function toggleOverwriteMode({ force } = {}) {
+export function toggleOverwriteMode({ force, persist = true } = {}) {
   if (State.subMode && !force) { setStatus('上字幕模式中強制鎖定不可覆蓋', 'err'); return; }
   State.overwriteMode = !State.overwriteMode;
   document.querySelectorAll('.ow-toggle-btn').forEach(btn => {
@@ -1171,7 +1212,7 @@ export function toggleOverwriteMode({ force } = {}) {
     btn.disabled = !State.overwriteMode;
   });
   setStatus(`覆蓋模式：${State.overwriteMode ? '解鎖 (可自由重疊)' : '鎖定 (不可覆蓋)'}`, 'ok');
-  saveConfig();
+  if (persist) saveConfig();
 }
 
 /**
@@ -1181,8 +1222,9 @@ export function toggleOverwriteMode({ force } = {}) {
  * 
  * @param {object} [options]
  * @param {boolean} [options.force=false] 是否供上字幕模式保存／還原時略過限制
+ * @param {boolean} [options.persist=true] 是否寫入設定檔
  */
-export function toggleOverwriteKeep({ force } = {}) {
+export function toggleOverwriteKeep({ force, persist = true } = {}) {
   if (State.subMode && !force) { setStatus('上字幕模式中強制保留後方字幕', 'err'); return; }
   if (!State.overwriteMode && !force) return;
   State.overwriteKeep = !State.overwriteKeep;
@@ -1192,5 +1234,5 @@ export function toggleOverwriteKeep({ force } = {}) {
     btn.classList.toggle('del', !State.overwriteKeep);
   });
   setStatus(`重疊行為：${State.overwriteKeep ? '保留 (起點推移)' : '裁切 (直接截斷)'}`, 'ok');
-  saveConfig();
+  if (persist) saveConfig();
 }

@@ -47,6 +47,7 @@ async function run() {
     cleanupState: workerData.cleanupState,
     completedWaves: workerData.completedWaves,
     getEncoder: () => workerData.encoder || 'libx264',
+    getPerformanceProfile: () => workerData.performanceProfile || null,
     ...(workerData.proxyCheckpointSeconds !== undefined ? { proxyCheckpointSeconds: workerData.proxyCheckpointSeconds } : {}),
     ...(workerData.hasDescribeVideo ? { describeVideo: src => call('describeVideo', { src }) } : {}),
     ...(workerData.hasDescribeProxyPart ? { describeProxyPart: file => call('describeProxyPart', { file }) } : {}),

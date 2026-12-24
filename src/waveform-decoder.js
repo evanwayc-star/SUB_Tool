@@ -25,14 +25,27 @@ export function canDecodeWaveform(file,duration,channels,sampleRate=AudioEngine.
 
 function pcmWaveHeader(arrayBuffer){
   const view=new DataView(arrayBuffer);
-  if(view.byteLength<44||view.getUint32(0,false)!==0x52494646||view.getUint32(8,false)!==0x57415645)return null;
-  let channels=0,sampleRate=0;
+  if(view.byteLength<44)return null;
+  const headerId=view.getUint32(0,false);
+  const isRf64=headerId===0x52463634;
+  if((headerId!==0x52494646 && !isRf64)||view.getUint32(8,false)!==0x57415645)return null;
+  let channels=0,sampleRate=0,rf64DataSize=0;
   for(let offset=12;offset+8<=view.byteLength;){
     const id=view.getUint32(offset,false),size=view.getUint32(offset+4,true),start=offset+8;
-    if(id===0x64617461 && channels && sampleRate && start%2===0 && size%(channels*2)===0){
-      return {start,length:size/(channels*2),channels,sampleRate};
+    if(id===0x64617461 && channels && sampleRate && start%2===0){
+      const dataSize=(isRf64 && size===0xffffffff)?rf64DataSize:size;
+      if((!isRf64 || size!==0xffffffff || dataSize>0) && Number.isSafeInteger(dataSize) && dataSize%(channels*2)===0){
+        return {start,length:dataSize/(channels*2),channels,sampleRate};
+      }
+      return null;
     }
     if(start+size>view.byteLength)return null;
+    if(id===0x64733634 && isRf64){
+      if(size<28)return null;
+      const bigDataSize=view.getBigUint64(start+8,true);
+      if(bigDataSize>BigInt(Number.MAX_SAFE_INTEGER))return null;
+      rf64DataSize=Number(bigDataSize);
+    }
     if(id===0x666d7420){
       if(size<16||view.getUint16(start+14,true)!==16)return null;
       const format=view.getUint16(start,true);

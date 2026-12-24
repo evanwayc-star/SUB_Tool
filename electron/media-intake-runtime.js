@@ -3318,6 +3318,7 @@ function createMediaIntakeRuntime(options = {}) {
       operation: 'ingest',
       request,
       encoder: getEncoder(),
+      performanceProfile: getPerformanceProfile(),
       proxyCheckpointSeconds: options.proxyCheckpointSeconds,
       hasDescribeVideo: typeof options.describeVideo === 'function',
       hasDescribeProxyPart: typeof options.describeProxyPart === 'function',

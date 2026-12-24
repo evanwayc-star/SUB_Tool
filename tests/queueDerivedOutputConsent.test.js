@@ -13,6 +13,8 @@ const ExportLease=require('../electron/export-lease');
 const QueueStore=require('../electron/queue-store');
 const {expectedExportExtension}=require('../electron/ipc-guards');
 const {deriveDeliverySpec}=require('../shared/delivery-resolution.cjs');
+const {supportsDeliveryChapters}=require('../shared/delivery-chapters.cjs');
+const {prepareDeliveryPayload}=require('../electron/export-plan');
 const formats=require('../shared/delivery-formats.cjs');
 const source=fs.readFileSync('electron/main.js','utf8'),tree=parse(source,{ecmaVersion:'latest',sourceType:'script'});
 const roots=[];
@@ -32,7 +34,7 @@ function setup({existingOutput=false,outputName='delivery.mp4',payload={}}={}){
   const admission=createExportAdmission({expectedExtensionFor:expectedExportExtension,outputKeyFor:ExportLease.outputKey,
     mergeSourcePaths:QueueStore.mergeSourcePaths,currentJobs:()=>queue?.jobs()||[],canReadSource:p=>authority.canRead(p),
     canWriteDelivery:p=>authority.canWriteDelivery(p),isPreviewCacheMedia:()=>false});
-  const context=vm.createContext({path,ExportLease,expectedExportExtension,deriveDeliverySpec,...formats,
+  const context=vm.createContext({path,ExportLease,expectedExportExtension,deriveDeliverySpec,supportsDeliveryChapters,prepareDeliveryPayload,...formats,
     JOB_STATUS:{QUEUED:'queued'},fileAuthority:authority,_admission:admission});
   const declaration=tree.body.find(node=>node.type==='FunctionDeclaration'&&node.id.name==='prepareQueueDeliveryUpdate');
   vm.runInContext(source.slice(declaration.start,declaration.end),context);

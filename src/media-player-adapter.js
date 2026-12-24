@@ -706,8 +706,16 @@ export function createNativePreviewRuntime({
     async clearGuides() { return clearGuides(); },
     async play({waitForReady=false}={}) {
       if(mode!=='mpv') return activeTransport.play();
-      nativePlaybackIntent=`${nativeSourceRequest}:${++nativePlaybackSequence}`;
-      return activeTransport.play({intentId:nativePlaybackIntent,...(waitForReady?{waitForReady:true}:{})});
+      const intent=`${nativeSourceRequest}:${++nativePlaybackSequence}`;
+      const session=nativeSourceSession;
+      nativePlaybackIntent=intent;
+      const result=await activeTransport.play({intentId:intent,...(waitForReady?{waitForReady:true}:{})});
+      if(waitForReady&&result?.ready===true&&nativePlayback&&nativeSourceSession===session&&nativePlaybackIntent===intent){
+        nativePlayback.pause=false;
+        nativePlayback.seeking=false;
+        nativePlayback.coreIdle=false;
+      }
+      return result;
     },
     async pause() {
       if(mode!=='mpv') return activeTransport.pause();

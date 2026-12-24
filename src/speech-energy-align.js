@@ -17,6 +17,9 @@ import { sourceTime } from './sequence-time.js';
 import { assetRange } from './external-audio.js';
 import { countSubtitleVisibleChars } from './subtitle-audit.js';
 import { normalizeShotChangeQcRules } from './scene-cuts.js';
+import audioGroups from '../shared/audio-groups.cjs';
+
+const { computeProjectMonitorMap } = audioGroups;
 
 export const SPEECH_ENVELOPE_HZ = 100;
 
@@ -39,15 +42,28 @@ function isSourceAudibleInProject(sourceId, audioProject) {
   const buses = Array.isArray(audioProject.buses) ? audioProject.buses : [];
   if (!buses.length) return true;
   const map = audioProject.sourceMaps?.[sourceId];
-  if (!map || !map.routes || typeof map.routes !== 'object') return true;
-  const routedBusIds = new Set(Object.values(map.routes).flat().filter(Boolean));
-  if (!routedBusIds.size) return true;
-  const anySolo = buses.some(b => b?.solo);
-  return buses.some(b => {
-    if (!b || !routedBusIds.has(b.id)) return false;
-    if (anySolo) return !!b.solo && !b.muted;
-    return !b.muted && (Number(b.volume ?? 1) > 0);
-  });
+  if (!map || typeof map !== 'object') return true;
+  const routedBusIds = new Set();
+  let hasSchema = false;
+  if (Array.isArray(map.channels)) {
+    hasSchema = map.channels.length > 0;
+    for (const ch of map.channels) {
+      if (!ch || ch.enabled === false || Number(ch.gain ?? 1) <= 0) continue;
+      if (Array.isArray(ch.busIds)) {
+        for (const bid of ch.busIds) if (bid) routedBusIds.add(String(bid));
+      }
+    }
+  } else if (map.routes && typeof map.routes === 'object') {
+    hasSchema = true;
+    for (const bid of Object.values(map.routes).flat()) if (bid) routedBusIds.add(String(bid));
+  }
+  if (!hasSchema) return true;
+  if (!routedBusIds.size) return false;
+  const monitorMap = computeProjectMonitorMap(audioProject);
+  for (const bid of routedBusIds) {
+    if (monitorMap.get(bid)?.audible) return true;
+  }
+  return false;
 }
 
 /**
@@ -55,7 +71,6 @@ function isSourceAudibleInProject(sourceId, audioProject) {
  */
 export function buildTimelineEnergyEnvelope({
   clips = State.clips,
-  videoTracks = State.videoTracks,
   externalAudioSources = [],
   audioProject = State.audioProject,
   getPeaksForSource,
@@ -97,9 +112,7 @@ export function buildTimelineEnergyEnvelope({
 
   if (Array.isArray(clips)) {
     for (const clip of clips) {
-      if (!clip || clip.type === 'image' || clip.audioUnlinked || clip.muted || clip.hasAudio === false) continue;
-      const vt = Number(clip.vtrack) || 0;
-      if (Array.isArray(videoTracks) && videoTracks[vt] && videoTracks[vt].visible === false) continue;
+      if (!clip || clip.type === 'image' || clip.audioDetached || clip.muted || clip.hasAudio === false) continue;
       const srcId = clip.audioSourceId ?? clip.audioSrc ?? null;
       if (srcId && !isSourceAudibleInProject(srcId, audioProject)) continue;
       const cStart = Math.max(0, Number(clip.offset) || 0);
@@ -115,7 +128,7 @@ export function buildTimelineEnergyEnvelope({
 
   if (Array.isArray(externalAudioSources)) {
     for (const asset of externalAudioSources) {
-      if (!asset || asset.muted) continue;
+      if (!asset || asset.enabled === false || asset.muted || Number(asset.gain ?? 1) <= 0) continue;
       const srcId = asset.audioSourceId ?? asset.audioSrc ?? asset.id ?? null;
       if (srcId && !isSourceAudibleInProject(srcId, audioProject)) continue;
       const range = assetRange(asset);

@@ -227,7 +227,7 @@ export class MediaPlaybackRuntime {
 
   tick() {
     const media = this.media;
-    if (!media.playing || media._seqSwitching || !media.presenterClockMoving()) return;
+    if (!media.playing || media._seqSwitching || media._nativeReverse || !media.presenterClockMoving()) return;
     const owns = media.capturePlaybackTargetOwnership();
     const current = () => owns() && media.playing && !media._seqSwitching && media.presenterClockMoving();
     const time = media.tlTime();

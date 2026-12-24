@@ -91,6 +91,8 @@ const actionCategories = [
       'select_all': '全選當前軌道字幕',
       'copy_cues': '複製選取字幕',
       'paste_cues': '貼上字幕',
+      'copy_style': '拷貝字幕樣式',
+      'paste_style': '貼上字幕樣式',
     }
   },
   {

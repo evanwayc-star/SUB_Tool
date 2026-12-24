@@ -26,7 +26,7 @@ function subtitleFile(kind, cues, trackName, document) {
     const vww = assPlayResX(document.canvasW, document.canvasH);
     return assFile(`${prefix}.ass`,renderASS(cues,{
       fps:document.fps, dropFrame:document.dropFrame, tracks:document.tracks,
-      vww, vwh:ASS_PLAY_RES.y,
+      vww, vwh:ASS_PLAY_RES.y, includeHidden:true,
       includeMetadata:true, backgroundLayouts:measureSubtitleBackgroundLayouts(cues,document.tracks,{vww,vwh:ASS_PLAY_RES.y}),
     }));
   }

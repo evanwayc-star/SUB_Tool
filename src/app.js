@@ -999,7 +999,7 @@ function rafLoop(renderVideoSubCallback) {
     _pendingMeterRefresh = true;
   }
   if (Media.playing || WCPreview.needsTick?.() || _lastMetersActive || (_pendingMeterRefresh && mixerVisible)) {
-    _rafId = requestAnimationFrame(_runAppRaf);
+    wakeAppTicker();
   }
 }
 

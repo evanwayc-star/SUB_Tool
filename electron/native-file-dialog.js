@@ -130,7 +130,7 @@ function createNativeFileDialogRunner({
 } = {}) {
   const initialShowOpenDialog = dialog?.showOpenDialog;
   const initialShowSaveDialog = dialog?.showSaveDialog;
-  let activeChild = null;
+  const activeChildren = new Set();
   let prunedStaleDirs = false;
 
   function pruneStaleHelperDirs(baseTmp) {
@@ -213,7 +213,7 @@ function createNativeFileDialogRunner({
         stdio: ['ignore', 'pipe', 'pipe'],
         env,
       });
-      activeChild = child;
+      activeChildren.add(child);
 
       const cleanupWorkDir = () => {
         clearTimeout(killTimer);
@@ -225,7 +225,7 @@ function createNativeFileDialogRunner({
       const finish = (err, value) => {
         if (settled) return;
         settled = true;
-        if (activeChild === child) activeChild = null;
+        activeChildren.delete(child);
         // 若子行程在送出結果後因 Windows Shell DLL 拆卸卡住，1.5 秒後強制終止以釋放暫存目錄
         killTimer = setTimeout(() => {
           try { if (!child.killed) child.kill('SIGKILL'); } catch (_) {}
@@ -301,10 +301,12 @@ function createNativeFileDialogRunner({
   }
 
   function dispose() {
-    if (activeChild && !activeChild.killed) {
-      try { activeChild.kill('SIGKILL'); } catch (_) {}
+    for (const child of [...activeChildren]) {
+      activeChildren.delete(child);
+      if (child && !child.killed) {
+        try { child.kill('SIGKILL'); } catch (_) {}
+      }
     }
-    activeChild = null;
   }
 
   return {

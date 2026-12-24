@@ -41,6 +41,7 @@ const { createScreenshotOutput } = require('./screenshot-output');
 
 const { createIpcGuards, expectedExportExtension, mergeRendererConfig } = require('./ipc-guards');
 const { resolvePerformanceProfile } = require('../shared/performance-profile.cjs');
+const { supportsDeliveryChapters } = require('../shared/delivery-chapters.cjs');
 const { createExportQueue, createExportAdmission, JOB_STATUS, reservesOutput, isRetryable, isLiveWork } = require('./export-queue');
 const { requestQueueConfirmation } = require('./queue-confirmation');
 const { createMpvHost } = require('./mpv-host');
@@ -238,6 +239,7 @@ function createWindow() {
       mainWin = null;
       _mainHiddenForQueue = false;
     }
+    if (typeof compareWindow !== 'undefined') compareWindow.close?.();
     mpvHost.dispose();
     if (typeof localVisionGpu !== 'undefined' && localVisionGpu) void localVisionGpu.stop();
   });
@@ -324,6 +326,7 @@ ipcMain.handle('app:close', () => {
       return hideMainWindow();
     }
   }
+  if (typeof compareWindow !== 'undefined') compareWindow.close?.();
   _allowMainWindowClose = true;
   try { mainWin.close(); } finally { _allowMainWindowClose = false; }
   if (shouldQuit && process.platform === 'darwin') app.quit();
@@ -375,6 +378,7 @@ if (!IS_DIALOG_HELPER && !gotTheLock) {
   });
 
   app.whenReady().then(async () => {
+    localResourceServer.allowInternalDocument(path.join(__dirname, 'queue-confirmation.html'));
     localResourceServer.install();
     FFMPEG_DETECTION = detectNativeTool('ffmpeg', {
       moduleDir: __dirname,
@@ -1154,9 +1158,12 @@ const {
    不能再掃到 font/ 裡第一個字型：目錄順序會讓匯出回退至比例數字，
    導致例如 1 與 8 的寬度不同，時間碼在每格更新時左右跳動。 */
 function _findExportTimecodeFont() {
-  const root = fontsRoot();
-  const font = root && path.join(root, '更紗黑體', 'sarasa-mono-tc-nerd-regular.ttf');
-  try { return font && fs.existsSync(font) ? font : null; } catch (e) { return null; }
+  const roots = typeof fontsRoots === 'function' ? fontsRoots() : [fontsRoot()].filter(Boolean);
+  for (const root of roots) {
+    const font = root && path.join(root, '更紗黑體', 'sarasa-mono-tc-nerd-regular.ttf');
+    try { if (font && fs.existsSync(font)) return font; } catch (e) {}
+  }
+  return null;
 }
 
 /* ===== 背景匯出佇列與 QueueManager ===== */
@@ -1643,8 +1650,19 @@ ipcMain.handle('queue:retryWithOutputConfirmation', async (e, jobId) => {
     && JSON.stringify({ payload: job.payload, sourcePaths: job.sourcePaths, assRef: job.assRef, authority: job.outputAuthority }) === snapshot;
   try {
     const extension = expectedExportExtension(payload.format);
-    const selected = await dialog.showSaveDialog(win, { title: '重新確認舊交付的輸出檔案', defaultPath: payload.outPath,
-      filters: [{ name: extension.toUpperCase(), extensions: [extension] }] });
+    const saveOpts = { title: '重新確認舊交付的輸出檔案', defaultPath: payload.outPath,
+      filters: [{ name: extension.toUpperCase(), extensions: [extension] }] };
+    let selected;
+    const useBusy = typeof _nativeFileDialogBusy !== 'undefined';
+    if (useBusy && _nativeFileDialogBusy) return fail('另一個檔案視窗正在開啟中，請稍候再試');
+    if (useBusy) _nativeFileDialogBusy = true;
+    try {
+      selected = await (typeof showIsolatedSaveDialog === 'function'
+        ? showIsolatedSaveDialog(win, saveOpts)
+        : dialog.showSaveDialog(win, saveOpts));
+    } finally {
+      if (useBusy) _nativeFileDialogBusy = false;
+    }
     if (selected.canceled || !selected.filePath) return { status: 'cancelled', message: '已取消選擇，原工作與字幕快照仍保留' };
     if (!owns()) return fail('工作或佇列視窗已變更，本次選擇未套用');
     const target = path.resolve(selected.filePath);
@@ -1710,9 +1728,20 @@ ipcMain.handle('queue:retryWithOutputDirectory', async (e, jobId) => {
   const owns = () => !QueueManager.shuttingDown && QueueManager.jobs().find(current => current.id === jobId) === job
     && job.status === status && job.attempt === attempt && job.payload === payload && job.payload.outPath === outPath;
   try {
-    const result = await dialog.showOpenDialog(queueWin || mainWin, {
+    const openOpts = {
       title: '重新選擇原輸出資料夾並重試', defaultPath: directory, properties: ['openDirectory'],
-    });
+    };
+    let result;
+    const useBusy = typeof _nativeFileDialogBusy !== 'undefined';
+    if (useBusy && _nativeFileDialogBusy) return fail('另一個檔案視窗正在開啟中，請稍候再試');
+    if (useBusy) _nativeFileDialogBusy = true;
+    try {
+      result = await (typeof showIsolatedOpenDialog === 'function'
+        ? showIsolatedOpenDialog(queueWin || mainWin, openOpts)
+        : dialog.showOpenDialog(queueWin || mainWin, openOpts));
+    } finally {
+      if (useBusy) _nativeFileDialogBusy = false;
+    }
     if (result.canceled || !result.filePaths?.length) return { status: 'cancelled', message: '已取消重新選擇，原工作與字幕快照仍保留' };
     if (!owns()) return fail('工作已變更，本次選擇未套用');
     const selected = ExportLease.captureOutputDirectory(result.filePaths[0]);
@@ -1799,10 +1828,16 @@ function prepareQueueDeliveryUpdate(job, patch) {
   const nextPayload = { ...p, format, outPath: newPath, ...spec, audioPlan, canvasW, canvasH };
   if (spec.targetW == null) delete nextPayload.targetW;
   if (spec.scan == null) delete nextPayload.scan;
+  if (!supportsDeliveryChapters(format)) delete nextPayload.chapters;
   if (format === 'mp3') {
-    delete nextPayload.chapters;
     nextPayload.mp3Kbps = normalizeMp3Kbps(patch?.mp3Kbps ?? p.mp3Kbps);
   } else delete nextPayload.mp3Kbps;
+  if (p.format === 'wav' && format !== 'wav' && format !== 'mp3'
+    && Array.isArray(audioPlan?.buses) && audioPlan.buses.length > 0
+    && (!Array.isArray(audioPlan?.streams) || audioPlan.streams.length === 0)) {
+    throw new Error('這份 WAV 工作未保存影片音軌編組，請回交付清單重新建立影片交付');
+  }
+  prepareDeliveryPayload(nextPayload);
   const outputAuthority = ExportLease.retargetOutputAuthority(job.outputAuthority, newPath);
   // 修改格式或 TC 自動衍生的檔名沒有經過交付清單的覆寫確認。
   // 即使檔案身分可驗證，也不能把它當成使用者同意覆蓋。
@@ -1871,9 +1906,17 @@ ipcMain.handle('ffmpeg:exportVideo', async (e, payload) => {
       title: format === 'wav' || format === 'mp3' ? '匯出音訊' : '匯出影片', defaultPath,
       filters: [{ name, extensions: [ext] }],
     };
-    const r = await (typeof showIsolatedSaveDialog === 'function'
-      ? showIsolatedSaveDialog(mainWin, saveOpts)
-      : dialog.showSaveDialog(mainWin, saveOpts));
+    let r;
+    const useBusy = typeof _nativeFileDialogBusy !== 'undefined';
+    if (useBusy && _nativeFileDialogBusy) return null;
+    if (useBusy) _nativeFileDialogBusy = true;
+    try {
+      r = await (typeof showIsolatedSaveDialog === 'function'
+        ? showIsolatedSaveDialog(mainWin, saveOpts)
+        : dialog.showSaveDialog(mainWin, saveOpts));
+    } finally {
+      if (useBusy) _nativeFileDialogBusy = false;
+    }
     preparationSignal?.throwIfAborted();
     if (!r || r.canceled) return null;
     outPath = r.filePath;
@@ -2325,7 +2368,35 @@ function fontsRoots() {
   return list;
 }
 
+let _bundledFontsSynced = false;
+function syncMissingFontFiles(srcDir, destDir) {
+  try {
+    fs.mkdirSync(destDir, { recursive: true });
+    for (const ent of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      const srcPath = path.join(srcDir, ent.name);
+      const destPath = path.join(destDir, ent.name);
+      if (ent.isDirectory()) {
+        syncMissingFontFiles(srcPath, destPath);
+      } else if (!fs.existsSync(destPath)) {
+        fs.copyFileSync(srcPath, destPath);
+      }
+    }
+  } catch (e) {}
+}
+
+function syncBundledFontsToUserDir() {
+  const roots = fontsRoots();
+  const targetRoot = userFontsDir();
+  for (const root of roots) {
+    if (root === targetRoot) continue;
+    syncMissingFontFiles(root, targetRoot);
+  }
+  _bundledFontsSynced = true;
+  return targetRoot;
+}
+
 function fontsRoot() {
+  if (!_bundledFontsSynced) syncBundledFontsToUserDir();
   return userFontsDir();
 }
 const FONT_EXT = /\.(ttf|otf|ttc|woff2?)$/i;
@@ -2417,22 +2488,7 @@ function pickRegularFace(dir, files) {
 }
 
 ipcMain.handle('fonts:list', () => {
-  const roots = fontsRoots();
-  const targetRoot = userFontsDir();
-  // 將其他目錄的字型自動同步/補充到 userFontsDir，確保 single-fontsdir 時也能全數讀取
-  for (const root of roots) {
-    if (root === targetRoot) continue;
-    try {
-      for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
-        const srcPath = path.join(root, ent.name);
-        const destPath = path.join(targetRoot, ent.name);
-        if (!fs.existsSync(destPath)) {
-          if (ent.isDirectory()) fs.cpSync(srcPath, destPath, { recursive: true });
-          else fs.copyFileSync(srcPath, destPath);
-        }
-      }
-    } catch (e) {}
-  }
+  const targetRoot = syncBundledFontsToUserDir();
 
   const out = [];
   const pushFile = (name, file) => {

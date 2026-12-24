@@ -237,6 +237,12 @@ export function createPreviewDrag(deps = {}) {
       if(_imgDrag?.pointerId != null) cancelImageDrag(e.pointerId);
     });
     window.addEventListener('blur', () => cancelImageDrag());
+    window.addEventListener('keydown', e => {
+      if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || !_imgDrag) return;
+      e.preventDefault();
+      e.stopPropagation();
+      cancelImageDrag();
+    }, true);
 
     imageLayer?.addEventListener('mousedown', e => {
       if(_imgDrag?.pointerId != null) return;
@@ -271,7 +277,7 @@ export function createPreviewDrag(deps = {}) {
           posY:clamp(d.posY + (e.clientY-d.y0)/d.rect.h*100, 0, 100),
         });
       }
-      if(presetEdit) ctx.renderTrackStyle(); 
+      ctx.renderTrackStyle?.();
       ctx.renderVideoSub();
       if(Media.mpvPresenting()) ctx.refreshMpvSubs(false,true);
       e.preventDefault();
@@ -284,7 +290,7 @@ export function createPreviewDrag(deps = {}) {
       if(cancelled || !d.moved) d.edit.cancel();
       else d.edit.commit((d.rot ? '旋轉字幕' : '移動字幕位置')+cueSuffix(d.cue));
       _subDrag = null;
-      if(cancelled && d.presetEdit) ctx.renderTrackStyle();
+      if(d.moved) ctx.renderTrackStyle?.();
       ctx.onSubDragEndCleanup(d.pointerId ?? e.pointerId, d);
       
       const nextEl = videoSub?.querySelector(`.vsub-track.drag[data-cue="${d.cue.id}"]`);
@@ -345,6 +351,12 @@ export function createPreviewDrag(deps = {}) {
     videoSub?.addEventListener('pointercancel', e => subDragEnd(e, true));
     if (typeof window !== 'undefined') {
       window.addEventListener('blur', () => subDragEnd({ pointerId: _subDrag?.pointerId }, true));
+      window.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || e.isComposing || e.keyCode === 229 || !_subDrag) return;
+        e.preventDefault();
+        e.stopPropagation();
+        subDragEnd({ pointerId: _subDrag.pointerId }, true);
+      }, true);
     }
 
     videoWrap?.addEventListener('pointermove', e => { if(!_subDrag) ctx.setSubtitleHover(e.target.closest?.('.vsub-track.drag')||null); });

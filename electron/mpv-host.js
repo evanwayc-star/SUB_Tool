@@ -409,6 +409,16 @@ function createMpvHost(deps) {
     return { request, promise };
   }
 
+  function effectiveDemuxerMaxBytes(filePath) {
+    const perf = getPerformanceProfile?.() || null;
+    if (perf) return isNetworkMediaPath(filePath) ? perf.mpvDemuxerNetwork : perf.mpvDemuxerLocal;
+    return demuxerMaxBytesForSource(filePath);
+  }
+
+  function effectiveDemuxerBackBytes() {
+    return getPerformanceProfile?.()?.mpvDemuxerBack || '192MiB';
+  }
+
   function loadFailure(code, message, details = {}) {
     return { code, message, ...details };
   }
@@ -1361,10 +1371,8 @@ function createMpvHost(deps) {
       // 換片時必須使用新的位址，否則新連線可能接到舊 mpv。
       const pipeName = 'subtool-mpv-' + process.pid + '-' + token + '-' + now();
       const perf = getPerformanceProfile?.() || null;
-      const demuxerMaxBytes = perf
-        ? (isNetworkMediaPath(src) ? perf.mpvDemuxerNetwork : perf.mpvDemuxerLocal)
-        : demuxerMaxBytesForSource(src);
-      const demuxerBackBytes = perf?.mpvDemuxerBack || '192MiB';
+      const demuxerMaxBytes = effectiveDemuxerMaxBytes(src);
+      const demuxerBackBytes = effectiveDemuxerBackBytes();
       const readaheadSecs = perf?.mpvReadaheadSecs || 30;
       const args = [
         '--wid=' + hwnd,
@@ -1693,7 +1701,7 @@ function createMpvHost(deps) {
     if (!current()) return superseded();
     await send(['set_property', 'stream-buffer-size', streamBufferSizeForSource(filePath)]);
     if (!current()) return superseded();
-    await send(['set_property', 'demuxer-max-bytes', demuxerMaxBytesForSource(filePath)]);
+    await send(['set_property', 'demuxer-max-bytes', effectiveDemuxerMaxBytes(filePath)]);
     if (!current()) return superseded();
     for(const old of [...sourceObserverSessions]) if(old!==session) releaseSourceObservers(old);
     // 建立 waiter 後才送命令，避免快速載入的 file-loaded 先於 command ack 到達。

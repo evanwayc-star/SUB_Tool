@@ -116,14 +116,14 @@ export function initPresetLibrary({ styleChanged }){
      而那些註解指名的函式早就改名了，註解沒跟上——這正是為什麼不能靠註解。 */
   function _presetEditBegin(ui){
     const p=getPresets()[ui]; if(!p)return;
-    const t=StylePanelController.styleTarget(); if(!t){ showToast('沒有字幕軌可用來編輯'); return; }
+    const trackIdx = State.tracks[State.listTrack] ? State.listTrack : 0;
     const old=Object.assign({},STYLE_DEFAULTS,p.style||{});
     // 先掃出「進入編輯前就符合舊樣式」的軌與句——套上草稿之後就分不出來了
     const targets={ tracks:[], cues:[] };
     State.tracks.forEach((tk,i)=>{ if(tk && styleMatchesPreset(effStyle(null,tk),old)) targets.tracks.push(i); });
     for(const c of State.cues) if(c.style && Object.keys(c.style).length &&
       styleMatchesPreset(effStyle(c,State.tracks[c.track||0]||null),old)) targets.cues.push(c);
-    State.presetEdit={ name:p.name, ui, trackIdx:t.i, targets, old, draft: Object.assign({}, old),
+    State.presetEdit={ name:p.name, ui, trackIdx, targets, old, draft: Object.assign({}, old),
       ownerTracks:State.tracks, ownerCues:State.cues, trackOwners:State.tracks.slice(), preset:p };
     closeModal();
     $('tsEditBar').hidden=false; $('tsEditName').textContent=p.name;
