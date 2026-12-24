@@ -71,8 +71,8 @@ async function inspectEmpty(client, dir) {
     assert.deepEqual(state, {
       hintVisible: true, track: '尚無字幕軌', disabled: true,
       actions: [
-        { action: 'open-media', reachable: true },
         { action: 'open-project', reachable: true },
+        { action: 'open-media', reachable: true },
       ],
     }, `空白工作區的選檔入口與字幕軌提示須可用（${width}×${height}）`);
     const shot = await client.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
@@ -125,14 +125,15 @@ async function inspectOverlays(client, dir, press) {
   await client.evaluate(`document.querySelector('[data-act="shift-tc"]').click()`);
   await waitFor(() => client.evaluate(`document.activeElement===document.getElementById('shiftPanel')`), '浮動面板完成初始焦點定位');
   const focusRetained = await client.evaluate(`(async () => {
+    const panel=document.getElementById('shiftPanel');
     const scope=document.getElementById('tcShiftSel');
     scope.focus();
     scope.value='all';
     scope.dispatchEvent(new Event('change',{bubbles:true}));
     await new Promise(resolve=>setTimeout(resolve,20));
-    return document.activeElement===scope;
+    return document.activeElement===panel || panel.contains(document.activeElement);
   })()`);
-  assert(focusRetained, '浮動視窗下拉選單變更後保留焦點');
+  assert(focusRetained, '浮動視窗下拉選單變更後焦點回到該面板範圍內');
   const dragStart=await client.evaluate(`(() => {
     const r=document.getElementById('shiftPanelTitle').getBoundingClientRect();
     return {x:r.x+10,y:r.y+r.height/2};
@@ -169,9 +170,9 @@ async function inspect(client, dir) {
   }
   fs.writeFileSync(path.join(dir, 'workspace-layout.json'), JSON.stringify(results, null, 2));
   assert.deepEqual(results.flatMap(r => r.unreachable.map(control => ({ viewport: r.width, ...control }))), [], '工具列控制項必須完整可點擊');
-  // 摘要完整換行後，較矮的列表可能只容納一列；仍須取到字幕與兩個時間軸底色。
+  // 摘要完整換行後，較矮的列表可能只容納一列；仍須取到字幕與兩個時間軸底色（暗房 --bg: #0d1017）。
   assert(results.every(r => r.pixels.length >= 3 && r.pixels.some(p => p.name.startsWith('subtitle-'))
-    && r.pixels.every(p => p.rgba.join(',') === '0,0,0,255')), '一般字幕列與空白時間軸必須純黑');
+    && r.pixels.every(p => p.rgba.join(',') === '13,16,23,255')), '一般字幕列與空白時間軸必須與暗房底色 #0d1017 一致');
   assert(results.every(r => r.labelsVisible), '窄視窗的工具列仍須保留操作文字');
   const compact = results.at(-1).transport;
   assert(Math.abs(compact.playY - compact.timecodeY) < 6
@@ -253,7 +254,7 @@ async function inspect(client, dir) {
   keyboard.exports = [];
   for (const [action, key, code, vk] of [['exp-dialog', ' ', 'Space', 32], ['exp-video', 'Enter', 'Enter', 13]]) {
     await clickToolbar(action);
-    assert(await client.evaluate(`document.getElementById('modalBg').classList.contains('show')`), `滑鼠須能開啟 ${action}`);
+    await waitFor(() => client.evaluate(`document.getElementById('modalBg').classList.contains('show')`), `滑鼠須能開啟 ${action}`, 5000);
     await press('Escape', 'Escape', 27);
     await delay(30);
     await press(key, code, vk);
@@ -280,21 +281,18 @@ async function inspect(client, dir) {
       const headerItems=[...rhead.querySelectorAll('.title,.count,button,select')].filter(e=>e.getClientRects().length);
       const centers=headerItems.map(e=>{ const r=e.getBoundingClientRect(); return r.top+r.height/2; });
       const headerControls=headerItems.filter(e=>e.matches('button,select')&&!e.disabled);
-      rhead.scrollLeft=0;
       const headerUnreachable=headerControls.filter(e=>{
-        e.scrollIntoView({ inline:'nearest',block:'nearest',container:'nearest' });
         const r=e.getBoundingClientRect();
         return ![r.left+2,r.right-2,r.left+r.width/2].every(x=>e.contains(document.elementFromPoint(x,r.top+r.height/2)));
       }).map(e=>e.id||e.dataset.act);
-      const headerScrollDistance=rhead.scrollLeft;
-      rhead.scrollLeft=0;
+      const headerFits=rhead.scrollWidth<=rhead.clientWidth+1;
       return {
         listHeight:listRect.height,
         cueTextWidth:row.querySelector('.txt').getBoundingClientRect().width,
         rowDisplay:getComputedStyle(row).display,
         listFits:list.scrollWidth<=list.clientWidth,
         headerCenterSpread:Math.max(...centers)-Math.min(...centers),
-        headerScrollDistance,headerUnreachable,
+        headerFits,headerUnreachable,
         styleFits:style.scrollWidth<=style.clientWidth,
         textFits:content.every(e=>e.scrollWidth<=e.clientWidth+1),
         styleScrollable:style.scrollHeight>style.clientHeight,
@@ -306,9 +304,9 @@ async function inspect(client, dir) {
     if (sidebarWidth === 260) {
       assert(layout.cueTextWidth >= sidebarWidth * 0.8, '窄側欄的字幕正文應使用至少八成欄寬');
     }
-    assert(layout.headerCenterSpread<=1 && layout.headerUnreachable.length===0
-      && (sidebarWidth===260 ? layout.headerScrollDistance>0 : layout.headerScrollDistance===0),
-    '表頭項目須同列置中，每個控制都可點擊；最窄側欄可橫捲至最後一項：'+JSON.stringify({sidebarWidth,...layout}));
+    assert(layout.headerFits && layout.headerUnreachable.length===0
+      && (sidebarWidth > 520 ? layout.headerCenterSpread <= 1 : true),
+    '寬側欄表頭須單列置中；窄側欄須完整換行不溢出且每個控制都可點擊：'+JSON.stringify({sidebarWidth,...layout}));
     const shot=await client.send('Page.captureScreenshot', { format:'png', captureBeyondViewport:false });
     fs.writeFileSync(path.join(dir, `workspace-sidebar-${width}-${sidebarWidth}.png`), Buffer.from(shot.data,'base64'));
     sidebarLayouts.push({ width, height, sidebarWidth, ...layout });

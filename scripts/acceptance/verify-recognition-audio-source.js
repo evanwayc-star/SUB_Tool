@@ -561,9 +561,9 @@ const { connectMainInspector } = require('../diagnostics/main-inspector.js');
         !Number.isFinite(result.firstHalfRms) || !Number.isFinite(result.secondHalfRms) ||
         result.firstHalfRms < 0.5 || result.firstHalfRms > 0.8 || result.secondHalfRms > 0.02 ||
         result.cueText !== '來源聲道三' || result.trackName !== '語音辨識' ||
-        !result.help.includes('來源聲道等權混合為 mono') || !result.fetchRestored ||
+        !result.help.includes('辨識音訊來源') || !result.fetchRestored ||
         !result.diagnostic.lines.includes('第 1、2 行') ||
-        !result.diagnostic.warning.includes('完整稿件') || !result.diagnostic.downloadVisible ||
+        !result.diagnostic.warning.includes('原稿與辨識內容') || !result.diagnostic.downloadVisible ||
         result.diagnostic.cueCount !== cueCountBeforeDiagnostic + 2 ||
         JSON.stringify(result.diagnostic.cues.map(cue => cue.text)) !== JSON.stringify(['alpha beta', 'gamma delta']) ||
         !result.diagnostic.cues.every(cue => cue.timed === false) ||

@@ -59,7 +59,9 @@ export function detectFpsWeb(owns=()=>true,{initializeGrid=true,gridRevision=get
       // NTSC 分數影格率不可先 Math.round；統一交給 snapFps 與 setFps。
       if(raw>=10&&raw<=120&&owns()){ const fps=snapFps(raw); onDetected(fps);
         if(initializeGrid&&gridRevision===getFpsRevision()){
+          const prevFps=State.fps, prevDropFrame=State.dropFrame;
           setFps(String(fps)); setStatus('偵測到影片 FPS：'+fps,'ok');
+          emit('media:autoFpsDetected',{prevFps,prevDropFrame,fps:State.fps,dropFrame:State.dropFrame});
         } } }
   };
   try{ if(owns()) video.requestVideoFrameCallback(cb); }catch(e){}

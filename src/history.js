@@ -916,8 +916,21 @@ const History = {
         }
       }
       entry.snap.clipGeo=merged;
+      if(directPrimary&&!projectRestore){
+        entry.snap.fps=State.fps;
+        entry.snap.dropFrame=State.dropFrame;
+      }
     }
     renderHistory();
+  },
+  rebaseAutoFps({prevFps,prevDropFrame,fps,dropFrame}={}){
+    if(projectRestore||!fps) return;
+    for(const entry of this.stack){
+      if(entry?.snap?.fps===prevFps && Boolean(entry.snap.dropFrame)===Boolean(prevDropFrame)){
+        entry.snap.fps=fps;
+        entry.snap.dropFrame=!!dropFrame;
+      }
+    }
   },
   // A legacy browser project can acquire its first source ID only after the
   // user relinks its original clip. Replaying that source registration against
@@ -1061,6 +1074,7 @@ on('media:primaryAudioReady',({clipId,sourceId}={})=>{
   if(map) History.rebaseRestoredSource(clipId,sourceId,{channels:map.channels,allocation:committedAudio});
 });
 on('media:projectReady',detail=>History.rebaseSequence(detail?.clips,{directPrimary:detail?.directPrimary===true}));
+on('media:autoFpsDetected',detail=>History.rebaseAutoFps(detail));
 on('media:projectClipRestored',detail=>{
   if(!projectRestore) return;
   History.rebaseSequence(detail?.clips);

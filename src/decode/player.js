@@ -539,7 +539,7 @@ export const WCPreview = {
       }
       if(alpha>0.003) requiredVideoLayers++;
       const url = this._clipUrl(c, isTop);
-      if(!url) continue;
+      if(!url){ if(alpha>0.003) failedLayer=true; continue; }
       const key = url + '#' + (c.vtrack||0);
       const ss=this._sourceFor(url,key);
       if(ss.state === 'failed'){

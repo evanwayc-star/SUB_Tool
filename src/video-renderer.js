@@ -55,6 +55,14 @@ export function refreshMpvSubs(revealAfter=false, live=false){
       const cs=Seq.timedRangesForSource(State.cues,c,live
         ? {center:Media.displayTime(),radius:5}
         : {}).map(timing.range);
+      // 預載本次 ASS 用到的非預設內建字型，避免 mpv/libass 播放途中才觸發度量切換造成跳動。
+      const fontsToLoad = new Set();
+      if (State.presetEdit?.draft?.font) fontsToLoad.add(State.presetEdit.draft.font);
+      else {
+        for (const tr of State.tracks || []) if (tr?.font) fontsToLoad.add(tr.font);
+        for (const cue of cs) if (cue?.style?.font) fontsToLoad.add(cue.style.font);
+      }
+      for (const fontName of fontsToLoad) void ensureFontLoaded(fontName);
       let assStr;
       if(State.presetEdit) {
         const previewText = document.getElementById('tsEditPreviewText')?.value || '田這是一段|範例字幕田\n田 ABC123|321CBA 田';

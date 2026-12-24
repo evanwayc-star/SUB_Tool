@@ -79,7 +79,7 @@ async function inspectDelivery(client, dir) {
     assert(result.scrollWidth <= result.clientWidth + 1, `${result.width}px 匯出內容不產生橫向捲動`);
     assert.deepEqual(result.horizontalOverflow, [], `${result.width}px 控制項不可超出輸出項目`);
     assert(result.selectText.every(select => select.fits), `${result.width}px 格式、畫面尺寸與影格率完整可讀：${JSON.stringify(result.selectText)}`);
-    assert(result.inputHeights.every(height => height === 38), `${result.width}px 規格與檔案輸入高度一致`);
+    assert(result.inputHeights.every(height => height === 34), `${result.width}px 規格與檔案輸入高度一致`);
     assert(result.option.aligned && result.option.helpFits, `${result.width}px 書籤勾選與說明對齊`);
     assert.equal(result.option.description, '寫入章節，供支援章節的播放器快速跳轉。');
   }

@@ -1983,8 +1983,8 @@ const Media = {
           // 倒帶用同一支短 GOP preview cache；它只負責監看，匯出仍只讀母素材。
           this._reverseProxyPath=res.proxy;
           this._reverseProxySourcePath=p;
-          // WCPreview.tick 每幀（含暫停）讀取新 URL；不需重送同位置 seek。
-          // 播放中的 seek 會暫停 presenter 與音訊，造成快取完成瞬間的停頓。
+          // 事件喚醒式 rafLoop 暫停時不自轉；Proxy 就緒後喚醒一次讓 WCPreview.tick 讀取新 URL。
+          if(u) emit('ticker:wake');
         }catch(e){ if(!current()) return;if(restorePreview)throw e;console.warn('proxy url:',e); }
       }
 
@@ -2073,7 +2073,8 @@ const Media = {
       this._reverseProxyPath=res.proxy;
       this._reverseProxySourcePath=spec.path;
       this._deferredPrimaryProxy=null;
-      // WCPreview.tick 會自行讀取新 Proxy 並在畫格就緒後接管。
+      // 喚醒 rafLoop 讓 WCPreview.tick 讀取新 Proxy 並在畫格就緒後接管。
+      if(url) emit('ticker:wake');
       setMediaProcessingStatus('主影片 Proxy 已就緒','ok');
     })().catch(error=>{ if(owns()) setMediaProcessingStatus('主影片 Proxy 建立失敗：'+(error?.message||error),'err'); });
     this._deferredPrimaryProxyPromise=pending;
@@ -3073,10 +3074,12 @@ const Media = {
     if(!clip||!url) return;
     clip.proxyUrl=url;
     const fp=clipSourceFingerprint(clip);
-    if(!fp) return;
-    for(const item of State.clips){
-      if(clipSourceFingerprint(item)===fp) item.proxyUrl=url;
+    if(fp){
+      for(const item of State.clips){
+        if(clipSourceFingerprint(item)===fp) item.proxyUrl=url;
+      }
     }
+    emit('ticker:wake');
   },
   _htmlPreviewSwitchable(clip){
     return !this.mpvMode&&!!DESK&&!!clip?.path&&!!clip.web?.originalUrl;
@@ -3773,7 +3776,7 @@ const Media = {
         if(owns()&&picture?.proxy){
           const url=await DESK.fileURL(picture.proxy);
           const live=owns()&&this._liveClipForSource(c);
-          if(live)live.proxyUrl=url;
+          if(live){ live.proxyUrl=url; emit('ticker:wake'); }
         }
       }catch(error){if(owns())console.warn('疊層預覽將由完整背景工作重試',error);}
     };

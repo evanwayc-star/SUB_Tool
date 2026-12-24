@@ -566,7 +566,7 @@ function computeProjectMonitorMap(project) {
 
     result.set(id, {
       audible: audible && totalBusGain > 0 && (gainL > 0 || gainR > 0),
-      busAudible: !bus.muted && !group?.muted && (!anyBusSolo || !!bus.solo) && (!anyGroupSolo || !!group?.solo) && totalBusGain > 0,
+      busAudible: !bus.muted && (anyBusSolo ? !!bus.solo : (!group?.muted && (!anyGroupSolo || !!group?.solo))) && totalBusGain > 0,
       busGain: totalBusGain,
       gainL,
       gainR,

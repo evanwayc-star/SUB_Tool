@@ -105,9 +105,14 @@ function refreshBusViews(){
 }
 
 const volumeEdits = new Map();
+const _groupWheelTimers = new WeakMap();
 function captureBusOwnership(bus, element=null){
   const ownsWorkspace=Project.captureWorkspaceOwnership();
   return ()=>ownsWorkspace() && State.audioProject?.buses?.includes(bus) && (!element || element.isConnected);
+}
+function captureGroupOwnership(group){
+  const ownsWorkspace=Project.captureWorkspaceOwnership();
+  return ()=>ownsWorkspace() && projectGroups().includes(group);
 }
 function beginBusVolumeEdit(bus,index,element=null,label='調整音訊軌音量'){
   const owns=captureBusOwnership(bus,element);
@@ -501,7 +506,7 @@ function syncMonitorToSubtitleTrack({ silent = false } = {}){
 }
 on('subtitle:trackChanged', () => syncMonitorToSubtitleTrack());
 
-function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored = true, allowSolo = true } = {}){
+function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored = true, allowSolo = true, preserveLevels = true } = {}){
   const label=busLabel(bus,index), name=busName(bus,index);
   const volume=busVolume(bus)*100;
   const faderDb=volumeToDbText(busVolume(bus));
@@ -698,9 +703,9 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
     peak: strip.querySelector('.mx-peak'),
     led: strip.querySelector('.mx-clip-led'),
     valEl: strip.querySelector('.mx-meter-val'),
-    level: previous?.level || 0,
-    peakH: previous?.peakH || 0,
-    peakT: previous?.peakT || 0,
+    level: preserveLevels ? (previous?.level || 0) : 0,
+    peakH: preserveLevels ? (previous?.peakH || 0) : 0,
+    peakT: preserveLevels ? (previous?.peakT || 0) : 0,
     clipped: !!previous?.clipped,
   };
   meter.led?.classList.toggle('clip',meter.clipped);
@@ -713,9 +718,13 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
 
 /* ===== 專業混音器：依專案音軌群組分區摺疊，或直接顯示 A1…An ===== */
 let _meterStrips=[];
+let _mixerPanelOpen=false;
 function renderMixer(){
   const wrap=$('mixerStrips'); if(!wrap)return;
-  if($('mixerPanel')?.classList.contains('show')) emit('ticker:wake');
+  const isOpen=Boolean($('mixerPanel')?.classList.contains('show'));
+  const preserveLevels=!(isOpen && !_mixerPanelOpen && !Media.playing);
+  _mixerPanelOpen=isOpen;
+  if(isOpen) emit('ticker:wake');
   cancelVolumeEdits(wrap);
   renderMonitorBar();
   const focusedButton=document.activeElement;
@@ -755,7 +764,7 @@ function renderMixer(){
 
   if (!groups.length) {
     buses.forEach((bus, index) => {
-      wrap.appendChild(buildBusStrip(bus, index, previousMeters, { monitored: isStripMonitored(bus), allowSolo: true }));
+      wrap.appendChild(buildBusStrip(bus, index, previousMeters, { monitored: isStripMonitored(bus), allowSolo: true, preserveLevels }));
     });
   } else {
     const assignedBusIds = new Set();
@@ -846,14 +855,14 @@ function renderMixer(){
         };
       }
       const volEl = head.querySelector('.mx-grp-vol');
-      let grpWheelTimer = null;
       volEl.addEventListener('click', async (ce) => {
         ce.stopPropagation();
         if (ce.detail > 1) return;
+        const ownsGroup = captureGroupOwnership(group);
         const curVol = groupVolume(group);
         const initial = volumeToDbText(curVol);
         const input = await promptModal(`${name} 群組音量`, '輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2', initial);
-        if (input === null || input === initial) return;
+        if (!ownsGroup() || input === null || input === initial) return;
         const raw = String(input).trim().toLowerCase().replace(/db|分貝/g, '').trim();
         if (!raw) return;
         const currentDb = curVol <= 0 ? -60 : 20 * Math.log10(curVol);
@@ -882,6 +891,8 @@ function renderMixer(){
       volEl.addEventListener('wheel', (we) => {
         we.preventDefault();
         we.stopPropagation();
+        const ownsGroup = captureGroupOwnership(group);
+        if (!ownsGroup()) return;
         const step = we.deltaY < 0 ? 0.5 : -0.5;
         const curVol = groupVolume(group);
         const curDb = curVol <= 0 ? -60 : 20 * Math.log10(curVol);
@@ -890,10 +901,12 @@ function renderMixer(){
         if (nextVol === curVol) return;
         group.volume = nextVol;
         notifyBusChange(null, 'groupVolume', { groupId: gid, volume: group.volume });
-        clearTimeout(grpWheelTimer);
-        grpWheelTimer = setTimeout(() => {
+        clearTimeout(_groupWheelTimers.get(group));
+        _groupWheelTimers.set(group, setTimeout(() => {
+          _groupWheelTimers.delete(group);
+          if (!ownsGroup()) return;
           emit('history:record', `調整群組音量：${name} (${volumeToDbText(group.volume)})`);
-        }, 320);
+        }, 320));
         refreshBusViews();
       }, { passive: false });
       volEl.addEventListener('dblclick', (de) => {
@@ -915,6 +928,7 @@ function renderMixer(){
             channelTag: member.channelTag,
             monitored: isStripMonitored(member.bus),
             allowSolo: isSelectedGroup,
+            preserveLevels,
           }));
         }
         section.appendChild(body);
@@ -946,7 +960,7 @@ function renderMixer(){
       const body = document.createElement('div');
       body.className = 'mx-group-body';
       for (const item of unassigned) {
-        body.appendChild(buildBusStrip(item.bus, item.index, previousMeters, { monitored: isStripMonitored(item.bus) }));
+        body.appendChild(buildBusStrip(item.bus, item.index, previousMeters, { monitored: isStripMonitored(item.bus), preserveLevels }));
       }
       section.appendChild(body);
       wrap.appendChild(section);
@@ -1145,7 +1159,7 @@ async function mixerAdjustAllDb(deltaInput){
   }
 
   notifyBusChange(null, 'adjustAllDb', delta);
-  recordBusHistory(`所有音訊軌音量${delta > 0 ? '增加' : '減少'} ${Math.abs(delta)} dB`);
+  emit('history:record', `所有音訊軌音量${delta > 0 ? '增加' : '減少'} ${Math.abs(delta)} dB`);
   showToast(`所有音訊軌音量${delta > 0 ? '增加' : '減少'} ${Math.abs(delta)} dB`);
   refreshBusViews();
 }
@@ -1155,7 +1169,11 @@ let _nativeMeterCleared = false;
 function updateMeters(){
   const panel=$('mixerPanel');
   if(!panel||!panel.classList.contains('show')||!_meterStrips.length){
+    if(!panel||!panel.classList.contains('show')) _mixerPanelOpen=false;
     if(!_nativeMeterCleared){ Media.clearNativeMeter?.(); _nativeMeterCleared=true; }
+    for(const strip of _meterStrips){
+      strip.level=0; strip.peakH=0; strip.peakT=0;
+    }
     return false;
   }
   _nativeMeterCleared=false;

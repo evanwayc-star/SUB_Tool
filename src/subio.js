@@ -990,9 +990,21 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
         }
       } else if (prob.code === 'duplicate-path') {
         const seen = new Map();
-        list.outPaths().forEach((out, outIdx) => {
+        let nextRowIdx = 0;
+        let lastGroupedRow = -1;
+        list.outPaths().forEach(out => {
           const key = String(out.path || '').toLowerCase();
-          const rIdx = Number.isInteger(out.rowIndex) ? out.rowIndex : outIdx;
+          let rIdx;
+          if (Number.isInteger(out.rowIndex)) {
+            rIdx = out.rowIndex;
+            if (rIdx !== lastGroupedRow) {
+              nextRowIdx = rIdx + 1;
+              lastGroupedRow = rIdx;
+            }
+          } else {
+            rIdx = nextRowIdx++;
+            lastGroupedRow = -1;
+          }
           if (seen.has(key)) {
             for (const dupIdx of [seen.get(key), rIdx]) {
               const card = c.querySelector(`.delivery-card[data-row-idx="${dupIdx}"]`);

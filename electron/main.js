@@ -227,7 +227,6 @@ function createWindow() {
   win.on('maximize', reapplyMpv);
   win.on('unmaximize', reapplyMpv);
   win.on('restore', () => { mpvHost.showForParentRestore(); });
-  win.on('focus', () => { _quitAfterMainClose = false; });
   win.on('close', (e) => {
     if (!_allowMainWindowClose && !_isAppQuitting && !win.webContents.isDestroyed()) {
       e.preventDefault();
@@ -429,6 +428,7 @@ if (!IS_DIALOG_HELPER && !gotTheLock) {
           return;
         }
         if (queueWin && !queueWin.isDestroyed()) {
+          _quitAfterQueueClose = true;
           queueWin.close();
           return;
         }

@@ -762,7 +762,7 @@ function styleDisclosureHtml(cue){
   return `${label}<button type="button" class="style-disclosure" aria-expanded="${expanded}" aria-label="此句的樣式詳情" title="顯示或收合此句的樣式詳情"><span aria-hidden="true">⌄</span></button>`;
 }
 
-function renderSubRow(id){
+function renderSubRow(id, { check = true } = {}){
   const row=sublist.querySelector(`.sub-row[data-id="${id}"]`); if(!row)return;
   const c=State.cues.find(x=>x.id===id); if(!c)return;
   const timed=c.timed!==false;
@@ -780,7 +780,7 @@ function renderSubRow(id){
   const txt=row.querySelector('.txt');
   if(txt&&txt.contentEditable!=='true') txt.innerHTML=_txtInner(c.text);
   refreshIdenticalGroupMarkers();
-  renderCheckPanel();
+  if(check) renderCheckPanel();
 }
 
 function seekCueFromSelection(target, pointer, alignPlayhead = false) {
@@ -935,7 +935,8 @@ function commitCueTimeEdit(c, edge, { touchedIds = [] } = {}){
     for(const x of afterList){
       if(beforeTiming.get(x.id)!==timingKey(x)) dirtyIds.add(x.id);
     }
-    for(const id of dirtyIds) renderSubRow(id);
+    for(const id of dirtyIds) renderSubRow(id, { check: false });
+    renderCheckPanel();
     const ov=detectOverlaps(afterList.filter(x=>x.timed!==false), 0.001);
     rowOverlaps=ov;
     for(const row of sublist.children){ const id=row.dataset?.id; if(id) row.classList.toggle('overlap', ov.has(id)); }

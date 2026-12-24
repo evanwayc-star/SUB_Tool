@@ -936,6 +936,7 @@ let _lastCurTcStr = ''; // 記錄上一影格渲染之時碼字串，確保換�
 let _rafCallback = null;
 let _lastMeterRafAt = 0;
 let _lastMetersActive = false;
+let _pendingMeterRefresh = false;
 function _runAppRaf() {
   _rafId = null;
   if (!_rafCallback) return;
@@ -989,11 +990,15 @@ function rafLoop(renderVideoSubCallback) {
   try { Media.applyPreviewFade(); } catch (e) {}
   const now = performance.now();
   const meterInterval = getPerformanceProfile().meterIntervalMs || 33;
+  const mixerVisible = Boolean($('mixerPanel')?.classList.contains('show'));
   if (now - _lastMeterRafAt >= meterInterval) {
     _lastMeterRafAt = now;
+    _pendingMeterRefresh = false;
     _lastMetersActive = !!updateMeters();
+  } else if (mixerVisible) {
+    _pendingMeterRefresh = true;
   }
-  if (Media.playing || WCPreview.needsTick?.() || _lastMetersActive) {
+  if (Media.playing || WCPreview.needsTick?.() || _lastMetersActive || (_pendingMeterRefresh && mixerVisible)) {
     _rafId = requestAnimationFrame(_runAppRaf);
   }
 }
@@ -1284,7 +1289,7 @@ async function initDesktop(){
           }},
           {label: '不儲存', act: () => { closeModal({ committed: true }); DESK.closeApp(); }},
           {label: '取消', act: () => { DESK.cancelCloseApp?.(); closeModal(); }}
-        ], { onDismiss: () => { DESK.cancelCloseApp?.(); } });
+        ], { onDismiss: () => { DESK.cancelCloseApp?.(); }, onReplaced: () => { DESK.cancelCloseApp?.(); } });
       } else {
         DESK.closeApp();
       }

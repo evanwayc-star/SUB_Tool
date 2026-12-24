@@ -320,7 +320,7 @@ export function createDeliverySubmission({
       const splitMode = typeof list.splitMode === 'function' ? list.splitMode() : 'full';
       const rowKeyFor = idx => `${splitMode}:${JSON.stringify(receipt.rows[idx])}`;
       const isPendingItem = item => {
-        if (splitMode === 'full' || item.rowIndex == null) return true;
+        if (item.rowIndex == null || item.segmentIndex == null) return true;
         return !sentSplitSegments.get(rowKeyFor(item.rowIndex))?.has(item.segmentIndex);
       };
       const candidate = frozenList(project, receipt.rows, splitMode);

@@ -485,14 +485,22 @@ export function createDeliveryList({
         });
       };
       if (currentSplitMode === 'full') {
-        return rows.flatMap((r, rowIndex) => expandRow(r, rowIndex, r.customName));
+        return rows.flatMap((r, rowIndex) => {
+          const items = expandRow(r, rowIndex, r.customName);
+          return wavPerGroupStreams(r)
+            ? items.map((item, subIndex) => ({ ...item, segmentIndex: subIndex }))
+            : items;
+        });
       }
       const out = [];
       for (let rowIndex = 0; rowIndex < rows.length; rowIndex++) {
         const r = rows[rowIndex];
+        let subIndex = 0;
         for (let segIdx = 0; segIdx < currentSegmentCount; segIdx++) {
           const name = r.customName ? formatSplitDeliveryName(r.customName, segIdx + 1, currentSegmentCount) : '';
-          out.push(...expandRow(r, rowIndex, name, { rowIndex, segmentIndex: segIdx }));
+          for (const item of expandRow(r, rowIndex, name, { rowIndex })) {
+            out.push({ ...item, segmentIndex: subIndex++ });
+          }
         }
       }
       return out;
@@ -586,6 +594,7 @@ export function createDeliveryList({
           timelineStartTimecode: startTimecode,
           defaultName: finalName,
           outPath: joinPath(r.outDir, finalName),
+          _deliveryRowIndex: rowIndex,
         }];
       });
     },

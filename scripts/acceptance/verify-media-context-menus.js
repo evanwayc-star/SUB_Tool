@@ -205,6 +205,7 @@ if (require.main === module) (async () => {
       'seek_clip_start',
       'screen_text_recognition',
       'detect_scene_cuts',
+      'add_scene_cut_at_playhead',
       'separator',
       'split_at_playhead',
       'edit_duration',
@@ -232,7 +233,7 @@ if (require.main === module) (async () => {
     await delay(150);
     const lockedVideoMenu = await openMenu(client, '.clip-block');
     assert.deepEqual(ids(lockedVideoMenu), [
-      'heading', 'locked_status', 'reveal_source', 'seek_clip_start', 'screen_text_recognition', 'detect_scene_cuts',
+      'heading', 'locked_status', 'reveal_source', 'seek_clip_start', 'screen_text_recognition', 'detect_scene_cuts', 'add_scene_cut_at_playhead',
     ]);
     assert.equal(lockedVideoMenu.find(item => item.id === 'locked_status')?.role, 'status');
 

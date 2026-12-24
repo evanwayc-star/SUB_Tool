@@ -236,4 +236,32 @@ describe('開啟影音 -> 取代目前影片 播放與復原一致性', () => {
     expect(State.clips.map(c => c.path)).toEqual(['C:/media/first.webm']);
     expect(State.audioProject.sourceMaps[firstSourceId]).toBeDefined();
   });
+
+  it('取代不同 FPS 主影片後執行編輯再復原，不會把專案 FPS 退回舊影片格率', async () => {
+    // first.webm 為 25fps，second_2997.webm 覆寫 probe 回傳 29.97fps
+    await Media.loadDesktopMedia('C:/media/first.webm');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(State.fps).toBe(25);
+
+    const origProbe = desk.probe;
+    desk.probe = vi.fn(async () => ({
+      duration: 12,
+      video: { codec: 'vp9', fps: 29.97, width: 1920, height: 1080 },
+      audio: [{ channels: 2, title: 'Stereo' }],
+    }));
+    try {
+      await chooseReplaceVideo('C:/media/second_2997.webm');
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(State.fps).toBe(29.97);
+
+      State.cues = [{ id: 'cue-fps', start: 1, end: 2, text: '新片字幕', track: 0 }];
+      History.record('新片新增字幕');
+      History.undo();
+      await Media.waitForHistorySequenceRestore();
+
+      expect(State.fps).toBe(29.97);
+    } finally {
+      desk.probe = origProbe;
+    }
+  });
 });

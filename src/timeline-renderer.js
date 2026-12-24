@@ -2437,6 +2437,7 @@ function renderAtrackGutter(){
         const next=!isMuted;
         if(isProjectGroup && row.group){
           row.group.muted=next;
+          if(!next) for(const b of mappedBuses) b.muted=false;
           emit('audio:busChanged',{busId:row.busIds?.[0]||null,field:'muted',value:next});
           recordHistory(`${next?'靜音':'取消靜音'}音訊群組：${row.groupName}`);
         }else if(mappedBuses.length){
@@ -2456,6 +2457,7 @@ function renderAtrackGutter(){
         const next=!isSolo;
         if(isProjectGroup && row.group){
           row.group.solo=next;
+          if(!next) for(const b of mappedBuses) b.solo=false;
           emit('audio:busChanged',{busId:row.busIds?.[0]||null,field:'solo',value:next});
           recordHistory(`${next?'獨奏':'取消獨奏'}音訊群組：${row.groupName}`);
         }else if(mappedBuses.length){
