@@ -937,7 +937,11 @@ async function setIn() {
   return requestSubtitleRemoval({targets:planContainedCueRemovals([next]),title:'設定起點會覆蓋字幕',
     detail:'這次 In 點調整會完整覆蓋並移除其他字幕。',confirmLabel:'確認設定',isCurrent:intent.isCurrent,commit:()=>{
   c.start = t;
+  const touchedIds = [];
   if (State.subMode) {
+    for (const cue of State.cues) {
+      if (cue._tempEnd && cue.id !== c.id && !State.tracks[cue.track || 0]?.locked) touchedIds.push(cue.id);
+    }
     finalizeProvisionalCueEnds(c.id,{history:false});
     c.end = provisionalEnd;
     c._tempEnd = true;
@@ -945,7 +949,7 @@ async function setIn() {
     c.end = snapTimeToFrame(c.start + 0.5, State.fps, State.dropFrame);
   }
   c.timed = true;
-  commitCueTimeEdit(c, 'start');
+  commitCueTimeEdit(c, 'start', { touchedIds });
   recordHistory('設定起點 I' + cueSuffix(c)); setStatus('起點 ' + fmtClock(t) + cutHint, 'ok');
   }});
 }

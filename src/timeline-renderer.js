@@ -2833,17 +2833,20 @@ function syncTimelineSelectionClasses(){
     el.classList.toggle('primary', id === State.selectedId);
   }
   if(tlVtracks){
-    const vclips = tlVtracks.querySelectorAll('.vclip');
+    const vclips = tlVtracks.querySelectorAll('.clip-block[data-clip-id]');
     for(let i = 0; i < vclips.length; i++){
       const el = vclips[i];
-      el.classList.toggle('sel', isClipSel(el.dataset.id));
+      el.classList.toggle('selected', isClipSel(el.dataset.clipId));
     }
   }
   if(tlAtracks){
-    const aclips = tlAtracks.querySelectorAll('.audio-clip-block[data-audio-clip-id]');
-    for(let i = 0; i < aclips.length; i++){
-      const el = aclips[i];
-      el.classList.toggle('sel', !!State.selectedAudioClipId && el.dataset.audioClipId === State.selectedAudioClipId);
+    syncAudioClipSelectionClasses();
+    const extClips = tlAtracks.querySelectorAll('.audio-clip-block.external-audio-block');
+    for(let i = 0; i < extClips.length; i++){
+      const el = extClips[i];
+      const extSelected = (!!State.selectedAudioClipId && el.dataset.clipId === State.selectedAudioClipId)
+        || (!!Media.activeSource && el.dataset.audioSrc === Media.activeSource);
+      el.classList.toggle('selected', extSelected);
     }
   }
   return true;

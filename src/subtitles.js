@@ -921,16 +921,25 @@ function requestTimeEdit(cue,operation,value){
     commit:()=>editCue({cueId:cue.id,operation,value})});
 }
 
-function commitCueTimeEdit(c, edge){
+function commitCueTimeEdit(c, edge, { touchedIds = [] } = {}){
   const tk=c.track||0;
-  const order=()=>State.cues.filter(x=>(x.track||0)===tk).map(x=>x.id).join(',');
-  const before=order();
+  const trackCues=()=>State.cues.filter(x=>(x.track||0)===tk);
+  const timingKey=x=>(x.timed===false ? 'untimed' : `${x.start}|${x.end}`);
+  const beforeList=trackCues();
+  const before=beforeList.map(x=>x.id).join(',');
+  const beforeTiming=new Map(beforeList.map(x=>[x.id,timingKey(x)]));
   finalizeCueTimeEdit(c,edge,{select:false,render:false});
-  if(tk===State.listTrack && before===order()){
-    renderSubRow(c.id);
-    const ov=detectOverlaps(State.cues.filter(x=>x.timed!==false&&(x.track||0)===tk), 0.001);
+  const afterList=trackCues();
+  if(tk===State.listTrack && before===afterList.map(x=>x.id).join(',')){
+    const dirtyIds=new Set([c.id, ...(Array.isArray(touchedIds) ? touchedIds : [])]);
+    for(const x of afterList){
+      if(beforeTiming.get(x.id)!==timingKey(x)) dirtyIds.add(x.id);
+    }
+    for(const id of dirtyIds) renderSubRow(id);
+    const ov=detectOverlaps(afterList.filter(x=>x.timed!==false), 0.001);
     rowOverlaps=ov;
     for(const row of sublist.children){ const id=row.dataset?.id; if(id) row.classList.toggle('overlap', ov.has(id)); }
+    renderCueBlocks();
     emit('render:videoSub'); emit('mpv:refreshSubs');
   } else {
     emit('render:all');
