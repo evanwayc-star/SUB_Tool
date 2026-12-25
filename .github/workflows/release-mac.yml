@@ -1,0 +1,116 @@
+# Windows Release 發布後，自動於雲端 Apple Silicon Mac 建置、驗證並附加 macOS arm64 封裝至同版 Release。
+# 亦支援透過 workflow_dispatch 指定既有 tag（例如 v10.3.9）手動補跑或重建。
+name: Release macOS Apple Silicon
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '目標 Release tag（例如 v10.3.9）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-mac-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-upload-mac:
+    name: 建置並發布 macOS Apple Silicon (.dmg / .zip)
+    runs-on: macos-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TARGET_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      EVENT_NAME: ${{ github.event_name }}
+    steps:
+      - name: 檢查目標 Release tag 與既有附件
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::無效的 Release tag：$TARGET_TAG（預期格式 vX.Y.Z）"
+            exit 1
+          fi
+          VERSION="${TARGET_TAG#v}"
+          echo "tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          # 確認目標 Release 已存在；若為自動觸發且已附掛 mac-arm64 的 dmg 與 zip 則跳過重跑
+          HAS_DMG="$(gh release view "$TARGET_TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | test("mac-arm64\\.dmg$"; "i")] | any')"
+          HAS_ZIP="$(gh release view "$TARGET_TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | test("mac-arm64\\.zip$"; "i")] | any')"
+          if [[ "$EVENT_NAME" == "release" && "$HAS_DMG" == "true" && "$HAS_ZIP" == "true" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TARGET_TAG 已包含 mac-arm64 .dmg 與 .zip，略過重複建置。"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 檢出對應 Release 版本程式碼
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ steps.check.outputs.tag }}
+
+      - name: 核對 package.json 版號與 tag 一致
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_VER="$(node -p "require('./package.json').version")"
+          if [[ "$PKG_VER" != "${{ steps.check.outputs.version }}" ]]; then
+            echo "::error::package.json 版號 ($PKG_VER) 與 Release tag (${{ steps.check.outputs.tag }}) 不符"
+            exit 1
+          fi
+
+      - name: 設定 Node.js 24
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: 安裝依賴
+        if: steps.check.outputs.skip != 'true'
+        run: npm ci
+
+      - name: 設定鎖定版本 Rust 1.100.0
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+
+      - name: 準備單格離線 OCR 模型（驗證 SHA-256）
+        if: steps.check.outputs.skip != 'true'
+        run: npm run native:prepare:frame-ocr
+
+      - name: 建置 Apple Silicon Mac 封裝 (.dmg / .zip)
+        if: steps.check.outputs.skip != 'true'
+        run: npm run dist:mac:test
+
+      - name: 驗證 Apple Silicon 封裝結構、arm64 二進位與簽章
+        if: steps.check.outputs.skip != 'true'
+        run: npm run release:verify-mac
+
+      - name: 上傳 .dmg 與 .zip 至同版 GitHub Release（不覆蓋 Windows 安裝檔）
+        if: steps.check.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.check.outputs.version }}"
+          TAG="${{ steps.check.outputs.tag }}"
+          DMG="release/SUB Tool-${VERSION}-mac-arm64.dmg"
+          ZIP="release/SUB Tool-${VERSION}-mac-arm64.zip"
+          test -f "$DMG"
+          test -f "$ZIP"
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            gh release upload "$TAG" "$DMG" "$ZIP" -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release upload "$TAG" "$DMG" "$ZIP" -R "$GITHUB_REPOSITORY"
+          fi
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,url,assets
