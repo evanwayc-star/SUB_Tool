@@ -560,21 +560,23 @@
 
   <!-- 混音器面板 -->
   <div class="float-panel mixer-panel" id="mixerPanel" role="region" aria-labelledby="mixerPanelTitle">
-    <div class="fp-head"><span id="mixerPanelTitle">音量表</span><span class="spacer"></span><button type="button" class="mini mx-head-btn" data-act="audio-project-settings" title="設定主專案音軌數與預設輸出編組"><span data-ui-icon="settings" aria-hidden="true"></span> 專案音軌…</button><button class="fp-close"
+    <div class="fp-head"><span id="mixerPanelTitle">音量表</span><span class="spacer"></span><button type="button" class="mini mx-head-btn" data-act="audio-project-settings" title="設定主專案音軌數與預設輸出編組"><span data-ui-icon="settings" aria-hidden="true"></span><span>專案音軌設定</span></button><button type="button" class="fp-close"
         data-act="close-mixer" aria-label="關閉音量表"><span data-ui-icon="close" aria-hidden="true"></span></button></div>
     <div class="fp-body">
-      <div class="mixer-monitor-bar" id="mixerMonitorBar" aria-label="監聽群組與混音檢視控制（僅預覽，不影響匯出）"></div>
-      <div class="mixer-toolbar" role="toolbar" aria-label="專案混音總線工具（套用至監聽與匯出）">
-        <span class="mx-bus-scope-tag" title="以下推子與靜音設定會同時套用至監聽與匯出交付">匯出混音</span>
-        <div class="mx-tool-group">
-          <button class="mini mx-tool-btn" data-act="mixer-zero-faders" title="所有推子回歸 0.0 dB (Unity)">0 dB 歸零</button>
-          <button class="mini mx-tool-btn" data-act="mixer-step-down" title="全體音訊軌音量 −1 dB">−1 dB</button>
-          <button class="mini mx-tool-btn" data-act="mixer-step-up" title="全體音訊軌音量 +1 dB">+1 dB</button>
-        </div>
-        <div class="mx-tool-sep"></div>
-        <div class="mx-tool-group">
-          <button type="button" class="mini mx-tool-btn" data-act="mixer-muteall" id="mixerMuteAllBtn" aria-pressed="false" title="切換所有音訊軌靜音／取消靜音（同時套用至匯出）">全靜音</button>
-          <button type="button" class="mini mx-tool-btn" data-act="mixer-reset" title="完整重設所有軌道音量為 0 dB 並取消靜音">重設</button>
+      <div class="mixer-console-deck">
+        <div class="mixer-monitor-bar" id="mixerMonitorBar" aria-label="監聽群組與混音檢視控制（僅預覽，不影響匯出）"></div>
+        <div class="mixer-toolbar" role="toolbar" aria-label="專案混音總線工具（套用至監聽與匯出）">
+          <span class="mx-bus-scope-tag" title="以下推子與靜音設定會同時套用至監聽與匯出交付"><span class="mx-scope-dot" aria-hidden="true"></span>匯出混音</span>
+          <div class="mx-tool-group" role="group" aria-label="全體增益微調">
+            <button type="button" class="mini mx-tool-btn" data-act="mixer-zero-faders" title="所有推子回歸 0.0 dB (Unity)">0 dB 歸零</button>
+            <button type="button" class="mini mx-tool-btn" data-act="mixer-step-down" title="全體音訊軌音量 −1 dB">−1 dB</button>
+            <button type="button" class="mini mx-tool-btn" data-act="mixer-step-up" title="全體音訊軌音量 +1 dB">+1 dB</button>
+          </div>
+          <span class="mx-tool-sep" role="separator" aria-orientation="vertical"></span>
+          <div class="mx-tool-group" role="group" aria-label="全體靜音與重設">
+            <button type="button" class="mini mx-tool-btn" data-act="mixer-muteall" id="mixerMuteAllBtn" aria-pressed="false" title="切換所有音訊軌靜音／取消靜音（同時套用至匯出）">全靜音</button>
+            <button type="button" class="mini mx-tool-btn" data-act="mixer-reset" title="完整重設所有軌道音量為 0 dB 並取消靜音">重設</button>
+          </div>
         </div>
       </div>
       <div class="mixer-strips" id="mixerStrips"></div>
@@ -583,7 +585,7 @@
 
   <!-- 調整面板 -->
   <div class="float-panel" id="shiftPanel" role="region" aria-labelledby="shiftPanelTitle">
-    <div class="fp-head"><span id="shiftPanelTitle">調整字幕時間</span><span class="spacer"></span><button class="fp-close"
+    <div class="fp-head"><span id="shiftPanelTitle">調整字幕時間</span><span class="spacer"></span><button type="button" class="fp-close"
         data-act="close-shift" aria-label="關閉調整字幕時間"><span data-ui-icon="close" aria-hidden="true"></span></button></div>
     <div class="fp-body shift-body">
       <label for="tcShiftSel" class="shift-label">套用範圍</label>
@@ -593,42 +595,34 @@
         <option value="all">所有軌道</option>
       </select>
       <div class="shift-tabs" role="group" aria-label="調整方式">
-        <button class="shift-tab active" aria-pressed="true" data-tab="tc">時間位移</button>
-        <button class="shift-tab" aria-pressed="false" data-tab="dur">持續時間</button>
-        <button class="shift-tab" aria-pressed="false" data-tab="speech">語音對齊</button>
+        <button type="button" class="shift-tab active" aria-pressed="true" data-tab="tc">時間位移</button>
+        <button type="button" class="shift-tab" aria-pressed="false" data-tab="dur">持續時間</button>
       </div>
       <div class="shift-page" id="shiftPageTc">
         <div class="shift-row">
-          <input type="text" id="tcShiftInput" aria-label="位移量（時分秒格）" value="00:00:00:00" placeholder="00:00:00:00" title="時:分:秒:格">
-          <button class="icon" data-act="shift-back" title="將時間碼提前（減去指定時間）">◀ 往前 (−)</button>
-          <button class="icon" data-act="shift-fwd" title="將時間碼延後（加上指定時間）">往後 (+) ▶</button>
+          <input type="text" id="tcShiftInput" aria-label="位移量（時分秒格）" aria-describedby="shiftTcHint" value="00:00:00:00" placeholder="00:00:00:00" autocomplete="off" autocorrect="off" autocapitalize="none" title="時:分:秒:格">
+          <button type="button" class="icon" data-act="shift-back" title="將時間碼提前（減去指定時間）">◀ 往前 (−)</button>
+          <button type="button" class="icon" data-act="shift-fwd" title="將時間碼延後（加上指定時間）">往後 (+) ▶</button>
         </div>
+        <p class="shift-hint" id="shiftTcHint">時:分:秒:格 · 直接輸入數字或按 ↑↓ 微調</p>
       </div>
       <div class="shift-page" id="shiftPageDur" style="display:none">
-        <select id="durAdjMode" aria-label="時長調整方式" style="width:100%">
+        <select id="durAdjMode" aria-label="時長調整方式">
           <option value="tc">增減時長（時:分:秒:格）</option>
           <option value="pct">設為百分比</option>
         </select>
         <div class="shift-row" id="durAdjTcRow">
-          <input type="text" id="durAdjTcInput" aria-label="時長變化量（時分秒格）" value="00:00:00:00" placeholder="00:00:00:00" title="時:分:秒:格">
-          <button class="icon" data-act="dur-adj-sub" title="依指定變化量縮短字幕時長" aria-label="縮短字幕時長">－</button>
-          <button class="icon" data-act="dur-adj-add" title="依指定變化量延長字幕時長" aria-label="延長字幕時長">＋</button>
+          <input type="text" id="durAdjTcInput" aria-label="時長變化量（時分秒格）" aria-describedby="shiftDurHint" value="00:00:00:00" placeholder="00:00:00:00" autocomplete="off" autocorrect="off" autocapitalize="none" title="時:分:秒:格">
+          <button type="button" class="icon" data-act="dur-adj-sub" title="依指定變化量縮短字幕時長" aria-label="縮短字幕時長">－ 縮短</button>
+          <button type="button" class="icon" data-act="dur-adj-add" title="依指定變化量延長字幕時長" aria-label="延長字幕時長">＋ 延長</button>
         </div>
+        <p class="shift-hint" id="shiftDurHint">時:分:秒:格 · 直接輸入數字或按 ↑↓ 微調</p>
         <div class="shift-row" id="durAdjPctRow" data-enter-scope tabindex="-1" style="display:none">
-          <input type="number" id="durAdjPctInput" aria-label="時長百分比" min="1" max="999" value="100" placeholder="100"
-            style="width:66px;text-align:center"> %
-          <button class="icon" data-act="dur-adj-pct" data-enter-default aria-keyshortcuts="Enter">套用</button>
-        </div>
-      </div>
-      <div class="shift-page speech-align-page" id="shiftPageSpeech" style="display:none">
-        <div class="speech-align-rules" title="設定離線語音能量對齊規則（優先採用已分離之人聲波形，免連網）">
-          <label>搜尋 ±<input type="number" id="speechRangeInput" min="4" max="36" value="12" aria-label="語音搜尋範圍格數">格</label>
-          <label>前留<input type="number" id="speechLeadInInput" min="0" max="8" value="2" aria-label="開口前預留格數">格</label>
-          <label>後延<input type="number" id="speechTailOutInput" min="0" max="12" value="4" aria-label="收尾後延格數">格</label>
-        </div>
-        <label class="scene-cut-check speech-io-check"><input type="checkbox" id="speechIoSnapChk"> <span>I／O 打點吸附說話起訖</span></label>
-        <div class="shift-row speech-align-act-row">
-          <button type="button" class="primary mini speech-align-btn" data-act="speech-align-cues" title="依時間軸音訊波形能量自動對齊套用範圍內字幕的說話起音與收尾（支援 Ctrl+Z 復原）">套用語音對齊</button>
+          <div class="shift-pct-wrap">
+            <input type="number" id="durAdjPctInput" aria-label="時長百分比" min="1" max="999" value="100" placeholder="100">
+            <span class="shift-pct-unit" aria-hidden="true">%</span>
+          </div>
+          <button type="button" class="icon" data-act="dur-adj-pct" data-enter-default aria-keyshortcuts="Enter">套用</button>
         </div>
       </div>
     </div>

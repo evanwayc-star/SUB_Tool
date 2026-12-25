@@ -248,15 +248,27 @@ function openInlineTimeEdit(el, curSec, onCommit, {isCurrent=()=>true,onStale=()
         inp.remove(); el.textContent = origText; onCommit(null); return;
       }
       let t = null;
-      if(raw.startsWith('+') || raw.startsWith('-')){
+      const isSigned = raw.startsWith('+') || raw.startsWith('-');
+      const targetRaw = isSigned ? raw.slice(1) : raw;
+      const parsed = parseTimecodeInput(targetRaw);
+      if(isSigned){
         const sign = raw.startsWith('-') ? -1 : 1;
-        const delta = parseTimecodeInput(raw.slice(1));
-        if(delta !== null){
-          t = curSec + sign * delta;
+        if(parsed !== null){
+          t = curSec + sign * parsed;
           if(t < 0){ showToast('時間不能早於 00:00:00:00'); inp.remove(); el.textContent = origText; return; }
+        } else {
+          const info = parseTimecodeInput.inspect?.(targetRaw);
+          if(info && !info.ok && info.reason === 'range'){
+            showToast(info.message); inp.remove(); el.textContent = origText; return;
+          }
         }
+      } else if(parsed !== null) {
+        t = parsed;
       } else {
-        t = parseTimecodeInput(raw);
+        const info = parseTimecodeInput.inspect?.(targetRaw);
+        if(info && !info.ok && info.reason === 'range'){
+          showToast(info.message); inp.remove(); el.textContent = origText; return;
+        }
       }
       if(t !== null){ inp.remove(); el.textContent = origText; onCommit(t); return; }
     }

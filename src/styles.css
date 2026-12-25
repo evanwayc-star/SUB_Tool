@@ -1914,260 +1914,370 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .note-item.nt-selected{background:rgba(59,130,246,.20);outline:1px solid rgba(96,165,250,.45)}
 .note-item.nt-selected.nt-active{background:rgba(59,130,246,.28)}
 /* ==============================================================================
-   專業廣播音訊混音器面板 (Broadcast Studio Mixer — 統一 queue.html 深藍灰設計語彙)
+   專業廣播音訊混音器面板 (Broadcast Console Mixer)
    ============================================================================== */
 .mixer-panel{
-  min-width:min(340px,calc(100vw - 24px));width:auto;max-width:calc(100vw - 24px);max-height:86vh;overflow:hidden;
-  background:var(--panel);
+  --mx-sans:"Segoe UI Variable Text","Segoe UI","Noto Sans TC","Microsoft JhengHei","PingFang TC",system-ui,sans-serif;
+  --mx-mono:"Cascadia Mono","Consolas","SFMono-Regular",ui-monospace,monospace;
+  --mx-surface:#141822;
+  --mx-bay:#0c0f15;
+  --mx-strip:#171c27;
+  --mx-strip-hover:#1d2331;
+  --mx-thumb-h:22px;
+  min-width:min(360px,calc(100vw - 24px));width:auto;max-width:calc(100vw - 24px);max-height:86vh;overflow:hidden;
+  background:var(--mx-surface);
   border-radius:10px;
   box-shadow:var(--shadow);
+  font-family:var(--mx-sans);
 }
 .mixer-panel .fp-head{
-  background:var(--panel2);
-  border-bottom:1px solid var(--border);
-  padding:8px 12px;font-size:13px;color:var(--text);font-weight:650;
+  background:#191e2b;
+  border-bottom:1px solid rgba(255,255,255,0.08);
+  padding:8px 12px;font-size:13px;color:var(--text);font-weight:600;
 }
-.mixer-panel .fp-body{padding:10px 12px;overflow:auto;max-height:calc(86vh - 42px);box-sizing:border-box}
+.mixer-panel .fp-body{
+  padding:10px 12px 12px;overflow:auto;max-height:calc(86vh - 42px);box-sizing:border-box;
+  display:flex;flex-direction:column;gap:8px;
+}
+.mx-head-btn{
+  display:inline-flex;align-items:center;gap:5px;min-block-size:26px;padding:0 10px;margin-right:6px;
+  font-family:var(--mx-sans);font-size:12px;font-weight:500;white-space:nowrap;
+  color:#cbd5e1;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.12);border-radius:6px;cursor:pointer;
+}
+.mx-head-btn:hover{color:#fff;background:rgba(255,255,255,0.1);border-color:rgba(255,255,255,0.22)}
+.mx-head-btn:focus-visible{border-color:rgba(255,255,255,0.34);color:#fff}
 
-/* 工具列：精簡廣播台步進群組 */
-.mixer-toolbar{display:flex;gap:8px;margin-bottom:10px;align-items:center;flex-wrap:wrap}
-.mx-tool-group{
-  display:inline-flex;align-items:center;background:var(--bg);
-  border:1px solid var(--border);border-radius:6px;padding:2px;gap:2px;
+/* 頂部雙層精簡控台列（無巢狀邊框堆疊） */
+.mixer-console-deck{
+  display:flex;flex-direction:column;
+  background:#10141d;border:1px solid rgba(255,255,255,0.08);border-radius:8px;overflow:hidden;
 }
-.mx-tool-sep{width:1px;height:16px;background:var(--border2);margin:0 2px}
+
+/* 第一層：監聽路由與檢視開關 */
+.mixer-monitor-bar{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;
+  padding:6px 10px;border-bottom:1px solid rgba(255,255,255,0.07);
+}
+.mixer-monitor-bar[hidden]{display:none}
+.mx-mon-groups,.mx-mon-utils{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.mx-mon-label{
+  font-size:11px;font-weight:600;color:#8b9bb2;letter-spacing:.04em;white-space:nowrap;
+}
+.mx-mon-hint{font-size:11.5px;color:var(--text-dim)}
+.mx-mon-seg{
+  display:inline-flex;align-items:center;gap:2px;padding:2px;
+  background:#0a0d13;border:1px solid rgba(255,255,255,0.08);border-radius:6px;
+}
+.mx-mon-pill{
+  display:inline-flex;align-items:center;gap:5px;min-block-size:22px;padding:0 9px;
+  font-family:var(--mx-sans);font-size:11.5px;font-weight:500;
+  background:transparent;border:1px solid transparent;border-radius:4px;
+  color:#94a3b8;cursor:pointer;transition:background-color .14s ease,color .14s ease,border-color .14s ease;
+}
+.mx-mon-pill:hover{color:#f8fafc;background:rgba(255,255,255,0.07)}
+.mx-mon-pill:focus-visible{border-color:rgba(245,158,11,0.55);color:#fff}
+.mx-mon-pill.active{
+  background:rgba(245,158,11,0.18);border-color:rgba(245,158,11,0.48);color:#fef3c7;font-weight:600;
+}
+.mx-mon-pill.is-all:not(.active){color:#cbd5e1}
+.mx-mon-pill.is-muted{opacity:.78;color:#fca5a5;text-decoration:line-through}
+.mx-mon-dot{width:6px;height:6px;border-radius:50%;flex:none}
+.mx-mon-solo-badge{
+  font-size:11px;font-weight:600;padding:2px 7px;border-radius:4px;
+  background:rgba(234,179,8,0.16);border:1px solid rgba(234,179,8,0.42);color:#fde047;
+}
+.mx-mon-util{
+  min-block-size:24px;padding:0 8px;font-family:var(--mx-sans);font-size:11.5px;font-weight:500;
+  border-radius:5px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.1);
+  color:#94a3b8;cursor:pointer;transition:background-color .14s ease,border-color .14s ease,color .14s ease;
+}
+.mx-mon-util:hover{color:#f8fafc;background:rgba(255,255,255,0.09);border-color:rgba(255,255,255,0.2)}
+.mx-mon-util:focus-visible{border-color:rgba(56,189,248,0.55);color:#fff}
+.mx-mon-util.on,.mx-mon-util[aria-pressed="true"]{
+  background:rgba(56,189,248,0.16);border-color:rgba(56,189,248,0.48);color:#e0f2fe;
+}
+.mx-mon-util.mx-mon-mono.on,.mx-mon-util.mx-mon-mono[aria-pressed="true"]{
+  background:rgba(245,158,11,0.2);border-color:rgba(245,158,11,0.55);color:#fef3c7;
+}
+
+/* 第二層：專案匯出混音總線工具列 */
+.mixer-toolbar{
+  display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;
+  padding:6px 10px;background:rgba(255,255,255,0.015);
+}
+.mx-bus-scope-tag{
+  display:inline-flex;align-items:center;gap:5px;margin-right:2px;
+  font-size:11px;font-weight:600;color:#94a3b8;letter-spacing:.03em;white-space:nowrap;
+}
+.mx-scope-dot{width:6px;height:6px;border-radius:50%;background:var(--accent);opacity:.85;flex:none}
+.mx-tool-group{display:inline-flex;align-items:center;gap:4px}
+.mx-tool-sep{
+  display:inline-block;width:1px;height:14px;border-left:1px solid rgba(255,255,255,0.12);margin:0 2px;
+}
 .mx-tool-btn{
-  flex:0 0 auto;min-height:24px;line-height:1.2;padding:2px 9px;
-  font-family:inherit;font-size:12px;font-weight:600;
-  background:var(--panel2);border:1px solid transparent;color:var(--text);border-radius:4px;
+  flex:0 0 auto;min-block-size:24px;line-height:1.2;padding:0 9px;
+  font-family:var(--mx-sans);font-size:11.5px;font-weight:500;font-variant-numeric:tabular-nums;
+  background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.11);color:#e2e8f0;border-radius:5px;
   cursor:pointer;user-select:none;transition:background-color .14s ease,border-color .14s ease,color .14s ease;box-sizing:border-box;
 }
-.mx-tool-btn:hover{
-  background:var(--panel3);border-color:var(--border-strong);color:#ffffff;
-}
+.mx-tool-btn:hover{background:rgba(255,255,255,0.11);border-color:rgba(255,255,255,0.24);color:#ffffff}
+.mx-tool-btn:focus-visible{border-color:rgba(255,255,255,0.34);color:#fff}
 .mx-tool-btn:active{transform:scale(0.97)}
-.mx-tool-btn.on{
+.mx-tool-btn.on,.mx-tool-btn[aria-pressed="true"]{
   background:#dc2626 !important;color:#ffffff !important;border-color:#f87171 !important;
 }
 
-/* 廣播監聽群組切換列 */
-.mixer-monitor-bar{
-  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;
-  padding:6px 8px;margin-bottom:8px;background:var(--bg);border:1px solid var(--border);border-radius:7px;
+/* 通道條底板槽（深邃硬體控台凹槽） */
+.mixer-strips{
+  display:flex;gap:8px;align-items:stretch;overflow-x:auto;overflow-y:hidden;
+  padding:8px;background:var(--mx-bay);border:1px solid rgba(255,255,255,0.07);border-radius:8px;
 }
-.mixer-monitor-bar[hidden]{display:none}
-.mx-mon-groups,.mx-mon-utils{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
-.mx-mon-label{font-size:11px;font-weight:700;color:var(--text-dim);margin-right:2px;letter-spacing:.03em}
-.mx-mon-hint{font-size:11.5px;color:var(--text-dim)}
-.mx-mon-pill{
-  display:inline-flex;align-items:center;gap:5px;min-height:24px;padding:2px 8px;
-  background:var(--panel2);border:1px solid var(--border2);border-radius:999px;
-  color:var(--text-dim);font-size:11.5px;font-weight:600;cursor:pointer;
-}
-.mx-mon-pill:hover{color:#fff;border-color:var(--border-strong);background:var(--panel3)}
-.mx-mon-pill.active{
-  background:rgba(245,158,11,.22);border-color:#f59e0b;box-shadow:inset 0 0 0 1px rgba(245,158,11,.45);color:#fef3c7;
-}
-.mx-mon-pill.is-all:not(.active){border-color:rgba(148,163,184,.35);color:var(--text)}
-.mx-head-btn{display:inline-flex;align-items:center;gap:4px;min-height:24px;padding:2px 8px;margin-right:6px;font-size:12px;font-weight:600;color:var(--text-dim);background:var(--panel);border:1px solid var(--border2);border-radius:5px;cursor:pointer}
-.mx-head-btn:hover{color:#fff;background:var(--panel3);border-color:var(--border-strong)}
-.mx-bus-scope-tag{font-size:11px;font-weight:700;color:#fde68a;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.3);border-radius:4px;padding:2px 6px;letter-spacing:.02em}
-.mx-mon-subhint{font-size:11px;color:var(--text-dim);padding-left:4px}
-.mx-mon-pill.is-muted{opacity:.82;color:#fca5a5;border-color:rgba(248,113,113,.38);text-decoration:line-through}
-.mx-mon-dot{width:7px;height:7px;border-radius:50%;flex:none}
-.mx-mon-solo-badge{
-  font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px;
-  background:rgba(245,158,11,.2);border:1px solid rgba(245,158,11,.5);color:#fde68a;
-}
-.mx-mon-util{
-  min-height:24px;padding:2px 8px;font-size:11.5px;font-weight:600;border-radius:5px;
-  background:var(--panel2);border:1px solid var(--border2);color:var(--text-dim);cursor:pointer;
-}
-.mx-mon-util:hover{color:#fff;background:var(--panel3);border-color:var(--border-strong)}
-.mx-mon-util.on{background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.5);color:#bae6fd}
-.mx-mon-util.mx-mon-lfe:not(.on){background:rgba(239,68,68,.14);border-color:rgba(248,113,113,.45);color:#fecaca}
-.mx-mon-util.mx-mon-mono.on{background:rgba(245,158,11,.2);border-color:rgba(245,158,11,.6);color:#fde68a}
 
-/* 群組分區容器（Premiere Pro 風格精簡控台：單軌／雙軌群組自動上下堆疊表頭，消除橫向留白） */
+/* 群組分區容器（內斂廣播控台框線，監聽中以暖琥珀表頭識別，不發散霓虹光暈） */
 .mx-group-section{
   display:flex;flex-direction:column;gap:0;flex:0 0 auto;
-  padding:0;background:#1e2026;border:1px solid #323742;border-radius:6px;box-sizing:border-box;overflow:hidden;
+  padding:0;background:var(--mx-strip);border:1px solid rgba(255,255,255,0.09);border-radius:7px;
+  box-sizing:border-box;overflow:hidden;transition:border-color .15s ease;
 }
 .mx-group-section.is-monitored{
-  border-color:#f59e0b;
-  box-shadow:inset 0 0 0 1px rgba(245,158,11,.45),0 0 8px rgba(245,158,11,.14);
+  border-color:rgba(245,158,11,0.44);
 }
-.mx-group-section.is-muted{border-color:rgba(248,113,113,.65);box-shadow:none}
+.mx-group-section.is-muted{border-color:rgba(248,113,113,0.45)}
 .mx-group-head{
-  display:flex;align-items:center;justify-content:space-between;gap:4px;min-height:27px;padding:4px 6px;box-sizing:border-box;
-  background:#252830;border-bottom:1px solid #323742;
-  font-size:11px;white-space:nowrap;min-width:0;
+  display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:30px;padding:4px 7px;box-sizing:border-box;
+  background:#1c2230;border-bottom:1px solid rgba(255,255,255,0.08);
+  font-size:11.5px;white-space:nowrap;min-width:0;
 }
-.mx-grp-info{display:flex;align-items:center;gap:4px;min-width:0;flex:1}
+.mx-group-section.is-monitored .mx-group-head{
+  background:linear-gradient(to bottom,rgba(245,158,11,0.14),rgba(245,158,11,0.04));
+  border-bottom-color:rgba(245,158,11,0.22);
+}
+.mx-grp-info{display:flex;align-items:center;gap:5px;min-width:0;flex:1}
 .mx-grp-collapse{
-  width:15px;height:15px;padding:0;flex:none;display:inline-flex;align-items:center;justify-content:center;
-  background:transparent;border:0;border-radius:3px;color:var(--text-dim);cursor:pointer;font-size:10px;
+  width:16px;height:16px;padding:0;flex:none;display:inline-flex;align-items:center;justify-content:center;
+  background:transparent;border:0;border-radius:3px;color:#8b9bb2;cursor:pointer;font-size:10px;
 }
-.mx-grp-collapse:hover{color:#fff;background:rgba(255,255,255,.08)}
+.mx-grp-collapse:hover{color:#fff;background:rgba(255,255,255,0.1)}
 .mx-grp-dot{width:6px;height:6px;border-radius:50%;flex:none}
-.mx-grp-title{font-weight:700;color:#e5e7eb;min-width:0;max-width:140px;overflow:hidden;text-overflow:ellipsis}
+.mx-grp-title{
+  font-family:var(--mx-sans);font-weight:600;color:#f1f5f9;min-width:0;max-width:140px;
+  overflow:hidden;text-overflow:ellipsis;letter-spacing:.01em;
+}
+.mx-group-section:not(.is-monitored) .mx-grp-title{color:#94a3b8}
 .mx-grp-range{
-  font-size:9.5px;color:#9ca3af;font-family:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
-  padding:0 3px;border-radius:3px;background:#191b20;border:1px solid #323742;flex:none;
+  font-size:10px;font-weight:500;color:#8b9bb2;font-family:var(--mx-sans);font-variant-numeric:tabular-nums;
+  padding:1px 5px;border-radius:3px;background:rgba(0,0,0,0.28);border:1px solid rgba(255,255,255,0.07);flex:none;
 }
-.mx-grp-actions{margin-left:auto;display:inline-flex;align-items:center;gap:3px;flex:none}
-.mx-grp-ms{display:inline-flex;align-items:center;gap:2px}
-.mx-grp-actions .mx-btn{width:18px;height:17px;flex:none;font-size:9.5px;border-radius:3px}
+.mx-grp-actions{margin-left:auto;display:inline-flex;align-items:center;gap:4px;flex:none}
+.mx-grp-ms{display:inline-flex;align-items:center;gap:3px}
+.mx-grp-actions .mx-btn{width:20px;height:19px;min-height:19px;flex:none;font-size:10px;border-radius:3px}
 .mx-grp-vol{
-  display:inline-flex;align-items:center;justify-content:center;
-  font-size:10px;font-family:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;font-weight:600;
-  color:#38bdf8;padding:1px 4px;border-radius:3px;background:#191b20;border:1px solid #323742;cursor:ns-resize;line-height:1.3;
+  display:inline-flex;align-items:center;justify-content:center;min-height:19px;
+  font-size:10.5px;font-family:var(--mx-mono);font-weight:500;font-variant-numeric:tabular-nums;
+  color:#7dd3fc;padding:0 5px;border-radius:3px;background:#0d1118;border:1px solid rgba(255,255,255,0.09);cursor:ns-resize;line-height:1.2;
 }
-.mx-grp-vol:hover{color:#7dd3fc;border-color:#38bdf8}
+.mx-grp-vol:hover{color:#e0f2fe;border-color:rgba(56,189,248,0.55)}
 
-/* 單軌群組（Mono / HI / VI-N）：展開時隱藏重複的群組 M/S/0.0 dB，只留單列監聽表頭與 78px 單軌推子，與多聲道群組水平切齊 */
+/* 單軌與雙軌群組自適應切齊（每條通道 88px） */
 .mx-group-section.is-single-track:not(.is-collapsed){
-  width:80px;flex:0 0 80px;
+  width:90px;flex:0 0 90px;
 }
-.mx-group-section.is-single-track:not(.is-collapsed) .mx-group-head{
-  padding:4px 5px;
-}
-.mx-group-section.is-single-track:not(.is-collapsed) .mx-grp-info{
-  width:100%;gap:3px;font-size:10.5px;
-}
+.mx-group-section.is-single-track:not(.is-collapsed) .mx-group-head{padding:4px 6px}
+.mx-group-section.is-single-track:not(.is-collapsed) .mx-grp-info{width:100%;gap:4px;font-size:11px}
 .mx-group-section.is-single-track:not(.is-collapsed) .mx-grp-title{max-width:none;flex:1}
 .mx-group-section.is-single-track:not(.is-collapsed) .mx-grp-range,
 .mx-group-section.is-single-track:not(.is-collapsed) .mx-grp-actions{display:none}
 
-/* 雙軌群組（2.0-FM / 2.0-ME）：單列精簡表頭，與 5.1／7.1 等多軌群組推子水平完全切齊 */
 .mx-group-section.is-double-track:not(.is-collapsed){
-  width:158px;flex:0 0 158px;
+  width:178px;flex:0 0 178px;
 }
 .mx-group-section.is-double-track:not(.is-collapsed) .mx-grp-range{display:none}
-.mx-group-section.is-double-track:not(.is-collapsed) .mx-grp-title{max-width:66px}
+.mx-group-section.is-double-track:not(.is-collapsed) .mx-grp-title{max-width:74px}
 
 .mx-group-body{display:flex;gap:0;align-items:stretch;flex:1}
 .mx-group-collapsed-summary{
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
-  min-width:74px;min-height:92px;padding:6px;margin:4px;border-radius:4px;
-  background:#252830;border:1px dashed #3f4654;cursor:pointer;text-align:center;
+  min-width:84px;min-height:108px;padding:8px;margin:6px;border-radius:5px;
+  background:#1b2130;border:1px dashed rgba(255,255,255,0.16);cursor:pointer;text-align:center;
 }
-.mx-group-collapsed-summary:hover{border-color:var(--accent);background:#2d313b}
-.mx-grp-col-count{font-size:11px;font-weight:700;color:var(--text)}
+.mx-group-collapsed-summary:hover{border-color:var(--accent);background:#222a3d}
+.mx-grp-col-count{font-size:11.5px;font-weight:600;color:var(--text)}
 .mx-grp-col-hint{font-size:10px;color:var(--text-dim)}
-.mx-ch-tag{
-  font-size:9.5px;font-weight:700;color:#93c5fd;
-  background:rgba(56,189,248,.12);border:1px solid rgba(56,189,248,.28);
-  padding:0 3px;border-radius:3px;font-family:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;line-height:1.35;
-}
 
-/* 通道條底板卡匣槽（深炭黑 Premiere 控台底板） */
-.mixer-strips{
-  display:flex;gap:5px;align-items:stretch;overflow-x:auto;overflow-y:hidden;
-  padding:5px;background:#14161b;border:1px solid #2b303a;border-radius:7px;
-}
-
-/* 單條 Premiere Pro 風格音軌條（極簡 1px 豎線分隔、無多餘外框） */
+/* 單條廣播級通道條（88px 等寬對齊、乾淨 1px 豎線分隔） */
 .mx-strip{
-  width:78px;
-  flex:0 0 78px;
-  display:flex;
-  flex-direction:column;
-  align-items:stretch;
-  gap:4px;
-  padding:6px 5px 6px;
-  background:#1f2128;
-  border:0;
-  border-right:1px solid #2f3440;
-  border-radius:0;
-  box-sizing:border-box;
-  user-select:none;
-  position:relative;
+  width:88px;flex:0 0 88px;
+  display:flex;flex-direction:column;align-items:stretch;
+  gap:5px;padding:7px 6px 6px;
+  background:var(--mx-strip);
+  border:0;border-right:1px solid rgba(255,255,255,0.06);border-radius:0;
+  box-sizing:border-box;user-select:none;position:relative;
   transition:background-color .14s ease;
 }
 .mx-group-body .mx-strip:last-child{border-right:0}
-.mx-strip:hover{background:#242730}
-.mx-strip.is-muted{background:rgba(127,29,29,.12)}
-.mx-strip.is-muted .mx-fader-track{opacity:0.35;filter:grayscale(0.9)}
+.mx-strip:hover{background:var(--mx-strip-hover)}
+.mx-strip.is-muted{background:rgba(127,29,29,0.12)}
+.mx-strip.is-muted .mx-fader-track{opacity:0.4;filter:grayscale(0.85)}
 .mx-strip.is-muted .mx-fader-val{color:#fca5a5}
 
-/* Premiere 風格按鈕列 M / S（置頂極簡平面鈕） */
-.mx-btns-row{order:1;width:100%;display:flex;gap:4px;justify-content:center;padding:0 2px;box-sizing:border-box}
+/* M / S 雙欄對齊鍵（未監聽群組隱藏 S 時保留對稱空位，避免 M 異常拉寬） */
+.mx-btns-row{
+  order:1;width:100%;display:grid;grid-template-columns:1fr 1fr;gap:4px;box-sizing:border-box;
+}
 .mx-btn{
-  flex:1;height:19px;min-height:19px;line-height:1;display:inline-flex;align-items:center;justify-content:center;
-  background:transparent;border:1px solid #353b47;border-radius:3px;
-  font-size:10.5px;font-weight:700;color:#b4bcc9;cursor:pointer;
+  width:100%;height:21px;min-height:21px;line-height:1;display:inline-flex;align-items:center;justify-content:center;
+  background:#11151f;border:1px solid rgba(255,255,255,0.11);border-radius:4px;
+  font-family:var(--mx-sans);font-size:10.5px;font-weight:600;color:#94a3b8;cursor:pointer;
   text-align:center;padding:0;transition:background-color .12s ease,border-color .12s ease,color .12s ease;
 }
-.mx-btn:hover:not(:disabled){color:#ffffff;background:#2f3440;border-color:#525b6e}
+.mx-btn-slot{
+  display:block;width:100%;height:21px;border-radius:4px;
+  background:rgba(0,0,0,0.16);border:1px solid rgba(255,255,255,0.03);box-sizing:border-box;
+}
+.mx-btn:hover:not(:disabled){color:#ffffff;background:#252d3e;border-color:rgba(255,255,255,0.24)}
+.mx-btn:focus-visible{border-color:rgba(255,255,255,0.36);color:#fff}
 .mx-btn:disabled{opacity:.38;cursor:not-allowed}
 .mx-mute.on{background:#dc2626 !important;color:#ffffff !important;border-color:#f87171 !important;box-shadow:none !important}
 .mx-solo.on{background:#eab308 !important;color:#111318 !important;border-color:#fde047 !important;box-shadow:none !important}
 
-/* 推子與電平主區域（Premiere 高瘦比例） */
-.mx-meter-fader-area{order:2;display:flex;align-items:stretch;width:100%;height:clamp(168px,28dvh,228px);margin:2px 0;gap:3px;position:relative}
+/* 推子與 LED 電平主核心 */
+.mx-meter-fader-area{
+  order:2;display:flex;align-items:stretch;width:100%;height:clamp(176px,29dvh,232px);
+  margin:2px 0;gap:4px;position:relative;
+}
 
-/* 左側 Premiere 風格垂直推子（細刻度尺＋直立空心白線推桿帽） */
-.mx-fader-column{width:33px;flex:0 0 33px;display:flex;align-items:stretch;position:relative;box-sizing:border-box}
+/* 左側：精雕垂直推子（零重疊刻度尺＋立體凹槽＋金屬推桿帽） */
+.mx-fader-column{
+  width:40px;flex:0 0 40px;display:flex;align-items:stretch;position:relative;box-sizing:border-box;
+}
 .mx-fader-scale{
-  display:flex;flex-direction:column;justify-content:space-between;
-  font-size:8.5px;color:#9ca3af;font-family:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
-  line-height:1;padding:2px 3px 2px 0;width:17px;text-align:right;user-select:none;flex-shrink:0;box-sizing:border-box;
+  position:relative;width:19px;flex-shrink:0;
+  font-size:8.5px;font-weight:500;color:#7e8ea6;font-family:var(--mx-sans);font-variant-numeric:tabular-nums;
+  line-height:1;user-select:none;pointer-events:none;box-sizing:border-box;
 }
-.mx-fader-scale .unity{color:#e5e7eb;font-weight:700}
-.mx-fader-track{flex:1;position:relative;display:flex;justify-content:center;align-items:stretch;touch-action:none}
+.mx-fader-scale span{position:absolute;right:4px;transform:translateY(-50%);white-space:nowrap}
+.mx-fader-scale .mx-fs-top{top:calc(var(--mx-thumb-h) / 2)}
+.mx-fader-scale .mx-fs-unity{
+  top:calc(var(--mx-thumb-h) / 2 + 0.75 * (100% - var(--mx-thumb-h)));
+  color:#e2e8f0;font-weight:600;
+}
+.mx-fader-scale .mx-fs-bot{top:calc(100% - var(--mx-thumb-h) / 2)}
+.mx-fader-track{
+  flex:1;position:relative;display:flex;justify-content:center;align-items:stretch;touch-action:none;
+}
+.mx-fader-ticks{
+  position:absolute;top:calc(var(--mx-thumb-h) / 2);bottom:calc(var(--mx-thumb-h) / 2);
+  left:0;width:3px;pointer-events:none;
+  background:repeating-linear-gradient(
+    to bottom,
+    rgba(148,163,184,0.3) 0px,rgba(148,163,184,0.3) 1px,
+    transparent 1px,transparent 14px
+  );
+}
 .mx-fader-slot{
-  position:absolute;top:3px;bottom:3px;left:calc(50% - 1px);width:2px;
-  background:#0d0e12;border-right:1px solid #353a46;border-radius:1px;
+  position:absolute;top:calc(var(--mx-thumb-h) / 2);bottom:calc(var(--mx-thumb-h) / 2);
+  left:50%;transform:translateX(-50%);width:4px;
+  background:#090b10;border:1px solid rgba(255,255,255,0.08);border-radius:999px;overflow:hidden;
+  box-shadow:inset 0 1px 3px rgba(0,0,0,0.85);
 }
-.mx-fader-track::before{
-  content:"";position:absolute;top:6px;bottom:6px;left:1px;right:1px;pointer-events:none;
-  background:repeating-linear-gradient(to bottom,rgba(156,163,175,.32) 0px,rgba(156,163,175,.32) 1px,transparent 1px,transparent 12px);
+.mx-fader-fill{
+  position:absolute;left:0;right:0;bottom:0;height:var(--fader-pct,25%);
+  background:linear-gradient(to top,rgba(56,189,248,0.42),rgba(245,158,11,0.58));
+  pointer-events:none;
+}
+.mx-strip.is-unmonitored .mx-fader-fill{
+  background:rgba(148,163,184,0.32);
 }
 .mx-unity-mark{
-  position:absolute;top:50%;left:0;right:0;height:1px;
-  background:rgba(245,158,11,.65);pointer-events:none;z-index:2;
+  position:absolute;
+  top:calc(var(--mx-thumb-h) / 2 + 0.75 * (100% - var(--mx-thumb-h)));
+  left:0;right:0;height:1px;transform:translateY(-50%);
+  background:linear-gradient(to right,rgba(245,158,11,0.85) 0%,rgba(245,158,11,0.85) 28%,transparent 28%,transparent 72%,rgba(245,158,11,0.65) 72%,rgba(245,158,11,0.65) 100%);
+  pointer-events:none;z-index:2;
 }
 .mx-fader{
   -webkit-appearance:none;appearance:none;position:absolute;inset:0;
-  width:100%;height:100%;margin:0;background:transparent;
+  width:100%;height:100%;margin:0;padding:0;border:0;background:transparent;
   writing-mode:vertical-lr;direction:rtl;cursor:ns-resize;touch-action:none;z-index:5;
 }
+.mx-fader:focus-visible::-webkit-slider-thumb{border-color:rgba(245,158,11,0.85)}
 .mx-fader::-webkit-slider-runnable-track{background:transparent;border:0}
 .mx-fader::-webkit-slider-thumb{
-  -webkit-appearance:none;appearance:none;width:11px;height:20px;border-radius:2px;
-  background:linear-gradient(to bottom,#262932 0%,#262932 44%,#f8fafc 44%,#f8fafc 56%,#262932 56%,#262932 100%);
-  border:1.5px solid #cbd5e1;
-  box-shadow:0 1px 4px rgba(0,0,0,0.85);
+  -webkit-appearance:none;appearance:none;width:13px;height:var(--mx-thumb-h);border-radius:3px;
+  background:linear-gradient(
+    to bottom,
+    #4b5568 0%,
+    #323949 16%,
+    #252b38 45%,
+    #f8fafc 45%,
+    #f8fafc 55%,
+    #1f2430 55%,
+    #2a3140 86%,
+    #181c26 100%
+  );
+  border:1px solid rgba(226,232,240,0.42);
+  box-shadow:0 2px 5px rgba(0,0,0,0.75),inset 0 1px 0 rgba(255,255,255,0.22);
   cursor:ns-resize;position:relative;
 }
+.mx-fader:hover::-webkit-slider-thumb{
+  border-color:rgba(248,250,252,0.72);
+  background:linear-gradient(
+    to bottom,
+    #57637a 0%,
+    #3a4356 16%,
+    #2c3342 45%,
+    #fbbf24 45%,
+    #fbbf24 55%,
+    #232936 55%,
+    #313a4b 86%,
+    #1b202b 100%
+  );
+}
+.mx-fader::-moz-range-track{background:transparent;border:0}
+.mx-fader::-moz-range-thumb{
+  width:13px;height:var(--mx-thumb-h);border-radius:3px;
+  background:linear-gradient(
+    to bottom,
+    #4b5568 0%,#323949 16%,#252b38 45%,#f8fafc 45%,#f8fafc 55%,#1f2430 55%,#2a3140 86%,#181c26 100%
+  );
+  border:1px solid rgba(226,232,240,0.42);
+  box-shadow:0 2px 5px rgba(0,0,0,0.75);
+  cursor:ns-resize;
+}
 
-/* 右側 Premiere 純黑 LED 電平柱＋精細刻度 */
+/* 右側：硬體分段 LED 電平表＋精準刻度線 */
 .mx-meter-column{
   flex:1;display:flex;flex-direction:column;align-items:stretch;position:relative;box-sizing:border-box;min-width:0;
 }
-.mx-clip-indicators{position:relative;display:flex;height:5px;margin-bottom:2px;padding:0;border:0;background:transparent;cursor:pointer;width:13px}
+.mx-clip-indicators{
+  position:relative;display:flex;height:5px;margin-bottom:2px;padding:0;border:0;
+  background:transparent;cursor:pointer;width:12px;
+}
 .mx-clip-indicators::before{content:"";position:absolute;inset:-8px -4px}
+.mx-clip-indicators:focus-visible .mx-clip-led{border-color:rgba(248,113,113,0.75)}
 .mx-clip-led{
-  width:100%;height:5px;border-radius:1px;background:#0a0b0e;border:1px solid #2f3440;
+  width:100%;height:5px;border-radius:1.5px;background:#0a0d13;border:1px solid rgba(255,255,255,0.12);
   transition:background-color .12s ease,border-color .12s ease;
 }
-.mx-clip-led.clip{background:#ef4444 !important;border-color:#fca5a5 !important}
+.mx-clip-led.clip{
+  background:#ef4444 !important;border-color:#fca5a5 !important;
+  box-shadow:0 0 6px rgba(239,68,68,0.55);
+}
 .mx-dual-meter,
 .mx-single-meter{
-  position:absolute;top:7px;bottom:0;left:0;width:13px;
+  position:absolute;top:7px;bottom:0;left:0;width:12px;
   display:flex;
-  background:#000000;border:1px solid #2b303a;border-radius:1px;padding:1px;box-sizing:border-box;overflow:hidden;
+  background:#080a0f;border:1px solid rgba(255,255,255,0.1);border-radius:2px;padding:1px;box-sizing:border-box;overflow:hidden;
 }
 .mx-channel-meter{
-  width:100%;height:100%;position:relative;background:#000000;overflow:hidden;border-radius:0;
+  width:100%;height:100%;position:relative;background:#090b10;overflow:hidden;border-radius:1px;
 }
 .mx-bar-bg{
   position:absolute;inset:0;
   background:
-    repeating-linear-gradient(to top, rgba(0,0,0,0.42) 0px, rgba(0,0,0,0.42) 1px, transparent 1px, transparent 3px),
+    repeating-linear-gradient(to top,rgba(8,10,15,0.55) 0px,rgba(8,10,15,0.55) 1px,transparent 1px,transparent 3px),
     linear-gradient(to top,
-      #16a34a 0%,
+      #15803d 0%,
       #22c55e 52%,
       #84cc16 68%,
       #eab308 80%,
@@ -2176,80 +2286,104 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
       #dc2626 100%
     );
 }
-/* 未在目前監聽中的群組或靜音軌：電平表仍保留高低起伏動態，但改以灰色顯示以區分實際監聽聲音 */
+/* 未在目前監聽中的群組或靜音軌：灰階 LED 區分實際監聽聲音 */
 .mx-strip.is-unmonitored .mx-bar-bg{
   background:
-    repeating-linear-gradient(to top, rgba(0,0,0,0.42) 0px, rgba(0,0,0,0.42) 1px, transparent 1px, transparent 3px),
+    repeating-linear-gradient(to top,rgba(8,10,15,0.55) 0px,rgba(8,10,15,0.55) 1px,transparent 1px,transparent 3px),
     linear-gradient(to top,
-      #3f4b5b 0%,
-      #64748b 52%,
-      #7e8fa6 70%,
+      #334155 0%,
+      #475569 52%,
+      #64748b 70%,
       #94a3b8 85%,
       #cbd5e1 100%
     );
 }
-.mx-strip.is-unmonitored .mx-peak{background:#94a3b8;opacity:0.75}
-.mx-strip.is-unmonitored .mx-meter-val{color:#94a3b8}
-.mx-mask{position:absolute;top:0;left:0;right:0;height:100%;background:#000000}
+.mx-strip.is-unmonitored .mx-peak{background:#94a3b8}
+.mx-strip.is-unmonitored .mx-meter-val:not(.is-silent){color:#94a3b8}
+/* 未點亮區使用 100% 不透明深色 LED 格紋，完全遮蔽底層色條且靜音時仍保有硬體質感 */
+.mx-mask{
+  position:absolute;top:0;left:0;right:0;height:100%;
+  background:
+    repeating-linear-gradient(to top,#151a24 0px,#151a24 2px,#080a0f 2px,#080a0f 3px);
+}
 .mx-peak{
   position:absolute;left:0;right:0;bottom:0;height:2px;
-  background:#facc15;opacity:0.95;z-index:3;
+  background:#fde047;opacity:0;z-index:3;transition:opacity .12s ease;
 }
+.mx-peak.is-active{opacity:0.95}
 .mx-meter-scale{
   /* 對齊電平柱內緣（外框 1px + padding 1px），每個 dB 依音柱同一比例定位。 */
-  position:absolute;top:9px;bottom:2px;right:0;width:18px;
-  font-size:8.5px;color:#9ca3af;
-  font-family:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
-  line-height:1;user-select:none;pointer-events:none;text-align:right;box-sizing:border-box;
+  position:absolute;top:9px;bottom:2px;left:13px;right:0;
+  font-size:8.5px;font-weight:500;color:#7e8ea6;
+  font-family:var(--mx-sans);font-variant-numeric:tabular-nums;
+  line-height:1;user-select:none;pointer-events:none;box-sizing:border-box;
 }
-.mx-meter-scale span{position:absolute;right:0;transform:translateY(-50%)}
-.mx-meter-scale .unity{color:#e5e7eb;font-weight:700}
+.mx-meter-scale span{
+  position:absolute;left:0;right:0;transform:translateY(-50%);
+  display:flex;align-items:center;justify-content:flex-end;gap:2px;
+}
+.mx-meter-scale span::before{
+  content:"";position:absolute;left:0;top:50%;width:3px;height:1px;background:rgba(148,163,184,0.32);
+}
+.mx-meter-scale .unity{color:#e2e8f0;font-weight:600}
+.mx-meter-scale .unity::before{background:rgba(226,232,240,0.6)}
 
-/* 底部數值讀數區（Premiere 標誌性亮藍增益數值＋峰值） */
+/* 底部數值讀數區（內嵌數位螢幕＋動態峰值） */
 .mx-readout-box{
-  order:3;width:100%;display:flex;flex-direction:column;gap:2px;margin-top:2px;
+  order:3;width:100%;display:flex;flex-direction:column;gap:3px;margin-top:2px;
   box-sizing:border-box;
 }
-.mx-meter-val{
-  order:2;width:100%;height:15px;display:flex;align-items:center;justify-content:center;
-  font-family:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
-  font-size:9px;font-weight:600;color:#4ade80;font-variant-numeric:tabular-nums;
-  background:transparent;border:0;border-radius:2px;
-  user-select:none;box-sizing:border-box;white-space:nowrap;opacity:.88;
-}
-.mx-meter-val.is-over{
-  color:#fecaca !important;
-  background:rgba(239,68,68,.24) !important;
-  opacity:1;
-}
 .mx-fader-val{
-  order:1;width:100%;min-height:19px;height:19px;padding:0 2px;display:flex;align-items:center;justify-content:center;
-  font-family:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
-  font-size:11px;font-weight:700;font-variant-numeric:tabular-nums;color:#38bdf8;
-  background:transparent;border:1px solid transparent;border-radius:3px;
+  order:1;width:100%;min-height:21px;height:21px;padding:0 3px;display:flex;align-items:center;justify-content:center;
+  font-family:var(--mx-mono);font-size:10.5px;font-weight:600;font-variant-numeric:tabular-nums;color:#60a5fa;
+  background:#0d1118;border:1px solid rgba(255,255,255,0.08);border-radius:4px;
   cursor:pointer;user-select:none;transition:background-color .14s ease,border-color .12s ease,color .12s ease;box-sizing:border-box;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
+.mx-fader-val:hover{
+  background:#151c29;border-color:rgba(245,158,11,0.55);color:#f8fafc;
+}
+.mx-fader-val:focus-visible{border-color:rgba(245,158,11,0.6);color:#f8fafc}
+.mx-meter-val{
+  order:2;width:100%;height:14px;display:flex;align-items:center;justify-content:center;
+  font-family:var(--mx-mono);font-size:9.5px;font-weight:500;color:#4ade80;font-variant-numeric:tabular-nums;
+  background:transparent;border:0;border-radius:3px;
+  user-select:none;box-sizing:border-box;white-space:nowrap;
+}
+.mx-meter-val.is-silent{color:#64748b}
+.mx-meter-val.is-over{
+  color:#fecaca !important;
+  background:rgba(239,68,68,0.24) !important;
+  font-weight:600;
+}
 
-/* 底部軌道識別區（對齊 Premiere 底部 A1 / 聲道標記與細底線） */
+/* 底部軌道銘牌（沉穩暗色底座＋俐落聲道標記） */
 .mx-strip-head{
-  order:4;width:100%;display:flex;align-items:center;justify-content:center;flex-wrap:wrap;
-  gap:2px 4px;padding:4px 0 2px;border-top:1px solid #2b303a;border-bottom:1px solid #404856;min-height:18px;
+  order:4;width:calc(100% + 12px);margin:2px -6px -6px;padding:5px 6px;
+  display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:3px 4px;
+  background:rgba(8,10,16,0.45);border-top:1px solid rgba(255,255,255,0.07);min-height:24px;box-sizing:border-box;
 }
 .mx-bus-label{
-  font-size:10.5px;font-weight:700;color:#e5e7eb;
-  background:transparent;border:0;padding:0;line-height:1.25;
+  font-family:var(--mx-sans);font-size:11px;font-weight:600;color:#e2e8f0;font-variant-numeric:tabular-nums;
+  background:transparent;border:0;padding:0;line-height:1.2;
 }
-.mx-bus-name{flex:1 1 100%;text-align:center;font-size:9.5px;color:#9ca3af;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2}
+.mx-ch-tag{
+  font-family:var(--mx-sans);font-size:9.5px;font-weight:600;color:#cbd5e1;
+  background:rgba(148,163,184,0.14);border:1px solid rgba(148,163,184,0.24);
+  padding:1px 4px;border-radius:3px;line-height:1.2;letter-spacing:.02em;
+}
+.mx-ch-tag.is-lfe{
+  color:#fde68a;background:rgba(245,158,11,0.14);border-color:rgba(245,158,11,0.32);
+}
+.mx-bus-name{
+  flex:1 1 100%;text-align:center;font-size:9.5px;color:#8b9bb2;max-width:100%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.2;
+}
 .mx-bus-name:empty,.mx-bus-name.is-default-name{display:none}
-.mx-fader-val:hover{
-  background:var(--panel3);border-color:var(--accent);color:#ffffff;
-}
 .mx-fader-inline-input{
-  width:100%;height:100%;background:var(--bg);border:1px solid var(--accent);
-  border-radius:3px;color:var(--accent-hover);
-  font-family:"JetBrains Mono","Cascadia Mono",ui-monospace,Consolas,monospace;
-  font-size:11px;font-weight:700;text-align:center;outline:none;padding:0;margin:0;
+  width:100%;height:100%;background:#090c12;border:1px solid var(--accent);
+  border-radius:3px;color:#fef3c7;
+  font-family:var(--mx-mono);font-size:10.5px;font-weight:600;text-align:center;outline:none;padding:0;margin:0;
   box-sizing:border-box;
 }
 
@@ -2269,24 +2403,23 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .tl-sel-info.sel-one{background:rgba(240,200,0,.28);color:var(--text)}
 .tl-sel-info.sel-multi{background:rgba(240,100,140,.22);color:var(--text)}
 /* 調整面板 */
+#shiftPanel{width:396px;max-width:calc(100vw - 24px)}
 .float-panel .shift-body{padding:12px;display:flex;flex-direction:column;gap:8px}
 .shift-label{font-size:12px;color:var(--text-dim);font-weight:650}
-.shift-body select{width:100%;font-size:14px;padding:6px}
-.shift-row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-.shift-row button{font-size:14px;padding:6px 12px}
-#tcShiftInput,#durAdjTcInput{width:130px;font-family:"更紗黑體","Segoe UI Variable","Consolas",monospace;font-size:15px;text-align:center;letter-spacing:1px;padding:6px 8px}
-.shift-tabs{display:flex;gap:4px}
-.shift-tab{flex:1;font-size:13px;padding:6px 8px;justify-content:center;min-height:32px}
+.shift-body select{width:100%;font-size:13px;padding:6px 8px;height:34px;box-sizing:border-box}
+.shift-row{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}
+.shift-row button{flex:1 1 0;min-width:0;height:34px;font-size:13px;padding:0 10px;justify-content:center;white-space:nowrap}
+#tcShiftInput,#durAdjTcInput{flex:0 0 136px;width:136px;height:34px;box-sizing:border-box;font-family:"更紗黑體","JetBrains Mono","Segoe UI Variable","Consolas",monospace;font-variant-numeric:tabular-nums;font-size:15px;text-align:center;letter-spacing:.8px;padding:6px 8px}
+#tcShiftInput[aria-invalid="true"],#durAdjTcInput[aria-invalid="true"],.tc-edit[aria-invalid="true"],.nt-te[aria-invalid="true"],.dlg-tc-input[aria-invalid="true"]{border-color:#f87171 !important;box-shadow:0 0 0 1px rgba(248,113,113,0.45)}
+.shift-pct-wrap{display:flex;align-items:center;gap:6px;flex:0 0 136px;width:136px}
+#durAdjPctInput{flex:1 1 0;min-width:0;height:34px;box-sizing:border-box;font-size:14px;font-variant-numeric:tabular-nums;text-align:center;padding:6px 8px}
+.shift-pct-unit{font-size:13px;color:var(--text-dim);flex-shrink:0}
+.shift-tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.shift-tab{font-size:13px;padding:6px 8px;justify-content:center;min-height:32px}
 .shift-tab.active{background:var(--accent);color:#1b1b1d;border-color:var(--accent-d)}
 .shift-page{display:flex;flex-direction:column;gap:6px}
-.speech-align-page{gap:8px;padding-top:2px}
-.speech-align-rules{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--text-dim);flex-wrap:wrap}
-.speech-align-rules label{display:inline-flex;align-items:center;gap:3px;white-space:nowrap}
-.speech-align-rules input[type="number"]{width:38px;padding:3px 4px;background:var(--panel2);border:1px solid var(--border2);color:var(--text);border-radius:3px;font-size:12px;text-align:center;-moz-appearance:textfield}
-.speech-align-rules input[type="number"]::-webkit-inner-spin-button{display:none}
-.speech-io-check{font-size:12px;margin:2px 0}
-.speech-align-act-row{justify-content:flex-end}
-.speech-align-btn{width:100%;justify-content:center;padding:7px 12px;font-size:13px}
+.shift-hint{margin:0;font-size:11px;color:var(--text-dim);line-height:1.4;min-height:16px}
+.shift-hint.is-error{color:#fca5a5}
 /* 軌道拖曳重排 */
 .tl-gtrack .drag-handle{cursor:grab;color:var(--text-dim);font-size:14px;min-width:24px;min-height:24px;display:inline-flex;align-items:center;justify-content:center;padding:0;user-select:none;opacity:0;flex-shrink:0;text-align:center}
 .tl-gtrack:hover .drag-handle{opacity:.6}

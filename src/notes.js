@@ -396,6 +396,10 @@ function renderNotes(){
         const returnToField=restoreFocus&&document.activeElement===inp&&owner.current();
         if(commit){
           const t=parseTimecodeInput(inp.value);
+          if(t===null){
+            const info=parseTimecodeInput.inspect?.(inp.value);
+            if(info && !info.ok && info.reason==='range') showToast(info.message);
+          }
           const noteCat=normalizeNoteCategory(n.category);
           if(t!==null && findNoteAtTime(t, State.fps || 24, noteCat, { exclude: n })){
             showToast(`該時間點已有「${getNoteCategoryMeta(noteCat).label}」備註，同時間點不可有重複類別`);

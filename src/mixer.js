@@ -348,11 +348,15 @@ function renderMonitorBar(){
 
   const label = document.createElement('span');
   label.className = 'mx-mon-label';
-  label.textContent = '監聽（僅預覽）';
+  label.textContent = '監聽';
   label.title = '切換預覽耳機／喇叭監聽的音軌群組，不影響匯出交付；按住 Ctrl 點選可多組疊聽';
   pillsWrap.appendChild(label);
 
   if(groups.length){
+    const seg = document.createElement('div');
+    seg.className = 'mx-mon-seg';
+    seg.setAttribute('role', 'group');
+    seg.setAttribute('aria-label', '監聽群組選擇（Ctrl+點選可疊聽）');
     for(const group of groups){
       const id = String(group.id || '');
       const name = formatAudioGroupName(group);
@@ -363,13 +367,13 @@ function renderMonitorBar(){
       btn.className = `mini mx-mon-pill${monitor.mode === 'group' && selectedIds.has(id) ? ' active' : ''}${monitor.mode === 'all' ? ' is-all' : ''}${group.muted ? ' is-muted' : ''}`;
       btn.dataset.monitorGroupId = id;
       btn.setAttribute('aria-pressed', String(isSelected));
-      btn.title = `${name}（點選切換監聽；Ctrl+點選可多組疊聽如 ME + VI-N）`;
+      btn.title = `${name}（點選切換監聽；Ctrl+點選可多組疊聽）`;
       const dotColor = langInfo?.color || '#f59e0b';
       btn.innerHTML = `<span class="mx-mon-dot" style="background:${dotColor}" aria-hidden="true"></span><span>${escapeHTML(name)}</span>`;
       btn.onclick = (e) => {
         selectMonitorGroup(id, { toggleLayer: !!(e.ctrlKey || e.metaKey) });
       };
-      pillsWrap.appendChild(btn);
+      seg.appendChild(btn);
     }
 
     const allBtn = document.createElement('button');
@@ -385,7 +389,8 @@ function renderMonitorBar(){
       showToast('監聽模式：全部音軌群組');
       notifyMonitorChange('mode', 'all');
     };
-    pillsWrap.appendChild(allBtn);
+    seg.appendChild(allBtn);
+    pillsWrap.appendChild(seg);
   }else{
     const hint = document.createElement('span');
     hint.className = 'mx-mon-hint';
@@ -393,17 +398,10 @@ function renderMonitorBar(){
     pillsWrap.appendChild(hint);
   }
 
-  if(groups.length > 1){
-    const subHint = document.createElement('span');
-    subHint.className = 'mx-mon-subhint';
-    subHint.textContent = 'Ctrl+點選疊聽';
-    pillsWrap.appendChild(subHint);
-  }
-
   if(anyBusSolo || anyGroupSolo){
     const badge = document.createElement('span');
     badge.className = 'mx-mon-solo-badge';
-    badge.textContent = anyBusSolo ? '單軌獨奏中' : '群組獨奏中';
+    badge.textContent = anyBusSolo ? '單軌獨奏' : '群組獨奏';
     badge.title = '獨奏優先於監聽群組切換；保留該軌原聲像位置';
     pillsWrap.appendChild(badge);
   }
@@ -518,24 +516,29 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
   strip.dataset.busId=String(bus.id||'');
 
   const isDefaultName = name === label || name === `音訊軌 ${index + 1}`;
+  const faderPct = Math.max(0, Math.min(100, volume / 4)).toFixed(2);
+  const isLfeTag = String(channelTag).toUpperCase() === 'LFE';
   strip.innerHTML=
     `<div class="mx-strip-head">`+
       `<span class="mx-bus-label">${label}</span>`+
-      (channelTag ? `<span class="mx-ch-tag" title="群組聲道位置">${escapeHTML(channelTag)}</span>` : '')+
+      (channelTag ? `<span class="mx-ch-tag${isLfeTag ? ' is-lfe' : ''}" title="群組聲道位置">${escapeHTML(channelTag)}</span>` : '')+
       `<span class="mx-bus-name${isDefaultName ? ' is-default-name' : ''}" title="${escapeHTML(name)}">${escapeHTML(name!==label?name:'')}</span>`+
     `</div>`+
     `<div class="mx-btns-row">`+
       `<button type="button" class="mx-btn mx-mute ${bus.muted?'on':''}" aria-pressed="${!!bus.muted}" title="${bus.muted?'取消靜音':'靜音'} ${label}（同時套用至匯出）">M</button>`+
-      (allowSolo ? `<button type="button" class="mx-btn mx-solo ${bus.solo?'on':''}" aria-pressed="${!!bus.solo}" title="${bus.solo?'取消獨奏':'獨奏'} ${label}">S</button>` : '')+
+      (allowSolo
+        ? `<button type="button" class="mx-btn mx-solo ${bus.solo?'on':''}" aria-pressed="${!!bus.solo}" title="${bus.solo?'取消獨奏':'獨奏'} ${label}">S</button>`
+        : `<span class="mx-btn-slot" aria-hidden="true"></span>`)+
     `</div>`+
     `<div class="mx-meter-fader-area">`+
       `<div class="mx-fader-column">`+
-        `<div class="mx-scale mx-fader-scale" style="position:relative">`+
-          `<span>+12</span><span class="unity" style="position:absolute;top:75%;right:0;transform:translateY(-50%)">0</span><span>-∞</span>`+
+        `<div class="mx-scale mx-fader-scale">`+
+          `<span class="mx-fs-top">+12</span><span class="unity mx-fs-unity">0</span><span class="mx-fs-bot">-∞</span>`+
         `</div>`+
-        `<div class="mx-fader-track">`+
-          `<div class="mx-fader-slot"></div>`+
-          `<div class="mx-unity-mark" style="top:calc(75% - 2px)" title="0 dB 基準線"></div>`+
+        `<div class="mx-fader-track" style="--fader-pct:${faderPct}%">`+
+          `<div class="mx-fader-ticks" aria-hidden="true"></div>`+
+          `<div class="mx-fader-slot"><div class="mx-fader-fill"></div></div>`+
+          `<div class="mx-unity-mark" title="0 dB 基準線"></div>`+
           `<input class="mx-fader" type="range" min="0" max="400" step="any" value="${volume}" aria-label="${label} 音量推子" aria-valuetext="${faderDb}" title="音量 ${volume}% (${faderDb}，雙擊設為 0 dB)">`+
         `</div>`+
       `</div>`+
@@ -556,17 +559,19 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
       `</div>`+
     `</div>`+
     `<div class="mx-readout-box mx-readout-row">`+
-      `<div class="mx-meter-val" title="即時動態峰值電平">-∞</div>`+
+      `<div class="mx-meter-val is-silent" title="即時動態峰值電平">-∞</div>`+
       `<button type="button" class="mx-fader-val" aria-label="${label} 目標分貝 ${faderDb}" title="點擊輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2；滾輪微調，雙擊回 0 dB">${faderDb}</button>`+
     `</div>`;
 
   // 1. 綁定推子
   const fader=strip.querySelector('.mx-fader');
+  const faderTrack=strip.querySelector('.mx-fader-track');
   const faderValEl=strip.querySelector('.mx-fader-val');
   const owns=captureBusOwnership(bus,strip);
   bindVolumeRange(fader,bus,index,()=>{
     const v = busVolume(bus);
     fader.value=String(v*100);
+    faderTrack?.style.setProperty('--fader-pct', `${Math.max(0, Math.min(100, v * 25)).toFixed(2)}%`);
     const dbText = volumeToDbText(v);
     fader.title = `音量 ${fader.value}% (${dbText}，雙擊設為 0 dB)`;
     fader.setAttribute('aria-valuetext', dbText);
@@ -712,7 +717,10 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
   };
   meter.led?.classList.toggle('clip',meter.clipped);
   meter.valEl?.classList.toggle('is-over',meter.clipped);
-  if(meter.peak) meter.peak.style.bottom=meter.peakH+'%';
+  if(meter.peak){
+    meter.peak.style.bottom=meter.peakH+'%';
+    meter.peak.classList.toggle('is-active', meter.peakH > 0.2);
+  }
   if(meter.mask) meter.mask.style.height=(100-meterHeight(meter.level>0?20*Math.log10(meter.level):METER_FLOOR_DB))+'%';
   _meterStrips.push(meter);
   return strip;
@@ -1208,6 +1216,7 @@ function updateMeters(){
       strip._lastPeak = nextPeak;
       strip.peak.style.bottom = nextPeak;
     }
+    strip.peak?.classList.toggle('is-active', (strip.peakH || 0) > 0.2);
 
     if(strip.level > 0 || (strip.peakH || 0) > 0) anyActive = true;
 
@@ -1221,6 +1230,7 @@ function updateMeters(){
       if(strip._lastDbText !== dbText){
         strip._lastDbText = dbText;
         strip.valEl.textContent = dbText;
+        strip.valEl.classList.toggle('is-silent', dbText === '-∞' || dbText === '—');
       }
       const nextTitle = measured.reason||'';
       if(strip._lastTitle !== nextTitle){

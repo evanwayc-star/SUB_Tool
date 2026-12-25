@@ -122,3 +122,54 @@ it('播放點的數字輸入仍支援相對負號，Enter 只提交一次',async
   expect(input.value).toBe('-00:00:01:12');press(input,'Enter');await Promise.resolve();
   expect(Media.seek).toHaveBeenCalledExactlyOnceWith(8.52);
 });
+
+it('調整字幕時間面板不含語音對齊分頁，且在 00:00:00:00 上可直接打字或覆寫不吞鍵', () => {
+  const panel = document.getElementById('shiftPanel');
+  expect([...panel.querySelectorAll('.shift-tab')].map(t => t.dataset.tab)).toEqual(['tc', 'dur']);
+  expect(document.getElementById('shiftPageSpeech')).toBeNull();
+  expect(document.getElementById('speechIoSnapChk')).toBeNull();
+
+  const input = document.getElementById('tcShiftInput');
+  input.value = '00:00:00:00';
+  // 未全選、游標停在尾端直接輸入 200 → 00:00:02:00
+  input.setSelectionRange(11, 11);
+  typeDigits(input, '200');
+  expect(input.value).toBe('00:00:02:00');
+
+  // 游標停在秒數位置覆寫為 15 → 00:00:15:00
+  input.setSelectionRange(6, 6);
+  typeDigits(input, '15');
+  expect(input.value).toBe('00:00:15:00');
+});
+
+it('調整字幕時間拒絕大於等於 60 的時分秒或大於等於專案 FPS 的格數，切換 FPS 時同步收斂上限', () => {
+  State.fps = 24; State.dropFrame = false;
+  emit('fps:changed');
+  State.tracks = [{ visible: true, locked: false }];
+  State.cues = [{ id: 'bound-cue', start: 5, end: 7, text: '測試句', track: 0 }];
+  History.reset();
+
+  const input = document.getElementById('tcShiftInput');
+  const hint = document.getElementById('shiftTcHint');
+  expect(hint.textContent).toContain('24');
+
+  // 24fps 下強行輸入 00:03:25:29 → 標記為無效且拒絕套用位移
+  input.focus(); input.select();
+  typeDigits(input, '00032529');
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+  expect(hint.textContent).toContain('00–23');
+  document.querySelector('[data-act="shift-fwd"]').click();
+  expect(State.cues[0]).toMatchObject({ start: 5, end: 7 });
+  expect(History.stack).toHaveLength(1);
+
+  // 29.97fps 下 00:03:25:29 合法；切回 24fps 時自動收斂格數為 23
+  State.fps = 29.97; State.dropFrame = false;
+  emit('fps:changed');
+  input.value = '00:03:25:29';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  expect(input.getAttribute('aria-invalid')).toBeNull();
+  State.fps = 24; State.dropFrame = false;
+  emit('fps:changed');
+  expect(input.value).toBe('00:03:25:23');
+  expect(input.getAttribute('aria-invalid')).toBeNull();
+});

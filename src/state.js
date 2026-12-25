@@ -647,7 +647,8 @@ function applyConfig(conf) {
   if (Number.isInteger(conf.sceneCutQcInGapFrames) && conf.sceneCutQcInGapFrames >= 0 && conf.sceneCutQcInGapFrames <= 6) {
     State.sceneCutQcInGapFrames = conf.sceneCutQcInGapFrames;
   }
-  if (typeof conf.speechIoSnap === 'boolean') State.speechIoSnap = conf.speechIoSnap;
+  // 語音對齊 UI 已移除：啟動時固定關閉，避免舊設定檔靜默啟用 I/O 語音吸附
+  State.speechIoSnap = false;
   if (Number.isInteger(conf.speechSnapRangeFrames) && conf.speechSnapRangeFrames >= 4 && conf.speechSnapRangeFrames <= 36) {
     State.speechSnapRangeFrames = conf.speechSnapRangeFrames;
   }

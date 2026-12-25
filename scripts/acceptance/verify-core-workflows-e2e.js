@@ -256,41 +256,48 @@ if (require.main === module) (async () => {
     assert.equal(draftVerify.removed, true);
     assert.equal(draftVerify.countAfter, 0);
 
-    // 3C. 離線語音能量對齊（驗證後 Undo 還原）
-    // 等待真實 FFmpeg 母素材波形就緒後，測試「調整 -> 語音對齊」面板自動回溯晚按起點
-    await waitFor(
-      () => client.evaluate(`Boolean(window.SUB.Wave?.getSourceWaveform?.(window.SUB.State.clips[0])?.peaks?.length > 50)`),
-      '母素材真實音訊波形解碼完成',
-      15000,
-    );
-    await client.evaluate(`(() => {
-      const { State } = window.SUB;
-      document.getElementById('tcShiftSel').value = 'sel';
-      const first = State.cues.filter(c => (c.track || 0) === 0)[0];
-      first.start = 1.08; // 模擬聽打反應延遲（晚按 5 格落在說話中段）
-      return true;
-    })()`);
-    await dispatchClick(client, await getRect(client, '#sublist .sub-row'));
+    // 3C. 調整字幕時間面板（不含語音對齊、單列不折行、時碼輸入框直接輸入／覆寫與位移後 Undo 還原）
     await dispatchClick(client, await getRect(client, '[data-act="shift-tc"]'));
     await waitFor(() => client.evaluate(`document.getElementById('shiftPanel')?.classList.contains('show') === true`), '調整面板開啟', 5000);
-    await dispatchClick(client, await getRect(client, '#shiftPanel .shift-tab[data-tab="speech"]'));
-    await waitFor(() => client.evaluate(`getComputedStyle(document.getElementById('shiftPageSpeech')).display !== 'none'`), '切換至語音對齊分頁', 5000);
-    await dispatchClick(client, await getRect(client, '[data-act="speech-align-cues"]'));
-    const speechAlignedStart = await waitFor(async () => {
-      const s = await client.evaluate(`window.SUB.State.cues.filter(c => (c.track || 0) === 0)[0]?.start`);
-      return Number.isFinite(s) && Math.abs(s - 0.80) <= 0.05 ? s : null;
-    }, '語音對齊依真實解碼波形將起點回溯至 0.88s 前留 2 格 (~0.80s)', 5000);
-    assert.ok(Math.abs(speechAlignedStart - 0.80) <= 0.05);
+    const shiftPanelCheck = await client.evaluate(`(() => {
+      const panel = document.getElementById('shiftPanel');
+      const tabs = [...panel.querySelectorAll('.shift-tab')].map(t => t.dataset.tab);
+      const panelRect = panel.getBoundingClientRect();
+      const tcRow = [...panel.querySelectorAll('#shiftPageTc .shift-row > *')].map(el => el.getBoundingClientRect());
+      const tcSingleLine = tcRow.length === 3
+        && tcRow.every(r => Math.abs(r.top - tcRow[0].top) <= 2 && r.right <= panelRect.right + 1);
+      panel.querySelector('.shift-tab[data-tab="dur"]').click();
+      const durRow = [...panel.querySelectorAll('#durAdjTcRow > *')].map(el => el.getBoundingClientRect());
+      const durSingleLine = durRow.length === 3
+        && durRow.every(r => Math.abs(r.top - durRow[0].top) <= 2 && r.right <= panelRect.right + 1);
+      panel.querySelector('.shift-tab[data-tab="tc"]').click();
+      return {
+        tabs,
+        hasSpeechPage: Boolean(document.getElementById('shiftPageSpeech')),
+        tcSingleLine,
+        durSingleLine,
+      };
+    })()`);
+    assert.deepEqual(shiftPanelCheck.tabs, ['tc', 'dur']);
+    assert.equal(shiftPanelCheck.hasSpeechPage, false);
+    assert.equal(shiftPanelCheck.tcSingleLine, true);
+    assert.equal(shiftPanelCheck.durSingleLine, true);
+
+    // 測試點擊 00:00:00:00 並直接輸入 100（1 秒），驗證能直接位移且 Undo 還原
+    await dispatchClick(client, await getRect(client, '#tcShiftInput'));
+    for (const key of ['1', '0', '0']) {
+      await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key, text: key });
+      await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key });
+    }
+    await dispatchClick(client, await getRect(client, '[data-act="shift-fwd"]'));
+    const shiftedStart = await client.evaluate(`window.SUB.State.cues.filter(c => (c.track || 0) === 0)[0]?.start`);
+    assert.ok(Math.abs(shiftedStart - 1.8) <= 0.05, `預期往後位移 1 秒後起點約 1.8s，實得 ${shiftedStart}`);
     await dispatchClick(client, await getRect(client, '[data-act="close-shift"]'));
 
     // 復原剛才測試變更回到原始字幕時間
     await client.evaluate(`(() => {
       window.SUB.History.undo();
-      const tk0 = window.SUB.State.cues.filter(c => (c.track || 0) === 0);
-      tk0[0].start = 0.8;
-      tk0[0].end = 2.2;
-      tk0[1].start = 2.32;
-      tk0[1].end = 2.88;
+      document.getElementById('tcShiftInput').value = '00:00:00:00';
       return true;
     })()`);
 

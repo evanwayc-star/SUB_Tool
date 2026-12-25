@@ -37,7 +37,7 @@ const _videoSub = document.getElementById('videoSub');
 const _videoWrap = document.getElementById('videoWrap');
 import _logoUrl from './logo.png';
 import { clamp, pad, decodeText, encodeUTF16LE, readFile, pickFile, b64ToBytes, bytesToB64, baseName, escapeHTML } from './util.js';
-import { fmtClock, secToSRT, secToASS, secToEncore, getExactFps, srtToSec, assToSec, encoreToSec, snapTimeToFrame } from './time.js';
+import { fmtClock, secToSRT, secToASS, secToEncore, encoreParts, getExactFps, srtToSec, assToSec, encoreToSec, snapTimeToFrame } from './time.js';
 import { SubFormats, splitN } from './formats.js';
 import { $, isTextEntry, video, tlScroll, tlLayer, tlTracks, rulerCv, sublist } from './dom.js';
 import { createCommands } from './commands.js';
@@ -74,7 +74,13 @@ import { createPreviewDrag } from './timeline-interaction-engine.js';
 import { setStatus, showToast, showOsd, openModal, closeModal, promptModal, closeMenus, openMenu } from './ui.js';
 import { renderAudioTracks, renderMixer, updateMeters } from './mixer.js';
 import { toASSFromState } from './subio.js';
-import { parseTimecodeInput, setupTimecodeInput } from './tcparse.js';
+import {
+  inspectTimecodeInput,
+  parseTimecodeInput,
+  clampTimecodeToProjectFps,
+  timecodeNominalFps,
+  setupTimecodeInput,
+} from './tcparse.js';
 import { imageBoxOnStage, fadeAlphaAtTimeline } from './image-compositor-engine.js'; // 圖片疊層幾何與淡入淡出：三路共用同一份規格
 import { initPresetLibrary } from './preset-library.js';
 import { renderSeekBar, renderExportRangeIndicators, setTimelineToolbarCollapsed, toggleTimelineToolbar } from './timeline-interaction-engine.js';
@@ -162,6 +168,7 @@ on('project:relinkBrowserMedia', (generation, projectRestore)=>{
 });
 // 還原專案音訊設定後，Web Audio 的實際 gain、混音器與時間軸音軌列也要回到同一份快照。
 on('audio:projectRestored', ()=>{ Media.applyGains(); renderAudioTracks(); drawTimeline(); });
+let syncShiftTcInputsForFps = () => {};
 // A1：fps 變更後的 DOM 同步（原本在 state.setFps 內，現下沉到此處，state.js 不再相依 DOM）
 on('fps:changed', ()=>{
   const sel=$('fpsSel'); if(sel) sel.value=State.dropFrame?String(State.fps)+'df':String(State.fps);
@@ -169,6 +176,7 @@ on('fps:changed', ()=>{
   renderCurrentTimecode(t);
   renderDurationReadout();
   renderTimecodeWatermark(t);
+  syncShiftTcInputsForFps();
   
   setTimeout(() => {
     if(snapAllCuesToFrames()){
@@ -745,12 +753,18 @@ function startTimeEdit(){
   const fin=(commit)=>{ if(done)return; done=true; inp.remove(); renderCurrentTimecode(Media.displayTime());
     if(commit){
       const raw=inp.value.trim(); let t=null;
-      if(raw.startsWith('+')||raw.startsWith('-')){
+      const isSigned=raw.startsWith('+')||raw.startsWith('-');
+      const targetRaw=isSigned?raw.slice(1):raw;
+      const check=inspectTimecodeInput(targetRaw);
+      if(isSigned){
         const sign=raw.startsWith('-')?-1:1;
-        const delta=parseTimecodeInput(raw.slice(1));
-        if(delta!==null){ t=Media.displayTime()+sign*delta;
+        if(check.ok){ t=Media.displayTime()+sign*check.seconds;
           if(t<0){ showToast('時間不能早於 00:00:00:00'); return; } }
-      } else { t=parseTimecodeInput(raw); }
+        else if(check.reason==='range'){ showToast(check.message); return; }
+      } else {
+        if(check.ok) t=check.seconds;
+        else if(check.reason==='range'){ showToast(check.message); return; }
+      }
       if(t==null){ /* 空：不變 */ }
       else if(t>State.duration+1e-6){ showToast('超過片長'); }
       else { Media.seek(t); updatePlayhead(); ensurePlayheadVisible(); } } };
@@ -769,67 +783,87 @@ function initExtras(){
       const mode=tab.dataset.tab;
       if($('shiftPageTc')) $('shiftPageTc').style.display=mode==='tc'?'':'none';
       if($('shiftPageDur')) $('shiftPageDur').style.display=mode==='dur'?'':'none';
-      if($('shiftPageSpeech')) $('shiftPageSpeech').style.display=mode==='speech'?'':'none';
     });
   });
-  // 調整面板：語音能量對齊規則與 I/O 即時吸附開關
-  for (const [id, key, min, max] of [
-    ['speechRangeInput', 'speechSnapRangeFrames', 4, 36],
-    ['speechLeadInInput', 'speechLeadInFrames', 0, 8],
-    ['speechTailOutInput', 'speechTailOutFrames', 0, 12],
-  ]) {
-    const el = $(id);
-    if (!el) continue;
-    el.value = String(State[key]);
-    const syncSpeechRule = () => {
-      const parsed = Math.floor(Number(el.value));
-      if (!Number.isFinite(parsed)) return;
-      const clamped = Math.max(min, Math.min(max, parsed));
-      if (State[key] !== clamped) {
-        State[key] = clamped;
-        void saveConfig();
-      }
-    };
-    el.addEventListener('input', syncSpeechRule);
-    el.addEventListener('change', () => {
-      syncSpeechRule();
-      el.value = String(State[key]);
-    });
-    el.addEventListener('keydown', handleCheckInputKeydown);
-  }
-  const speechIoChk = $('speechIoSnapChk');
-  if (speechIoChk) {
-    speechIoChk.checked = Boolean(State.speechIoSnap);
-    speechIoChk.addEventListener('change', () => {
-      State.speechIoSnap = Boolean(speechIoChk.checked);
-      void saveConfig();
-      setStatus(`打點語音吸附：${State.speechIoSnap ? '開啟' : '關閉'}`, 'ok');
-    });
-  }
   // 調整持續時間：增減時長 vs 百分比 切換
   $('durAdjMode')?.addEventListener('change',()=>{
     const isTc=$('durAdjMode').value==='tc';
     $('durAdjTcRow').style.display=isTc?'':'none';
+    if($('shiftDurHint')) $('shiftDurHint').style.display=isTc?'':'none';
     $('durAdjPctRow').style.display=isTc?'none':'';
   });
-  // 新輸入框鍵盤事件
-  const formatTcInput = (el) => {
-    if(!el) return;
-    const t = parseTimecodeInput(el.value.trim());
-    if (t !== null) el.value = secToEncore(t, State.fps, State.dropFrame);
+  // 調整時間碼輸入框：即時提示目前專案 FPS 上限與超界錯誤，切換 FPS 時同步收斂
+  const shiftTcPairs = [
+    { inputId: 'tcShiftInput', hintId: 'shiftTcHint' },
+    { inputId: 'durAdjTcInput', hintId: 'shiftDurHint' },
+  ];
+  const defaultShiftHint = () => {
+    const fps = State.fps || 24;
+    const fpsR = timecodeNominalFps(fps);
+    const sep = encoreParts(0, fps, State.dropFrame).df ? ';' : ':';
+    const fpsLabel = Number.isInteger(fps) ? String(fps) : String(fps);
+    return `時:分:秒:格 · 目前 ${fpsLabel} fps（上限 59:59:59${sep}${String(fpsR - 1).padStart(2, '0')}）`;
   };
-  ['tcShiftInput', 'durAdjTcInput'].forEach(id => {
-    const el = $(id);
-    if(el) {
-      el.addEventListener('blur', () => formatTcInput(el));
+  const setShiftHint = (hintEl, detail) => {
+    if (!hintEl) return;
+    if (detail && !detail.ok && detail.reason === 'range' && detail.message) {
+      hintEl.textContent = detail.message;
+      hintEl.classList.add('is-error');
+    } else {
+      hintEl.textContent = defaultShiftHint();
+      hintEl.classList.remove('is-error');
+    }
+  };
+  const formatTcInput = (el, hintEl, { toastOnInvalid = false } = {}) => {
+    if (!el) return;
+    const raw = el.value.trim();
+    if (!raw) { setShiftHint(hintEl, null); return; }
+    const check = inspectTimecodeInput(raw);
+    if (check.ok) {
+      el.value = secToEncore(check.seconds, State.fps, State.dropFrame);
+      el.dispatchEvent(new Event('tc-revalidate'));
+    } else if (check.reason === 'range') {
+      el.setAttribute('aria-invalid', 'true');
+      el.dataset.tcError = check.message;
+      setShiftHint(hintEl, check);
+      if (toastOnInvalid) showToast(check.message);
+    }
+  };
+  syncShiftTcInputsForFps = () => {
+    for (const { inputId, hintId } of shiftTcPairs) {
+      const el = $(inputId);
+      const hintEl = $(hintId);
+      if (el) {
+        el.value = clampTimecodeToProjectFps(el.value);
+        el.dispatchEvent(new Event('tc-revalidate'));
+      } else {
+        setShiftHint(hintEl, null);
+      }
+    }
+  };
+  shiftTcPairs.forEach(({ inputId, hintId }) => {
+    const el = $(inputId);
+    const hintEl = $(hintId);
+    if (el) {
+      el.addEventListener('tcvalidation', e => setShiftHint(hintEl, e.detail));
+      el.addEventListener('tcclamped', e => {
+        if (!hintEl || !e.detail) return;
+        const maxStr = String(e.detail.maxVal).padStart(2, '0');
+        hintEl.textContent = e.detail.field === 'ff'
+          ? `格數已限制為目前 ${State.fps || 24} fps 上限（${maxStr}）`
+          : `時分秒已限制為上限（${maxStr}）`;
+        hintEl.classList.remove('is-error');
+      });
+      el.addEventListener('blur', () => formatTcInput(el, hintEl));
       setupTimecodeInput(el);
       el.addEventListener('keydown', e => {
         if(e.isComposing||e.keyCode===229){e.stopPropagation();return;}
         if(e.key==='Escape')return;
         e.stopPropagation();
-        if (e.key === 'Enter') { e.preventDefault(); formatTcInput(el); }
+        if (e.key === 'Enter') { e.preventDefault(); formatTcInput(el, hintEl, { toastOnInvalid: true }); }
       });
     }
+    setShiftHint(hintEl, null);
   });
   $('durAdjMode')?.addEventListener('keydown',e=>{if(e.key!=='Escape'||e.isComposing||e.keyCode===229)e.stopPropagation();});
   $('waveSrcSel')?.addEventListener('change',e=>{ Wave.selectSource(+e.target.value); e.target.blur(); });

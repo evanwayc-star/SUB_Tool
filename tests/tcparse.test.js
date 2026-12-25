@@ -111,8 +111,12 @@ describe('數字時碼編輯',()=>{
     input.addEventListener('blur',()=>{committed=input.value;});input.dispatchEvent(new FocusEvent('blur'));
     expect(committed).toBe('12:34');
   });
-  it('長小時時碼貼上不截掉高位；全形小數秒不變成格數',()=>{
-    const input=editor();pasteText(input,'100:02:03:04');expect(input.value).toBe('100:02:03:04');expect(parseTimecodeInput(input.value)).toBe(360123.16);
+  it('長小時或超界格式化時碼貼上會被拒絕，全形小數秒仍正常貼入',()=>{
+    const input=editor('00:00:01:00');input.select();pasteText(input,'100:02:03:04');expect(input.value).toBe('00:00:01:00');
+    expect(parseTimecodeInput('100:02:03:04')).toBeNull();
+    pasteText(input,'00:60:00:00');expect(input.value).toBe('00:00:01:00');
+    pasteText(input,'00:00:60:00');expect(input.value).toBe('00:00:01:00');
+    pasteText(input,'00:00:00:25');expect(input.value).toBe('00:00:01:00');
     const seconds=editor('',{allowSeconds:true});pasteText(seconds,'１２３．５');expect(seconds.value).toBe('123.5');
   });
   it('重複 setup 不重複上下鍵步進，未綁定文字框保持文字',()=>{
@@ -138,9 +142,20 @@ describe('parseTimecodeInput 絕對時碼（非 DF）', () => {
     expect(parseTimecodeInput('01:02:03:00')).toBeCloseTo(3723, 6);
   });
 
-  it('格數夾在 fps-1 以內', () => {
-    // f=30 在 24fps 下夾為 23
-    expect(parseTimecodeInput('00:00:00:30')).toBeCloseTo(23 / 24, 6);
+  it('時分秒須小於 60，格數須小於目前專案 FPS', () => {
+    expect(parseTimecodeInput('59:59:59:23')).toBeCloseTo(59 * 3600 + 59 * 60 + 59 + 23 / 24, 6);
+    expect(parseTimecodeInput('60:00:00:00')).toBeNull();
+    expect(parseTimecodeInput('00:60:00:00')).toBeNull();
+    expect(parseTimecodeInput('00:00:60:00')).toBeNull();
+    expect(parseTimecodeInput('00:00:00:24')).toBeNull();
+    expect(parseTimecodeInput('00:03:25:29')).toBeNull();
+    expect(parseTimecodeInput('00:00:00:30')).toBeNull();
+    expect(parseTimecodeInput('7500')).toBeNull();
+
+    // 切換為 29.97 fps（名義 30 fps）時 29 格合法、30 格非法
+    State.fps = 29.97; State.dropFrame = false;
+    expect(parseTimecodeInput('00:03:25:29')).not.toBeNull();
+    expect(parseTimecodeInput('00:03:25:30')).toBeNull();
   });
 
   it('空字串回 null', () => {
@@ -210,5 +225,137 @@ describe('時間碼輸入真實按鍵與影格格網', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
     expect(input.value).toBe(expected);
     expect(input.selectionStart).toBe(cursor);
+  });
+
+  it('滿八位時碼游標在中間打數字直接覆寫並自動跳過冒號，不會無反應', () => {
+    State.fps = 24; State.dropFrame = false;
+    const input = editor('00:00:00:00');
+    // 游標停在秒數開頭 (pos=6) 輸入 05 → 00:00:05:00 且自動跳過冒號到格數開頭 (pos=9)
+    input.setSelectionRange(6, 6);
+    typeText(input, '0');
+    expect(input.value).toBe('00:00:00:00');
+    expect(input.selectionStart).toBe(7);
+    typeText(input, '5');
+    expect(input.value).toBe('00:00:05:00');
+    expect(input.selectionStart).toBe(9);
+    // 繼續輸入 12 覆寫格數
+    typeText(input, '1');
+    typeText(input, '2');
+    expect(input.value).toBe('00:00:05:12');
+    expect(input.selectionStart).toBe(11);
+
+    // 游標停在冒號正前方 (pos=5) 打數字自動跨過冒號覆寫下一位
+    input.setSelectionRange(5, 5);
+    typeText(input, '2');
+    expect(input.value).toBe('00:00:25:12');
+    expect(input.selectionStart).toBe(7);
+  });
+
+  it('前導為 00: 的八位時碼在尾端打數字自動左移推入（含全形組字），不會無反應', () => {
+    State.fps = 24; State.dropFrame = false;
+    const input = editor('00:00:00:00');
+    input.setSelectionRange(11, 11);
+    for (const d of '200') typeText(input, d);
+    expect(input.value).toBe('00:00:02:00');
+    expect(input.selectionStart).toBe(11);
+
+    // 全形 IME 組字在 00:00:00:00 尾端輸入「１５」也能推入
+    const ime = editor('00:00:00:00');
+    ime.setSelectionRange(11, 11);
+    ime.dispatchEvent(new CompositionEvent('compositionstart'));
+    ime.value = '00:00:00:00１５';
+    ime.setSelectionRange(13, 13);
+    ime.dispatchEvent(new CompositionEvent('compositionend', { data: '１５' }));
+    expect(ime.value).toBe('00:00:00:15');
+    expect(ime.selectionStart).toBe(11);
+  });
+
+  it('點擊聚焦時自動全選現有時碼，方便直接打新數字；短草稿亦支援上下鍵微調', () => {
+    State.fps = 24; State.dropFrame = false;
+    const input = editor('00:00:02:00');
+    document.body.appendChild(input);
+    try {
+      input.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      input.focus();
+      input.setSelectionRange(11, 11); // 模擬瀏覽器 mouseup 預設收合游標
+      input.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, 11]);
+      typeText(input, '5');
+      expect(input.value).toBe('5');
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+      expect(input.value).toBe('00:00:00:06');
+    } finally {
+      input.remove();
+    }
+  });
+
+  it('在 00:00:00:00 欄位內覆寫時即時遵守 時分秒<60 與 格<專案FPS 規則', () => {
+    State.fps = 24; State.dropFrame = false;
+    const input = editor('00:00:00:00');
+
+    // 時十位輸入 7（>5）自動補成 07 並跳至分欄位，絕不出現 70 時
+    input.setSelectionRange(0, 0);
+    typeText(input, '7');
+    expect(input.value).toBe('07:00:00:00');
+    expect(input.selectionStart).toBe(3);
+
+    // 分十位輸入 8（>5）自動補成 08 並跳至秒欄位
+    typeText(input, '8');
+    expect(input.value).toBe('07:08:00:00');
+    expect(input.selectionStart).toBe(6);
+
+    // 秒十位輸入 9（>5）自動補成 09 並跳至格欄位
+    typeText(input, '9');
+    expect(input.value).toBe('07:08:09:00');
+    expect(input.selectionStart).toBe(9);
+
+    // 24fps 格數十位輸入 2，再於個位輸入 9（29 >= 24）即時限制為 23
+    typeText(input, '2');
+    expect(input.value).toBe('07:08:09:20');
+    expect(input.selectionStart).toBe(10);
+    typeText(input, '9');
+    expect(input.value).toBe('07:08:09:23');
+
+    // 24fps 格數十位為 08 時改打 2 → 先夾為 23，再打 0 變成 20（不吞合法鍵）
+    input.value = '00:00:00:08';
+    input.setSelectionRange(9, 9);
+    typeText(input, '2');
+    expect(input.value).toBe('00:00:00:23');
+    expect(input.selectionStart).toBe(10);
+    typeText(input, '0');
+    expect(input.value).toBe('00:00:00:20');
+
+    // 24fps 格數十位輸入 6（>2）直接補為 06，絕不出現 60 格
+    input.setSelectionRange(9, 9);
+    typeText(input, '6');
+    expect(input.value).toBe('00:00:00:06');
+  });
+
+  it('從頭打緊湊數字允許過渡值並即時標示超界狀態，補齊合法後自動清除錯誤', () => {
+    State.fps = 24; State.dropFrame = false;
+    const input = editor('00:00:00:00');
+    input.select();
+    // 輸入 4500（45 秒 00 格）：過渡階段 45 暫標無效但不吞鍵，補滿 45:00 後即時合法
+    typeText(input, '4');
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    typeText(input, '5');
+    expect(input.value).toBe('45');
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    typeText(input, '0');
+    typeText(input, '0');
+    expect(input.value).toBe('45:00');
+    expect(input.getAttribute('aria-invalid')).toBeNull();
+    expect(parseTimecodeInput(input.value)).toBeCloseTo(45, 6);
+  });
+
+  it('上下方向鍵微調不超過 59:59:59:(fps-1) 上限', () => {
+    State.fps = 24; State.dropFrame = false;
+    const input = editor('59:59:59:23');
+    input.setSelectionRange(10, 10);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+    expect(input.value).toBe('59:59:59:23');
+    input.setSelectionRange(1, 1);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
+    expect(input.value).toBe('59:59:59:23');
   });
 });

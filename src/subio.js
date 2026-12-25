@@ -1894,9 +1894,19 @@ function durationEndOnFrame(c,requestedEnd,nextIn){
 }
 
 export function applyTcShift(sign) {
-  const raw = ($('tcShiftInput').value || '').trim().replace(/^[+-]/, '');
+  const input = $('tcShiftInput');
+  const raw = (input?.value || '').trim().replace(/^[+-]/, '');
   const t = parseTimecodeInput(raw);
-  if (t == null || isNaN(t) || t <= 0) { showToast('請輸入有效的時間碼（例如 00:00:02:00）'); return; }
+  if (t == null || isNaN(t) || t <= 0) {
+    const info = parseTimecodeInput.inspect?.(raw);
+    const msg = info && !info.ok && info.reason === 'range'
+      ? info.message
+      : '請輸入有效的時間碼（例如 00:00:02:00）';
+    showToast(msg);
+    input?.focus();
+    if (info && !info.ok && info.reason === 'range') input?.select?.();
+    return;
+  }
   const delta = sign * t;
   const cues = _durAdjCues($('tcShiftSel').value);
   if (!cues.length) { showToast('沒有字幕可以位移'); return; }
@@ -1907,9 +1917,19 @@ export function applyTcShift(sign) {
 }
 
 export function applyDurAdjTc(sign) {
-  const raw = ($('durAdjTcInput').value || '').trim().replace(/^[+-]/, '');
+  const input = $('durAdjTcInput');
+  const raw = (input?.value || '').trim().replace(/^[+-]/, '');
   const t = parseTimecodeInput(raw);
-  if (t == null || isNaN(t) || t <= 0) { showToast('請輸入有效的時間碼（例如 00:00:01:00）'); return; }
+  if (t == null || isNaN(t) || t <= 0) {
+    const info = parseTimecodeInput.inspect?.(raw);
+    const msg = info && !info.ok && info.reason === 'range'
+      ? info.message
+      : '請輸入有效的時間碼（例如 00:00:01:00）';
+    showToast(msg);
+    input?.focus();
+    if (info && !info.ok && info.reason === 'range') input?.select?.();
+    return;
+  }
   const delta = sign * t;
   const cues = _durAdjCues($('tcShiftSel').value);
   if (!cues.length) { showToast('沒有字幕可調整'); return; }
@@ -1928,8 +1948,9 @@ export function applyDurAdjTc(sign) {
 }
 
 export function applyDurAdjPct() {
-  const pct = +($('durAdjPctInput').value || '100');
-  if (!Number.isFinite(pct) || pct <= 0) { showToast('請輸入有效的百分比（例如 150）'); return; }
+  const input = $('durAdjPctInput');
+  const pct = +(input?.value || '100');
+  if (!Number.isFinite(pct) || pct <= 0) { showToast('請輸入有效的百分比（例如 150）'); input?.focus(); return; }
   const ratio = pct / 100;
   const cues = _durAdjCues($('tcShiftSel').value);
   if (!cues.length) { showToast('沒有字幕可調整'); return; }
