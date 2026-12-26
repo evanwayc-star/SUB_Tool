@@ -1051,12 +1051,33 @@ describe('Batch A 深度稽核修復回歸測試', () => {
         { name: 'Subtitle_CH.srt', b64: Buffer.from('第一軌繁中內容', 'utf8').toString('base64') },
         { name: 'subtitle_ch.SRT', b64: Buffer.from('撞名覆寫內容', 'utf8').toString('base64') },
       ];
-      // 本機（Windows 或任何真機）加上模擬 darwin APFS 皆須阻擋第二筆撞名
-      const result = writeDirectoryFiles(dir, files);
-      expect(result).toEqual({ written: 1, blocked: 1, conflicted: 1 });
+      const realRoot = fs.realpathSync(dir);
+      const apfsFs = {
+        ...fs,
+        statSync(target, opts) {
+          if (String(target).toLowerCase() === realRoot.toLowerCase()) {
+            return fs.statSync(realRoot, opts);
+          }
+          return fs.statSync(target, opts);
+        },
+      };
+      const apfsResult = writeDirectoryFiles(dir, files, { fsModule: apfsFs, platform: 'darwin' });
+      expect(apfsResult).toEqual({ written: 1, blocked: 1, conflicted: 1 });
       const writtenFiles = fs.readdirSync(dir);
       expect(writtenFiles).toHaveLength(1);
       expect(fs.readFileSync(path.join(dir, writtenFiles[0]), 'utf8')).toBe('第一軌繁中內容');
+
+      // 實機檔案系統驗證：NTFS/APFS 阻擋第二筆撞名；Linux ext4 區分大小寫則允許兩檔並存
+      const nativeDir = makeTmp('subtool-dir-native-');
+      const nativeCaseInsensitive = ExportLease.isCaseInsensitiveDirectory(nativeDir);
+      const nativeResult = writeDirectoryFiles(nativeDir, files);
+      if (nativeCaseInsensitive) {
+        expect(nativeResult).toEqual({ written: 1, blocked: 1, conflicted: 1 });
+        expect(fs.readdirSync(nativeDir)).toHaveLength(1);
+      } else {
+        expect(nativeResult).toEqual({ written: 2, blocked: 0 });
+        expect(fs.readdirSync(nativeDir)).toHaveLength(2);
+      }
     });
   });
 
