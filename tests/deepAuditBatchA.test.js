@@ -1054,6 +1054,12 @@ describe('Batch A 深度稽核修復回歸測試', () => {
       const realRoot = fs.realpathSync(dir);
       const apfsFs = {
         ...fs,
+        lstatSync(target, opts) {
+          if (String(target).toLowerCase() === realRoot.toLowerCase()) {
+            return fs.lstatSync(realRoot, opts);
+          }
+          return fs.lstatSync(target, opts);
+        },
         statSync(target, opts) {
           if (String(target).toLowerCase() === realRoot.toLowerCase()) {
             return fs.statSync(realRoot, opts);
@@ -1061,6 +1067,7 @@ describe('Batch A 深度稽核修復回歸測試', () => {
           return fs.statSync(target, opts);
         },
       };
+      expect(ExportLease.isCaseInsensitiveDirectory(dir, { io: apfsFs, platform: 'darwin' })).toBe(true);
       const apfsResult = writeDirectoryFiles(dir, files, { fsModule: apfsFs, platform: 'darwin' });
       expect(apfsResult).toEqual({ written: 1, blocked: 1, conflicted: 1 });
       const writtenFiles = fs.readdirSync(dir);
