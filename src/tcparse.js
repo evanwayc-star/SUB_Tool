@@ -10,7 +10,7 @@
    ============================================================================== */
 import { State } from './state.js';
 import { pad } from './util.js';
-import { encoreToSec, encoreParts, getExactFps } from './time.js';
+import { encoreToSec, encoreParts, getExactFps, getDropFrameCount } from './time.js';
 import { showCtx } from './menus.js';
 
 const MAX_TC_UNIT = 59; // 時、分、秒皆須小於 60（有效 00–59）
@@ -85,6 +85,19 @@ function inspectTimecodeInput(str) {
     const fpsTag = formatFpsTag(State?.fps);
     return { ok: false, reason: 'range', field: 'ff', value: f, limit: fpsR, fpsR, message: `格數 ${f} 須小於目前專案 ${fpsTag} fps（有效 00–${pad(fpsR - 1)}）` };
   }
+  const dropFrames = getDropFrameCount(State?.fps, State?.dropFrame);
+  if (dropFrames > 0 && sec === 0 && m % 10 !== 0 && f < dropFrames) {
+    return {
+      ok: false,
+      reason: 'range',
+      field: 'ff',
+      value: f,
+      min: dropFrames,
+      limit: fpsR,
+      fpsR,
+      message: `Drop-Frame 非整十分鐘無 00–${pad(dropFrames - 1)} 格（起始格為 ${pad(dropFrames)}）`,
+    };
+  }
 
   const seconds = encoreToSec(
     `${pad(h)}:${pad(m)}:${pad(sec)}${State?.dropFrame ? ';' : ':'}${pad(f)}`,
@@ -125,7 +138,11 @@ function clampTimecodeToProjectFps(str) {
   const hh = Math.min(MAX_TC_UNIT, parseInt(h, 10));
   const mm = Math.min(MAX_TC_UNIT, parseInt(m, 10));
   const ss = Math.min(MAX_TC_UNIT, parseInt(s, 10));
-  const ff = Math.min(fpsR - 1, parseInt(f, 10));
+  let ff = Math.min(fpsR - 1, parseInt(f, 10));
+  const dropFrames = getDropFrameCount(fps, State?.dropFrame);
+  if (dropFrames > 0 && ss === 0 && mm % 10 !== 0 && ff < dropFrames) {
+    ff = dropFrames;
+  }
   const sep = encoreParts(0, fps, State?.dropFrame).df ? ';' : ':';
   return `${sign}${pad(hh)}:${pad(mm)}:${pad(ss)}${sep}${pad(ff)}`;
 }
@@ -330,7 +347,17 @@ function overwriteFieldDigitInPlace(value, cursorPos, digitChar) {
     nextPos = fieldIdx < 3 ? sign.length + (fieldIdx + 1) * 3 : value.length;
   }
 
-  const nextValue = `${sign}${fields[0]}${sep1}${fields[1]}${sep2}${fields[2]}${sep3}${fields[3]}`;
+  const dropFrames = getDropFrameCount(State?.fps, State?.dropFrame);
+  if (dropFrames > 0) {
+    const mm = Number(fields[1]);
+    const ss = Number(fields[2]);
+    const ff = Number(fields[3]);
+    if (ss === 0 && mm % 10 !== 0 && ff < dropFrames) {
+      fields[3] = pad(dropFrames);
+    }
+  }
+  const outSep3 = dropFrames > 0 ? ';' : sep3;
+  const nextValue = `${sign}${fields[0]}${sep1}${fields[1]}${sep2}${fields[2]}${outSep3}${fields[3]}`;
   return {
     value: nextValue,
     cursor: nextPos,
@@ -385,7 +412,7 @@ function setupTimecodeInput(inp,{allowSign=false,allowSeconds=false}={}) {
     const signLen=/^[+-]/.test(base)?1:0;
     let body=base.slice(signLen).replace(/[:;]/g,'');
     for(const d of digits){
-      if(body[0]!=='0')break;
+      if(body[0]!=='0')return null;
       body=body.slice(1)+d;
     }
     return timecodeDraft(base.slice(0,signLen)+body,{...opts,decimalInput:false});
@@ -421,7 +448,7 @@ function setupTimecodeInput(inp,{allowSign=false,allowSeconds=false}={}) {
     if(hasSep){
       const check=inspectTimecodeInput(unsignedFolded);
       if(!check.ok){
-        inp.dispatchEvent(new CustomEvent('tcvalidation',{detail:check}));
+        syncValidation();
         return;
       }
     }
@@ -436,16 +463,22 @@ function setupTimecodeInput(inp,{allowSign=false,allowSeconds=false}={}) {
   };
   let pasteGeneration=0;
   const cancelPaste=()=>{pasteGeneration++;};
-  inp.addEventListener('mousedown',()=>{
-    if(writable() && document.activeElement!==inp && inp.value) selectOnMouseUp=true;
+  const clearSelectOnMouseUp=()=>{selectOnMouseUp=false;};
+  inp.addEventListener('mousedown',e=>{
+    if(typeof window!=='undefined') window.removeEventListener('mouseup',clearSelectOnMouseUp);
+    selectOnMouseUp=e.button===0 && writable() && document.activeElement!==inp && Boolean(inp.value);
+    if(selectOnMouseUp && typeof window!=='undefined'){
+      window.addEventListener('mouseup',clearSelectOnMouseUp,{once:true});
+    }
   });
   inp.addEventListener('focus',()=>{
     if(!writable())return;
     if(inp.value) inp.select();
     previous=snapshot();
   });
-  inp.addEventListener('mouseup',()=>{
-    if(!selectOnMouseUp)return;
+  inp.addEventListener('mouseup',e=>{
+    if(typeof window!=='undefined') window.removeEventListener('mouseup',clearSelectOnMouseUp);
+    if(!selectOnMouseUp || e.button!==0){selectOnMouseUp=false;return;}
     selectOnMouseUp=false;
     if(writable() && inp.value && inp.selectionStart===inp.selectionEnd){
       inp.select();
@@ -475,10 +508,10 @@ function setupTimecodeInput(inp,{allowSign=false,allowSeconds=false}={}) {
             inp.setSelectionRange(inPlace.cursor,inPlace.cursor);
             previous=snapshot();
             syncValidation();
+            inp.dispatchEvent(new Event('input',{bubbles:true}));
             if(inPlace.clamped){
               inp.dispatchEvent(new CustomEvent('tcclamped',{detail:inPlace}));
             }
-            inp.dispatchEvent(new Event('input',{bubbles:true}));
             return;
           }
           if(pos===inp.value.length){

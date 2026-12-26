@@ -58,7 +58,7 @@ import { clamp, pad, escapeHTML, escapeHTMLWithSpaces } from './util.js';
 import { Media, Wave } from './media.js';
 import { selectCue, refreshSelectionUI, renderSubRow } from './subtitles.js';
 import { sortCues, sweepContainedCues, planContainedCueRemovals, trackLocked, cueTrackLocked, cuesTrackLocked, moveCuesToTrack } from './subtitle-model.js';
-import { encoreParts, snapTimeToFrame, fmtClock, secToSRT, secToASS, secToEncore, getExactFps } from './time.js';
+import { encoreParts, encoreToSec, snapTimeToFrame, fmtClock, secToSRT, secToASS, secToEncore, getExactFps } from './time.js';
 import { emit } from './events.js';
 import { isProjectGuardDone, ensureProjectSaved, Project } from './project.js';
 import { showToast, openModal, closeModal } from './ui.js';
@@ -82,7 +82,6 @@ import { hideCtx, showCueMenu, refreshOpenWaveMenu } from './menus.js';
 import { waveOptionLabel } from './timeline-context-menu-model.js';
 import { Seq } from './sequence.js';
 import { timeToX, xToTime, snapTargets, snapVal, findHoverSnap, cueNeighborBounds, groupCueNeighborBounds, requestPointerSeek } from './timeline-interaction-engine.js';
-import { parseTimecodeInput, setupTimecodeInput } from './tcparse.js';
 import { planCueStyleAssignment } from './subtitle-style-engine.js';
 import { effStyle } from './substyle.js';
 import { assetRange, externalSourceTime } from './external-audio.js';
@@ -887,6 +886,35 @@ function findRulerNoteHit(x){
   return best;
 }
 
+function rulerDropFrames(exactFps, dropFrame){
+  if(!dropFrame) return 0;
+  if(Math.abs(exactFps - 30000 / 1001) < 0.01) return 2;
+  if(Math.abs(exactFps - 60000 / 1001) < 0.01) return 4;
+  return 0;
+}
+
+function rulerTcSecToTimeline(tcSec, fps, dropFrame){
+  const exactFps = getExactFps(fps);
+  const timebase = Math.round(exactFps);
+  const dfCount = rulerDropFrames(exactFps, dropFrame);
+  if(!dfCount){
+    return Math.round(tcSec * timebase) / exactFps;
+  }
+  const wholeSec = Math.max(0, Math.floor(tcSec + 1e-9));
+  const frac = Math.max(0, tcSec - wholeSec);
+  const atWhole = S => {
+    const hh = Math.floor(S / 3600);
+    const mm = Math.floor(S / 60) % 60;
+    const ss = S % 60;
+    const ff = (ss === 0 && (60 * hh + mm) % 10 !== 0) ? dfCount : 0;
+    return encoreToSec(`${pad(hh)}:${pad(mm)}:${pad(ss)};${pad(ff)}`, fps, true);
+  };
+  const t0 = atWhole(wholeSec);
+  if(frac <= 1e-7) return t0;
+  const t1 = atWhole(wholeSec + 1);
+  return snapTimeToFrame(t0 + frac * (t1 - t0), fps, true);
+}
+
 function drawRuler(){
   const ctx=rulerCv.getContext('2d'); const dpr=timelineCanvasDpr();
   ctx.save();ctx.scale(dpr,dpr);
@@ -897,16 +925,23 @@ function drawRuler(){
   const targetPx=80;
   const step=niceStep(targetPx/State.pxPerSec);
   const t0=State.viewStart, t1=State.viewStart+vw/State.pxPerSec;
+  const fps=State.fps||25, dropFrame=!!State.dropFrame;
+  const useTcSeconds=step>=1;
+  const p0=useTcSeconds?encoreParts(Math.max(0,t0),fps,dropFrame):null;
+  const tcStartSec=p0?(p0.hh*3600+p0.mm*60+p0.ss):0;
   ctx.lineWidth=1;
 
-  // 次刻度（用整數索引避免浮點累積誤差）
+  // 次刻度（用整數索引避免浮點累積誤差；step>=1 時以時碼整秒步進消除 NTSC 刻度漂移）
   const div=minorDiv(step);
   if(div>1){
     ctx.beginPath();ctx.strokeStyle='#9299a3';
-    const firstMinorIdx=Math.ceil(t0*div/step);
+    const firstMinorIdx=useTcSeconds
+      ? Math.max(0,Math.floor((tcStartSec*div)/step))
+      : Math.ceil(t0*div/step);
     for(let mi=firstMinorIdx;;mi++){
-      let t=(mi*step)/div;
-      t = snapFrame(t);
+      const t=useTcSeconds
+        ? rulerTcSecToTimeline((mi*step)/div,fps,dropFrame)
+        : snapFrame((mi*step)/div);
       if(t>t1+step/(div*2))break;
       if(mi%div===0)continue; // 主刻度位置跳過，下方另行繪製
       const x=timeToX(t); if(x<0||x>vw)continue;
@@ -915,14 +950,18 @@ function drawRuler(){
     ctx.stroke();
   }
 
-  // 主刻度 + 時間標籤（同樣用整數索引）
+  // 主刻度 + 時間標籤（step>=1 時以時碼整秒步進，與 encoreParts / tcCur 零誤差對齊）
   ctx.beginPath();ctx.strokeStyle='#d8dde5';
   ctx.fillStyle='#f2f4f7';ctx.font='600 11px Consolas,"Courier New",monospace';ctx.textBaseline='middle';
-  const firstMajorIdx=Math.ceil(t0/step);
+  const firstMajorIdx=useTcSeconds
+    ? Math.max(0,Math.floor(tcStartSec/step))
+    : Math.ceil(t0/step);
   for(let mi=firstMajorIdx;;mi++){
-    let t=mi*step;
-    t = snapFrame(t);
+    const t=useTcSeconds
+      ? rulerTcSecToTimeline(mi*step,fps,dropFrame)
+      : snapFrame(mi*step);
     if(t>t1+step*0.01)break;
+    if(t<t0-1e-6)continue;
     const x=timeToX(t);
     ctx.moveTo(x,RULER_H-9);ctx.lineTo(x,RULER_H);
     ctx.fillText(fmtTick(t,step),x+3,RULER_H/2);
@@ -1021,9 +1060,10 @@ function niceStep(s){ // 給定目標秒數，回傳漂亮刻度間隔（次秒�
 // 格對齊步距（step*fps≈整數 且 step<1）→ SS:FF；step>=1 → SS s / M:SS / H:MM:SS
 function fmtTick(s, step){
   const fps=State.fps||25;
+  const exactFps=getExactFps(fps);
   const p=encoreParts(s, fps, State.dropFrame);
   // 格精度：step<1 且為格倍數（允許浮點誤差 1%）
-  if(step!=null&&step<1&&Math.abs(step*fps-Math.round(step*fps))<0.01){
+  if(step!=null&&step<1&&Math.abs(step*exactFps-Math.round(step*exactFps))<0.01){
     const fr=pad(p.ff), sep=p.df?';':':';
     if(p.hh>0)return`${p.hh}:${pad(p.mm)}:${pad(p.ss)}${sep}${fr}`;
     if(p.mm>0)return`${p.mm}:${pad(p.ss)}${sep}${fr}`;
@@ -2958,7 +2998,14 @@ function beginRendererGesture(mode,{targets=[],context={}}={}){
           && tracks[target[trackField]||0]===trackOwners[target[trackField]||0]
           && !tracks[target[trackField]||0]?.locked)
         && (!context.isCopyDrag || !drag?.grp?.some(({c})=>tracks[c.track||0]?.locked)),
-      canCommit:()=>mode!=='clip-move' || !drag?.gesture.hasMoved() || (drag.rippleActive ? true : Seq.canResolveOverlaps(drag.grpClips || drag.clip)),
+      canCommit:()=>(mode!=='clip-move' || !drag?.gesture.hasMoved() || (drag.rippleActive ? true : Seq.canResolveOverlaps(drag.grpClips || drag.clip)))
+        && (State.overwriteMode || !context.isCopyDrag || !drag?.gesture.hasMoved() || !drag?.grp || (() => {
+          const exIds = drag.exSet || new Set(drag.grp.map(it => it.c.id));
+          return drag.grp.every(({ c }) => !State.cues.some(other =>
+            other.timed !== false && !exIds.has(other.id) && (other.track || 0) === (c.track || 0) &&
+            other.start < c.end - 1e-6 && other.end > c.start + 1e-6
+          ));
+        })()),
       clearSnapGuide:()=>updateSnapGuide(null),
       stopAutoScroll:stopTimelineAutoScroll,
       hideRubberBand:()=>{ $('tlRubber').style.display='none'; },
@@ -3003,7 +3050,7 @@ function startVideoClipPointerDown(e, c, clipEl){
     if(e.detail<2) jklReset();
     const nb=Seq.neighborBounds(c);
     const liveEl=(tlVtracks&&tlVtracks.querySelector(`.clip-block[data-clip-id="${c.id}"]`))||clipEl;
-    drag={mode, clip:c, clipEl:liveEl, startX:e.clientX, startY:e.clientY, startScroll:tlScroll.scrollLeft,
+    drag={mode, clip:c, clipEl:liveEl, fromAudioBlock:!clipEl, startX:e.clientX, startY:e.clientY, startScroll:tlScroll.scrollLeft,
       os:c.offset, oin:c.in, oout:c.out, ov:c.vtrack||0,
       ofadeSourceOffset:c.fadeSourceOffset, ofadeSourceLength:c.fadeSourceLength,
       leftLim:nb.lo, rightLim:(nb.hi===Infinity?Infinity:nb.hi+Seq.len(c)),
@@ -3061,6 +3108,7 @@ function startVideoClipPointerDown(e, c, clipEl){
     mode: 'clip-move',
     clip: c,
     clipEl: clipElById.get(c.id) || clipEl,
+    fromAudioBlock: !clipEl,
     grpClips,
     followers,
     grpById,
@@ -3198,7 +3246,7 @@ tlScroll?.addEventListener?.('mousedown',e=>{
     const previewRowIds=grp.map(item=>item.c.id);
     gesture.addCancelEffect(()=>previewRowIds.forEach(renderSubRow));
     drag={c,mode,startX:e.clientX,startY:e.clientY,startScroll:tlScroll.scrollLeft,os:c.start,oe:c.end,ot:c.track||0,grp,
-      snaps:snapTargets(exSet), isCtrl,isCopyDrag,selectOnPlainClickRelease,selectionBefore,
+      exSet,snaps:snapTargets(exSet), isCtrl,isCopyDrag,selectOnPlainClickRelease,selectionBefore,
       gesture};
     tlTracks.querySelectorAll('.cue-overlap').forEach(el=>el.style.display='none'); // P3：拖曳開始隱藏重疊一次（拖曳期間不重建），免每 frame 全掃
     e.preventDefault(); return;
@@ -3303,6 +3351,8 @@ const _handleDragUpdate = (e) => {
         });
         setSelection({ kind:'sub', ids:newIds });
         State.activeEdge = 'start';
+        drag.exSet = new Set(newIds);
+        drag.snaps = snapTargets(drag.exSet);
         // Re-render blocks so drag can update their DOM elements
         drawTimeline();
         drag.grp.forEach(it => {
@@ -3331,7 +3381,7 @@ const _handleDragUpdate = (e) => {
       drag.shiftKey = shiftNow;
       const ripple = Boolean(State.clipRippleMove) !== Boolean(shiftNow);
       drag.rippleActive = ripple;
-      const targetTrackDelta = clipTrackFromY(e.clientY) - drag.ov;
+      const targetTrackDelta = (drag.fromAudioBlock || vtracksHeight() <= 0) ? 0 : (clipTrackFromY(e.clientY) - drag.ov);
       const plan = planClipGroupGesturePreview({
         selected: drag.origSelected,
         followers: drag.origFollowers,
@@ -3430,22 +3480,91 @@ const _handleDragUpdate = (e) => {
     }
     return;
   }
-  const cuePlan=planCueGesturePreview({
-    mode:drag.mode,
-    originals:drag.grp.map(item=>({
-      start:item.os,end:item.oe,track:item.ot,
-      prevEnd:item.prevEnd,nextStart:item.nextStart,
-    })),
-    deltaTime:dt,
-    targetTrackDelta:trackFromY(e.clientY)-drag.ot,
-    trackCount:State.trackCount,
-    lockedTracks:State.tracks.map(track=>!!track?.locked),
-    overwriteMode:State.overwriteMode,
-    snaps:drag.snaps,
-    snapThreshold:currentThr,
+  const rawTrackDelta = drag.mode === 'move' ? (trackFromY(e.clientY) - drag.ot) : 0;
+  const minCueTrack = Math.min(...drag.grp.map(it => it.ot));
+  const maxCueTrack = Math.max(...drag.grp.map(it => it.ot));
+  const reqCueTrackDelta = clamp(rawTrackDelta, -minCueTrack, Math.max(0, State.trackCount - 1 - maxCueTrack));
+  const canCueChangeTrack = drag.grp.every(it => {
+    const target = it.ot + reqCueTrackDelta;
+    return target >= 0 && target < State.trackCount && !State.tracks[target]?.locked;
+  });
+  const effectiveCueTrackDelta = canCueChangeTrack ? reqCueTrackDelta : 0;
+  const buildCueOriginals = (tDelta, tieDir = dt >= 0 ? 1 : -1) => {
+    if (State.overwriteMode || drag.mode !== 'move' || (!drag.isCopyDrag && tDelta === 0)) {
+      return drag.grp.map(item => ({
+        start: item.os, end: item.oe, track: item.ot,
+        prevEnd: item.prevEnd, nextStart: item.nextStart,
+      }));
+    }
+    const exIds = drag.exSet || new Set(drag.grp.map(item => item.c.id));
+    const probes = drag.grp.map(item => {
+      const targetTrack = item.ot + tDelta;
+      const ps = item.os + dt, pe = item.oe + dt;
+      const pMid = (ps + pe) / 2;
+      const hasMidTie = State.cues.some(c =>
+        c.timed !== false && (c.track || 0) === targetTrack && !exIds.has(c.id) &&
+        Math.abs((c.start + c.end) / 2 - pMid) <= 1e-6
+      );
+      const eps = hasMidTie ? (tieDir * 1e-5) : 0;
+      return { item, start: ps + eps, end: pe + eps, track: targetTrack };
+    });
+    if (probes.length > 1) {
+      const bMap = groupCueNeighborBounds(probes, exIds);
+      return probes.map(p => {
+        const b = bMap.get(p) || { prevEnd: 0, nextStart: Infinity };
+        return { start: p.item.os, end: p.item.oe, track: p.item.ot, prevEnd: b.prevEnd, nextStart: b.nextStart };
+      });
+    }
+    const p = probes[0];
+    const b = p ? cueNeighborBounds(p.start, p.end, p.track, exIds) : { prevEnd: 0, nextStart: Infinity };
+    return [{ start: p.item.os, end: p.item.oe, track: p.item.ot, prevEnd: b.prevEnd, nextStart: b.nextStart }];
+  };
+  const runCuePlan = (tDelta, tieDir) => planCueGesturePreview({
+    mode: drag.mode,
+    originals: buildCueOriginals(tDelta, tieDir),
+    deltaTime: dt,
+    targetTrackDelta: tDelta,
+    trackCount: State.trackCount,
+    lockedTracks: State.tracks.map(track => !!track?.locked),
+    overwriteMode: State.overwriteMode,
+    snaps: drag.snaps,
+    snapThreshold: currentThr,
     snapFrame,
     frameStep,
   });
+  let cuePlan = runCuePlan(effectiveCueTrackDelta, dt >= 0 ? 1 : -1);
+  if (!State.overwriteMode && drag.mode === 'move') {
+    if (effectiveCueTrackDelta !== 0 && cuePlan.trackDelta === 0) {
+      cuePlan = runCuePlan(0, dt >= 0 ? 1 : -1);
+    }
+    if (drag.isCopyDrag && cuePlan.items.every((next, idx) =>
+      next && next.track === drag.grp[idx].ot &&
+      Math.abs(next.start - drag.grp[idx].os) <= 1e-6 &&
+      Math.abs(next.end - drag.grp[idx].oe) <= 1e-6
+    )) {
+      const altPlan = runCuePlan(cuePlan.trackDelta, dt >= 0 ? -1 : 1);
+      const altClear = altPlan.items.every((next, idx) =>
+        next && !(next.track === drag.grp[idx].ot &&
+          Math.abs(next.start - drag.grp[idx].os) <= 1e-6 &&
+          Math.abs(next.end - drag.grp[idx].oe) <= 1e-6)
+      );
+      if (altClear) cuePlan = altPlan;
+      else if (drag.lastValidCopyItems) {
+        cuePlan = { ...cuePlan, items: drag.lastValidCopyItems };
+      }
+    }
+    if (drag.isCopyDrag) {
+      const exIds = drag.exSet || new Set(drag.grp.map(item => item.c.id));
+      const noOverlap = cuePlan.items.every(next =>
+        next && !State.cues.some(c =>
+          c.timed !== false && !exIds.has(c.id) && (c.track || 0) === next.track &&
+          c.start < next.end - 1e-6 && c.end > next.start + 1e-6
+        )
+      );
+      if (noOverlap) drag.lastValidCopyItems = cuePlan.items;
+      else if (drag.lastValidCopyItems) cuePlan = { ...cuePlan, items: drag.lastValidCopyItems };
+    }
+  }
   updateSnapGuide(cuePlan.snapTarget);
   drag.grp.forEach((item,index)=>{
     const next=cuePlan.items[index];
@@ -3976,22 +4095,19 @@ export function toggleVideoTracks() {
 }
 
 export function toggleAllVisibility() {
-  const buses = State.audioProject?.buses || [];
-  const anyVis = State.tracks.some(t => t.visible !== false) || State.videoTracks.some(t => t.visible !== false) || buses.some(t => t.visible !== false);
+  const anyVis = State.tracks.some(t => t.visible !== false) || State.videoTracks.some(t => t.visible !== false);
   State.tracks.forEach(t => t.visible = !anyVis);
   State.videoTracks.forEach(t => t.visible = !anyVis);
-  buses.forEach(t => t.visible = !anyVis);
   recordHistory(anyVis ? '隱藏全部軌道' : '顯示全部軌道');
+  Media.syncVideoTrackVisibility?.();
   drawTimeline(); emit('render:videoSub'); refreshMpvSubs();
 }
 
 export function toggleAllLock() {
-  const buses = State.audioProject?.buses || [];
   const extAudio = Media.externalAudioSources || [];
-  const anyUnlocked = State.tracks.some(t => !t.locked) || State.videoTracks.some(t => !t.locked) || buses.some(t => !t.locked) || State.clips.some(c => !c.locked) || extAudio.some(a => !a.locked);
+  const anyUnlocked = State.tracks.some(t => !t.locked) || State.videoTracks.some(t => !t.locked) || State.clips.some(c => !c.locked) || extAudio.some(a => !a.locked);
   State.tracks.forEach(t => t.locked = anyUnlocked);
   State.videoTracks.forEach(t => t.locked = anyUnlocked);
-  buses.forEach(t => t.locked = anyUnlocked);
   State.clips.forEach(c => c.locked = anyUnlocked);
   extAudio.forEach(a => Media.setExternalAudioLocked(a.id,anyUnlocked));
   recordHistory(anyUnlocked ? '鎖定全部軌道' : '解鎖全部軌道');

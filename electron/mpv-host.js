@@ -95,9 +95,133 @@ function createMpvTemporaryFiles(fs, path, tmpDir, ensureTmp, rootAuthority) {
   return { create, write, stream, remove, cleanup, owns };
 }
 
+function isSafeGuideImageSrc(value) {
+  if (typeof value !== 'string' || !value || value.length > 32768) return false;
+  if (/[\u0000-\u001f\u007f<>]/.test(value)) return false;
+  return /^subtool-local:\/\/resource\/[a-f0-9]{48}$/i.test(value)
+    || /^file:\/\/\/[^\s"'<>]+$/i.test(value)
+    || /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i.test(value);
+}
+
+function unescapeHtmlEntities(str) {
+  return String(str || '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function parseLegacyImageGuideHtml(rawHtml) {
+  if (typeof rawHtml !== 'string' || !rawHtml.includes('img-wrap')) return [];
+  const items = [];
+  const wrapRe = /<div\b([^>]*\bclass=["'][^"']*\bimg-wrap\b[^"']*["'][^>]*)>([\s\S]*?)<\/div>(?=\s*<div\b[^>]*\bimg-wrap\b|\s*$)/gi;
+  let match;
+  let seq = 0;
+  while ((match = wrapRe.exec(rawHtml)) && items.length < 128) {
+    const attrs = match[1] || '';
+    const inner = match[2] || '';
+    const classMatch = /\bclass=["']([^"']*)["']/i.exec(attrs);
+    const classes = (classMatch?.[1] || '').split(/\s+/);
+    const selected = classes.includes('selected');
+    const idMatch = /\bdata-id=["']([^"']{1,256})["']/i.exec(attrs);
+    const id = idMatch ? unescapeHtmlEntities(idMatch[1]) : `legacy-${++seq}`;
+    const styleMatch = /\bstyle=["']([^"']*)["']/i.exec(attrs);
+    const wrapStyle = styleMatch?.[1] || '';
+    const readPx = name => {
+      const m = new RegExp(`\\b${name}\\s*:\\s*(-?\\d+(?:\\.\\d+)?)px`, 'i').exec(wrapStyle);
+      return m ? Number(m[1]) : null;
+    };
+    const left = readPx('left'), top = readPx('top'), width = readPx('width'), height = readPx('height');
+    const box = [left, top, width, height].every(v => v !== null && Number.isFinite(v))
+      ? { x: left, y: top, w: Math.max(0, width), h: Math.max(0, height) }
+      : null;
+    const opMatch = /\bopacity\s*:\s*(\d+(?:\.\d+)?)/i.exec(wrapStyle);
+    const opacity = opMatch ? Math.max(0, Math.min(1, Number(opMatch[1]))) : null;
+
+    let src = '', hidden = false, crop = null;
+    const imgMatch = /<img\b([^>]*)>/i.exec(inner);
+    if (imgMatch) {
+      const imgAttrs = imgMatch[1] || '';
+      const srcMatch = /\bsrc=["']([^"']*)["']/i.exec(imgAttrs);
+      const candSrc = srcMatch ? unescapeHtmlEntities(srcMatch[1]) : '';
+      if (isSafeGuideImageSrc(candSrc)) src = candSrc;
+      const imgStyleMatch = /\bstyle=["']([^"']*)["']/i.exec(imgAttrs);
+      const imgStyle = imgStyleMatch?.[1] || '';
+      hidden = /\bvisibility\s*:\s*hidden\b/i.test(imgStyle);
+      const cropMatch = /\bclip-path\s*:\s*inset\(\s*(-?\d+(?:\.\d+)?)px\s+(-?\d+(?:\.\d+)?)px\s+(-?\d+(?:\.\d+)?)px\s+(-?\d+(?:\.\d+)?)px\s*\)/i.exec(imgStyle);
+      if (cropMatch) crop = [Number(cropMatch[1]), Number(cropMatch[2]), Number(cropMatch[3]), Number(cropMatch[4])].map(v => Math.max(0, v));
+    }
+
+    const handles = {};
+    for (const corner of ['nw', 'ne', 'sw', 'se']) {
+      const hm = new RegExp(`<div\\b[^>]*\\brh-${corner}\\b[^>]*\\bstyle=["']([^"']*)["'][^>]*>`, 'i').exec(inner);
+      if (hm) {
+        const hl = /\bleft\s*:\s*(-?\d+(?:\.\d+)?)px/i.exec(hm[1]);
+        const ht = /\btop\s*:\s*(-?\d+(?:\.\d+)?)px/i.exec(hm[1]);
+        if (hl && ht) handles[corner] = { left: Number(hl[1]), top: Number(ht[1]) };
+      }
+    }
+
+    items.push({
+      id,
+      selected,
+      box,
+      opacity,
+      src,
+      hidden,
+      crop,
+      handles: Object.keys(handles).length ? handles : null,
+    });
+  }
+  return items;
+}
+
+function normaliseImageGuideItems(data) {
+  if (!data) return [];
+  if (typeof data === 'string') return parseLegacyImageGuideHtml(data);
+  if (typeof data !== 'object') return [];
+  if (Array.isArray(data.items)) {
+    const out = [];
+    for (let i = 0; i < Math.min(data.items.length, 128); i++) {
+      const raw = data.items[i];
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const rawId = typeof raw.id === 'string' ? raw.id : String(raw.id ?? '');
+      if (!rawId || rawId.length > 256 || /[\u0000-\u001f\u007f]/.test(rawId)) continue;
+      const b = raw.box;
+      const box = b && typeof b === 'object' && [b.x, b.y, b.w, b.h].every(v => typeof v === 'number' && Number.isFinite(v))
+        ? { x: +b.x, y: +b.y, w: Math.max(0, +b.w), h: Math.max(0, +b.h) }
+        : null;
+      const opacity = typeof raw.opacity === 'number' && Number.isFinite(raw.opacity)
+        ? Math.max(0, Math.min(1, +raw.opacity))
+        : null;
+      const src = isSafeGuideImageSrc(raw.src) ? raw.src : '';
+      const hidden = raw.hidden === true;
+      const crop = Array.isArray(raw.crop) && raw.crop.length === 4 && raw.crop.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0)
+        ? raw.crop.map(Number)
+        : null;
+      let handles = null;
+      if (raw.handles && typeof raw.handles === 'object') {
+        const cleanHandles = {};
+        for (const corner of ['nw', 'ne', 'sw', 'se']) {
+          const h = raw.handles[corner];
+          if (h && typeof h === 'object' && Number.isFinite(h.left) && Number.isFinite(h.top)) {
+            cleanHandles[corner] = { left: +h.left, top: +h.top };
+          }
+        }
+        if (Object.keys(cleanHandles).length) handles = cleanHandles;
+      }
+      out.push({ id: rawId, selected: raw.selected === true, box, opacity, src, hidden, crop, handles });
+    }
+    return out;
+  }
+  if (typeof data.html === 'string') return parseLegacyImageGuideHtml(data.html);
+  return [];
+}
+
 function createMpvHost(deps) {
   const {
-    BrowserWindow, spawn, createConnection, fs, path, url, allowInternalDocument,
+    BrowserWindow, spawn, createConnection, fs, path, url, allowInternalDocument, revokeInternalDocument,
     getMainWindow, supported, findExecutable, ensureTmp, tmpDir, tempRootAuthority,
     guideHtml, fontsDir, onEvent, describeSource, getPerformanceProfile = () => null, log = () => {},
     now = () => Date.now(), delay = ms => new Promise(resolve => setTimeout(resolve, ms)),
@@ -164,7 +288,7 @@ function createMpvHost(deps) {
   let parentHidden = false;
   let hostShown = false;
   let guide = null;
-  let imagesHtml = '';
+  let imageItems = [];
   let timecodeWatermark = '';
   let timecodeWatermarkRect = null;
   let subOwner = null;
@@ -234,7 +358,7 @@ function createMpvHost(deps) {
   }
 
   function guideHasVisibleContent() {
-    return !!(guide || imagesHtml || timecodeWatermark);
+    return !!(guide || imageItems.length || timecodeWatermark);
   }
 
   function executeGuide(script) {
@@ -714,7 +838,7 @@ function createMpvHost(deps) {
     parentHidden = false;
     hostShown = false;
     guide = null;
-    imagesHtml = '';
+    imageItems = [];
   }
 
   function stopProcess() {
@@ -762,6 +886,9 @@ function createMpvHost(deps) {
     stopProcess();
     closeProcessLog();
     destroyWindows();
+    if (guideOwner?.file) {
+      try { revokeInternalDocument?.(guideOwner.file); } catch (error) {}
+    }
     temporaryFiles.remove(guideOwner);
     if (subOwner) retiredFiles.add(subOwner);
     guideOwner = null;
@@ -1297,7 +1424,10 @@ function createMpvHost(deps) {
       hasShadow: false, skipTaskbar: true, thickFrame: false,
       resizable: false, movable: false, minimizable: false, maximizable: false,
       fullscreenable: false, focusable: false, acceptFirstMouse: false,
-      webPreferences: { offscreen: false, backgroundThrottling: false },
+      webPreferences: {
+        offscreen: false, backgroundThrottling: false,
+        contextIsolation: true, nodeIntegration: false, sandbox: true,
+      },
     });
     hostShown = true;
     try { hostWin.setIgnoreMouseEvents(true, { forward: true }); } catch (error) {}
@@ -1311,6 +1441,7 @@ function createMpvHost(deps) {
       fullscreenable: false, focusable: false,
       webPreferences: {
         offscreen: false, backgroundThrottling: false, webSecurity: true,
+        contextIsolation: true, nodeIntegration: false, sandbox: true,
       },
     });
     /* guide 只有原生畫面上的視覺職責；所有 pointer 都穿透到主 renderer 的
@@ -1506,10 +1637,13 @@ function createMpvHost(deps) {
   }
 
   function setImageGuide(data) {
-    imagesHtml = (data && data.html) || (typeof data === 'string' ? data : '');
-    const imageRect = data && data.rect;
+    imageItems = normaliseImageGuideItems(data);
+    const rawRect = data && typeof data === 'object' ? data.rect : null;
+    const imageRect = rawRect && [rawRect.x, rawRect.y, rawRect.w, rawRect.h].every(Number.isFinite)
+      ? { x: +rawRect.x, y: +rawRect.y, w: +rawRect.w, h: +rawRect.h }
+      : null;
     if (!alive(guideWin)) return true;
-    executeGuide(`window.setImages(${JSON.stringify(imagesHtml)}, ${JSON.stringify(imageRect)})`);
+    executeGuide(`window.setImages(${JSON.stringify(imageItems)}, ${JSON.stringify(imageRect)})`);
     if (guideHasVisibleContent()) {
       showGuide();
     } else {

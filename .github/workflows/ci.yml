@@ -5,12 +5,28 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/workflows/release-mac.yml'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+      - '.github/workflows/release-mac.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   portable:
     name: 跨平台驗證
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -25,6 +41,7 @@ jobs:
   windows-desktop:
     name: Windows 桌面驗證
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -57,6 +74,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Rust toolchain override failed' }
           New-Item -ItemType Directory -Force electron/ffmpeg | Out-Null
           Copy-Item -LiteralPath $env:FFMPEG_PATH, $env:FFPROBE_PATH -Destination electron/ffmpeg
+      - name: Cache Rust Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            electron/card-vision/target
+          key: ${{ runner.os }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1.100.0-
       # Test builds refuse HTTP; this verifies source frames and cache contracts without cloud calls.
       - name: Test screen text native engine offline
         run: npm run test:card-vision
@@ -70,6 +98,7 @@ jobs:
   macos-arm64:
     name: macOS Apple Silicon 驗證
     runs-on: macos-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -85,6 +114,17 @@ jobs:
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup override set 1.100.0
+      - name: Cache Rust Cargo artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            electron/card-vision/target
+          key: ${{ runner.os }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1.100.0-
       - name: Test screen text native engine offline
         run: npm run test:card-vision
       - name: Build screen text release engine

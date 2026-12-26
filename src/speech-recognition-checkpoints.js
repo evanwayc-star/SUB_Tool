@@ -1,7 +1,7 @@
 import { cacheTransaction } from './cache-transaction.js';
 
 // Bump when request models, audio preprocessing, or the returned word schema change.
-const SCHEMA = 2;
+const SCHEMA = 3;
 const MAX_RECORDS = 160;
 const MAX_AGE = 30 * 86400000;
 const hex = async (bytes) =>
@@ -17,6 +17,7 @@ export async function recognitionCheckpointKey(samples, chunk, options) {
       options.provider,
       options.taskMode,
       options.builtinModel,
+      String(options.preferredBuiltinModel || ''),
       options.language,
       options.prompt,
       options.temperature,

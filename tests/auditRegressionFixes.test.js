@@ -208,6 +208,7 @@ describe('P1/P2：混音器、時間軸群組 M/S、WCPreview、字型預載與�
     vi.useFakeTimers();
     try {
       const { State } = await import('../src/state.js');
+      const { History } = await import('../src/history.js');
       const { renderMixer, mixerAdjustAllDb } = await import('../src/mixer.js');
       const { on } = await import('../src/events.js');
       const historyLabels = [];
@@ -235,13 +236,16 @@ describe('P1/P2：混音器、時間軸群組 M/S、WCPreview、字型預載與�
       expect(historyLabels.at(-1)).toBe('所有音訊軌音量增加 1 dB');
       expect(historyLabels.at(-1)).not.toContain('ANaN');
 
-      historyLabels.length = 0;
+      History.reset();
+      const baselineLen = History.stack.length;
       for (let i = 0; i < 4; i++) {
         const volEl = document.querySelector('.mx-grp-vol');
         volEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }));
       }
+      expect(History.stack).toHaveLength(baselineLen + 1);
       vi.advanceTimersByTime(400);
-      expect(historyLabels).toHaveLength(1);
+      expect(History.stack).toHaveLength(baselineLen + 1);
+      expect(History.stack.at(-1)?.label).toBe('調整群組音量：國語 2.0');
       listening = false;
     } finally {
       vi.useRealTimers();

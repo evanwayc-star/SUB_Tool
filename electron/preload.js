@@ -188,6 +188,7 @@ contextBridge.exposeInMainWorld('subtool', {
   recognizeScreenText: request => ipcRenderer.invoke('ocr:recognize', request),
   cancelScreenText: (requestId, keepPartial = false) => ipcRenderer.invoke('ocr:cancel', requestId, keepPartial === true),
   onScreenTextProgress: callback => {
+    if (typeof callback !== 'function') return () => {};
     const listener = (_event, update) => callback(update);
     ipcRenderer.on('ocr:progress', listener);
     return () => ipcRenderer.removeListener('ocr:progress', listener);
@@ -273,22 +274,55 @@ contextBridge.exposeInMainWorld('subtool', {
   getStartupFile: () => ipcRenderer.invoke('app:getStartupFile'),
   openCompareWindow: (payload) => ipcRenderer.send('open-compare-window', payload),
   syncCompareWindow: (payload) => ipcRenderer.send('sync-compare-window', payload),
-  onCompareCommand: (cb) => ipcRenderer.on('compare:command', (e, command) => cb(command)),
-  onCompareClosed: (cb) => ipcRenderer.on('compare:closed', () => cb()),
-  onAppRequestClose: (cb) => ipcRenderer.on('app:request-close', () => cb()),
-  onMacEditAction: (cb) => ipcRenderer.on('app:mac-edit-action', (_e, action) => cb(action)),
+  onCompareCommand: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_e, command) => cb(command);
+    ipcRenderer.on('compare:command', listener);
+    return () => ipcRenderer.removeListener('compare:command', listener);
+  },
+  onCompareClosed: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = () => cb();
+    ipcRenderer.on('compare:closed', listener);
+    return () => ipcRenderer.removeListener('compare:closed', listener);
+  },
+  onAppRequestClose: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = () => cb();
+    ipcRenderer.on('app:request-close', listener);
+    return () => ipcRenderer.removeListener('app:request-close', listener);
+  },
+  onMacEditAction: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_e, action) => cb(action);
+    ipcRenderer.on('app:mac-edit-action', listener);
+    return () => ipcRenderer.removeListener('app:mac-edit-action', listener);
+  },
   performNativeEdit: (action) => ipcRenderer.invoke('app:native-edit', action),
   minimizeApp: () => ipcRenderer.invoke('app:minimize'),
   cancelCloseApp: () => ipcRenderer.invoke('app:cancelClose'),
   closeApp: () => ipcRenderer.invoke('app:close'),
-  onOpenFile:    (cb) => ipcRenderer.on('app:open-file', (e, path) => cb(path)),
+  onOpenFile:    (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_e, path) => cb(path);
+    ipcRenderer.on('app:open-file', listener);
+    return () => ipcRenderer.removeListener('app:open-file', listener);
+  },
   queueResume:  () => ipcRenderer.invoke('queue:resume'),
   onQueueStatus:(cb) => {
+    if (typeof cb !== 'function') return () => {};
     ipcRenderer.removeAllListeners('queue-status');
-    ipcRenderer.on('queue-status', (e, d) => cb(d));
+    const listener = (_e, d) => cb(d);
+    ipcRenderer.on('queue-status', listener);
     ipcRenderer.invoke('queue:getStatus').then(d => cb(d)).catch(() => {});
+    return () => ipcRenderer.removeListener('queue-status', listener);
   },
-  onProgress:   (cb) => ipcRenderer.on('task-progress', (e, d) => cb(d)),
+  onProgress:   (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_e, d) => cb(d);
+    ipcRenderer.on('task-progress', listener);
+    return () => ipcRenderer.removeListener('task-progress', listener);
+  },
   mpv: {
     detect:    ()      => ipcRenderer.invoke('mpv:detect'),
     launch:    (opts)  => ipcRenderer.invoke('mpv:launch', opts),
@@ -327,6 +361,12 @@ contextBridge.exposeInMainWorld('subtool', {
     subSet:    (ass, sourceSessionId, clock) => ipcRenderer.invoke('mpv:subSet', ass, sourceSessionId, clock),
     subVisible:(v)     => ipcRenderer.invoke('mpv:subVisible', v),
     quit:      ()      => ipcRenderer.invoke('mpv:quit'),
-    onEvent:   (cb)    => { ipcRenderer.removeAllListeners('mpv:event'); ipcRenderer.on('mpv:event', (_, d) => cb(d)); },
+    onEvent:   (cb)    => {
+      if (typeof cb !== 'function') return () => {};
+      ipcRenderer.removeAllListeners('mpv:event');
+      const listener = (_e, d) => cb(d);
+      ipcRenderer.on('mpv:event', listener);
+      return () => ipcRenderer.removeListener('mpv:event', listener);
+    },
   },
 });

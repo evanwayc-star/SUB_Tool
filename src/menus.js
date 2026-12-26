@@ -1173,15 +1173,15 @@ export function showClipFade(c){
     const a=$('cfIn'), b=$('cfOut'), aV=$('cfInV'), bV=$('cfOutV');
     if(aV) setupTimecodeInput(aV,{allowSeconds:true});
     if(bV) setupTimecodeInput(bV,{allowSeconds:true});
-    if(a) a.oninput=()=>{ if(aV) aV.value=secToEncore(+a.value, State.fps, State.dropFrame); };
-    if(b) b.oninput=()=>{ if(bV) bV.value=secToEncore(+b.value, State.fps, State.dropFrame); };
+    if(a) a.oninput=()=>{ if(aV){ aV.value=secToEncore(+a.value, State.fps, State.dropFrame); aV.dispatchEvent(new Event('tc-revalidate')); } };
+    if(b) b.oninput=()=>{ if(bV){ bV.value=secToEncore(+b.value, State.fps, State.dropFrame); bV.dispatchEvent(new Event('tc-revalidate')); } };
     if(aV) aV.onchange=()=>{
         const v = parseDurationInput(aV.value);
-        if(v!==null) { a.value = Math.max(0, Math.min(maxF, v)); aV.value = secToEncore(+a.value, State.fps, State.dropFrame); }
+        if(v!==null) { a.value = Math.max(0, Math.min(maxF, v)); aV.value = secToEncore(+a.value, State.fps, State.dropFrame); aV.dispatchEvent(new Event('tc-revalidate')); }
     };
     if(bV) bV.onchange=()=>{
         const v = parseDurationInput(bV.value);
-        if(v!==null) { b.value = Math.max(0, Math.min(maxF, v)); bV.value = secToEncore(+b.value, State.fps, State.dropFrame); }
+        if(v!==null) { b.value = Math.max(0, Math.min(maxF, v)); bV.value = secToEncore(+b.value, State.fps, State.dropFrame); bV.dispatchEvent(new Event('tc-revalidate')); }
     };
   },0);
 }
@@ -1194,18 +1194,39 @@ export function showClipSpeed(c){
   const currentRate=Number(c.speed)>0?Number(c.speed):1;
   const controller=new AbortController();
   let preparing=false;
+  let syncedDurationValue=secToEncore(Seq.len(c),State.fps,State.dropFrame);
+  let lastHandledDuration=syncedDurationValue;
+  let durationDirty=false;
   const session=openModal(`速度與反轉 — ${escapeHTML(c.name||'')}`,
     `<div class="dlg-stack">`+
     `<div class="dlg-grid">`+
     `<div class="dlg-field"><label for="clipSpeedPercent">速度（25–400%）</label><input id="clipSpeedPercent" type="number" min="25" max="400" step="0.01" value="${+(currentRate*100).toFixed(3)}"></div>`+
-    `<div class="dlg-field"><label for="clipSpeedDuration">持續時間</label><input id="clipSpeedDuration" type="text" value="${secToEncore(Seq.len(c),State.fps,State.dropFrame)}"></div>`+
+    `<div class="dlg-field"><label for="clipSpeedDuration">持續時間</label><input id="clipSpeedDuration" class="dlg-tc-input" type="text" value="${syncedDurationValue}"></div>`+
     `</div>`+
     `<label class="dlg-check"><input id="clipSpeedReverse" type="checkbox" ${c.reverse?'checked':''}> <span>反轉影片（未分離原音同步反向播放）</span></label>`+
     `</div>`,
     [{label:'取消',act:()=>session.close()},
      {label:'套用',primary:true,enterDefault:true,act:async()=>{
        if(preparing||!session.isCurrent()||!owns()) return;
-       const rate=Number($('clipSpeedPercent')?.value)/100;
+       const durInput=$('clipSpeedDuration');
+       const spdInput=$('clipSpeedPercent');
+       const durationModified=durationDirty||(durInput&&durInput.value!==syncedDurationValue);
+       if(durInput?.getAttribute('aria-invalid')==='true'){
+         showToast(durInput.dataset.tcError||'請輸入有效的持續時間');
+         return;
+       }
+       if(durationModified){
+         const durSec=parseDurationInput(durInput?.value);
+         if(durSec===null||durSec<=0){
+           showToast(durInput?.dataset?.tcError||'請輸入有效的持續時間');
+           return;
+         }
+         if(durInput&&durInput.value!==lastHandledDuration&&spdInput){
+           spdInput.value=+(sourceLength/durSec*100).toFixed(3);
+           lastHandledDuration=durInput.value;
+         }
+       }
+       const rate=Number(spdInput?.value)/100;
        if(!Number.isFinite(rate)||rate<0.25||rate>4){ showToast('速度須介於 25% 至 400%'); return; }
        const reverse=!!$('clipSpeedReverse')?.checked;
        preparing=true;
@@ -1223,12 +1244,24 @@ export function showClipSpeed(c){
   setupTimecodeInput(duration,{allowSeconds:true});
   speed?.addEventListener('input',()=>{
     const rate=Number(speed.value)/100;
-    if(Number.isFinite(rate)&&rate>0) duration.value=secToEncore(sourceLength/rate,State.fps,State.dropFrame);
+    if(Number.isFinite(rate)&&rate>0&&duration){
+      syncedDurationValue=secToEncore(sourceLength/rate,State.fps,State.dropFrame);
+      lastHandledDuration=syncedDurationValue;
+      durationDirty=false;
+      duration.value=syncedDurationValue;
+      duration.dispatchEvent(new Event('tc-revalidate'));
+    }
+  });
+  duration?.addEventListener('input',()=>{
+    durationDirty=true;
   });
   duration?.addEventListener('change',()=>{
-    let seconds=parseTimecodeInput(duration.value);
-    if(seconds===null) seconds=Number(duration.value);
-    if(Number.isFinite(seconds)&&seconds>0) speed.value=+(sourceLength/seconds*100).toFixed(3);
+    durationDirty=true;
+    const seconds=parseDurationInput(duration.value);
+    if(seconds!==null&&seconds>0){
+      lastHandledDuration=duration.value;
+      if(speed) speed.value=+(sourceLength/seconds*100).toFixed(3);
+    }
   });
   setTimeout(()=>{if(session.isCurrent()&&owns()) speed?.focus();},0);
 }
@@ -1325,10 +1358,10 @@ export function showCrossfade(c){
     if(!current()) return;
     const s=$('xfT'), sV=$('xfTV');
     if(sV) setupTimecodeInput(sV,{allowSeconds:true});
-    if(s) s.oninput=()=>{ if(sV) sV.value=secToEncore(+s.value, State.fps, State.dropFrame); };
+    if(s) s.oninput=()=>{ if(sV){ sV.value=secToEncore(+s.value, State.fps, State.dropFrame); sV.dispatchEvent(new Event('tc-revalidate')); } };
     if(sV) sV.onchange=()=>{
         const v = parseDurationInput(sV.value);
-        if(v!==null) { s.value = Math.max(minT, Math.min(maxT, v)); sV.value = secToEncore(+s.value, State.fps, State.dropFrame); }
+        if(v!==null) { s.value = Math.max(minT, Math.min(maxT, v)); sV.value = secToEncore(+s.value, State.fps, State.dropFrame); sV.dispatchEvent(new Event('tc-revalidate')); }
     };
   },0);
 }

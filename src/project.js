@@ -562,9 +562,26 @@ function resetProject(){
 // 修改專案格網。保留實測值供播放器及手動存檔，但不讓測量本身產生 dirty。
 // 未儲存判斷與等待 picker 時的丟棄同意使用相同投影，避免兩處規則分歧。
 function _clipContent({fps,...clip}){ return clip; }
+function _streamContent(stream){
+  if(!stream || typeof stream!=='object' || Array.isArray(stream)) return stream;
+  const {collapsed:_collapsed,...rest}=stream;
+  return rest;
+}
+function _audioProjectContent(audioProject){
+  if(!audioProject || typeof audioProject!=='object' || Array.isArray(audioProject)) return audioProject;
+  const {monitor:_monitor,...rest}=audioProject;
+  if(rest.exportLayout && typeof rest.exportLayout==='object' && !Array.isArray(rest.exportLayout)){
+    const streams=Array.isArray(rest.exportLayout.streams)
+      ? rest.exportLayout.streams.map(_streamContent)
+      : rest.exportLayout.streams;
+    rest.exportLayout={...rest.exportLayout,streams};
+  }
+  return rest;
+}
 function _projectContentString(data){
   const clips=Array.isArray(data.clips)?data.clips.map(_clipContent):data.clips;
-  return JSON.stringify({...data,clips,playhead:0,pxPerSec:0,vtracksCollapsed:false});
+  const audioProject=_audioProjectContent(data.audioProject);
+  return JSON.stringify({...data,clips,...(data.audioProject!==undefined?{audioProject}:{}),playhead:0,pxPerSec:0,vtracksCollapsed:false});
 }
 
 // 開啟同意要涵蓋選檔後的 FileReader、字型與素材查詢，直到真正取代 State。
@@ -1174,11 +1191,11 @@ function startNewProject() {
          if(!ownsClear()) return false;
          State.cues = []; State.notes = [];
          clearSelection();
-         State.listTrack = 0; State.tracks = []; ensureTk(0);
+         State.listTrack = 0; State.tracks = []; ensureTk(1);
          if (State.subMode) toggleSubMode();
          resetProject(); setFirstLoad(true);
          video.pause(); video.removeAttribute('src'); video.load();
-         State.mediaName = ''; State.mediaPath = ''; State.mediaSize = 0;
+         State.mediaName = null; State.mediaPath = null; State.mediaSize = 0;
          Media.reset();
          History.reset();
          const nv = $('noVideo'); if (nv) nv.style.display = '';

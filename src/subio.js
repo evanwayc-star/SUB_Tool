@@ -25,7 +25,8 @@ import { escapeHTML, b64ToBytes, decodeText, readFile, pickFile } from './util.j
 import { Media } from './media.js';
 import { measureSubtitleBackgroundLayouts } from './subtitle-background-layout.js';
 import { parseTimecodeInput } from './tcparse.js';
-import { ASS_PLAY_RES, assPlayResX, fontsReady, getAllPresets, loadFonts, presetIdentity, STYLE_DEFAULTS } from './substyle.js';
+import { ASS_PLAY_RES, assPlayResX, CUE_STYLE_KEYS, fontsReady, getAllPresets, loadFonts, presetIdentity, pruneRedundantCueStyle, STYLE_DEFAULTS } from './substyle.js';
+import { planCueStyleAssignment } from './subtitle-style-engine.js';
 import { buildSubtitleImportPlan } from './project-intake-engine.js';
 import { Project } from './project.js';
 import { projectCanvasSize } from './project-canvas.js';
@@ -1758,24 +1759,48 @@ export function _openImportModal(title, parsed, kind, owns=Project.captureWorksp
             showToast('字幕或專案已變更，請重新執行並確認'); return false;
           }
         }
+        const sourceCues = importPlan?.cues || parsed;
         let targetTk;
         if (selVal === 'new') {
           const trk = newTrack(tkName);
           if (importPlan?.trackPatch) { Object.assign(trk, importPlan.trackPatch); trk.name = tkName; }
           else if (selectedPresetStyle) Object.assign(trk, selectedPresetStyle);
+          else if (!hasRoundTripMetadata && Array.isArray(sourceCues) && sourceCues.length > 0
+            && sourceCues.every(p => p?.style && typeof p.style === 'object')) {
+            const firstStyle = sourceCues[0].style;
+            const sharedStyle = {};
+            for (const key of CUE_STYLE_KEYS) {
+              if (firstStyle[key] != null && sourceCues.every(p => Object.is(p.style[key], firstStyle[key]))) {
+                sharedStyle[key] = firstStyle[key];
+              }
+            }
+            if (Object.keys(sharedStyle).length === CUE_STYLE_KEYS.length || kind === 'ass') {
+              Object.assign(trk, sharedStyle);
+            }
+          }
           State.tracks.push(trk); syncTrackCount();
           targetTk = State.tracks.length - 1;
         } else { targetTk = +selVal; }
         session.close({committed:true});
-        const sourceCues = importPlan?.cues || parsed;
+        const targetTrack = State.tracks[targetTk];
         const newCues = sourceCues.map(p => {
           const s = Number.isFinite(Number(p.start)) ? Number(p.start) : 0;
           const e = Number.isFinite(Number(p.end)) ? Math.max(s, Number(p.end)) : s;
           const cue = { id: newId(), start: s, end: e, text: p.text || '', track: targetTk, timed: p.timed !== false && !(p.start === 0 && p.end === 0 && kind === 'txt') };
-          if (selVal !== 'new' && selectedPresetStyle) {
-            cue.style = Object.assign({}, selectedPresetStyle, p.style && typeof p.style === 'object' ? p.style : {});
+          if (selectedPresetStyle) {
+            const desiredStyle = Object.assign({}, p.style && typeof p.style === 'object' ? p.style : {}, selectedPresetStyle);
+            if (selVal === 'new') {
+              cue.style = desiredStyle;
+              pruneRedundantCueStyle(cue, targetTrack);
+            } else {
+              const stylePlan = planCueStyleAssignment({ cue: {}, targetTrack, desiredStyle });
+              if (stylePlan.style) cue.style = stylePlan.style;
+            }
           } else if (p.style && typeof p.style === 'object') {
             cue.style = Object.assign({}, p.style);
+            if (selVal === 'new' && !hasRoundTripMetadata) {
+              pruneRedundantCueStyle(cue, targetTrack);
+            }
           }
           return cue;
         });

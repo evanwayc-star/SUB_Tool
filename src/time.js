@@ -80,6 +80,24 @@ export function getExactFps(fps) {
 }
 
 /**
+ * 取得有效 SMPTE Drop-Frame 模式下每非整十分鐘起始應跳過的格數。
+ * - 29.97 DF -> 2（跳過 00、01）
+ * - 59.94 DF -> 4（跳過 00..03）
+ * - 其餘格率或未啟用 DF -> 0
+ *
+ * @param {number} fps 影格率
+ * @param {boolean} [df=false] 是否啟用 Drop-Frame
+ * @returns {number}
+ */
+function getDropFrameCount(fps, df = false) {
+  if (!df) return 0;
+  const exactFps = getExactFps(fps);
+  if (Math.abs(exactFps - 30000 / 1001) < 0.01) return 2;
+  if (Math.abs(exactFps - 60000 / 1001) < 0.01) return 4;
+  return 0;
+}
+
+/**
  * 將秒數分解為 Encore 時碼分量 (時/分/秒/格)。
  * 
  * @param {number} s 時間（秒）
@@ -190,16 +208,12 @@ function encoreToSec(t, fps, df = false) {
 
   const exactFps = getExactFps(fps);
   const timebase = Math.round(exactFps);
+  const dropFrames = getDropFrameCount(fps, df);
 
-  if (df && Math.abs(exactFps - 30000 / 1001) < 0.01) {
+  if (dropFrames > 0) {
     const totalMin = 60 * hh + mm;
-    const n = timebase * 3600 * hh + timebase * 60 * mm + timebase * ss + ff - 2 * (totalMin - Math.floor(totalMin / 10));
-    return n / exactFps;
-  }
-
-  if (df && Math.abs(exactFps - 60000 / 1001) < 0.01) {
-    const totalMin = 60 * hh + mm;
-    const n = timebase * 3600 * hh + timebase * 60 * mm + timebase * ss + ff - 4 * (totalMin - Math.floor(totalMin / 10));
+    const safeFf = (ss === 0 && totalMin % 10 !== 0 && ff < dropFrames) ? dropFrames : ff;
+    const n = timebase * 3600 * hh + timebase * 60 * mm + timebase * ss + safeFf - dropFrames * (totalMin - Math.floor(totalMin / 10));
     return n / exactFps;
   }
 
@@ -235,4 +249,5 @@ export {
   assToSec,
   encoreToSec,
   snapTimeToFrame,
+  getDropFrameCount,
 };

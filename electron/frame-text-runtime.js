@@ -161,6 +161,7 @@ function createFrameTextRuntime({ resourcesDir, visionGpu, paddleServer = null, 
               fastMode: false,
               modelVariant: paddleServer?.isReady?.() ? 'server' : 'mobile',
               detectOnly: true,
+              signal: abortController.signal,
               timeoutMs,
             });
             if (active !== job) return;
@@ -212,11 +213,12 @@ function createFrameTextRuntime({ resourcesDir, visionGpu, paddleServer = null, 
         throw new Error('PP-OCRv5 Server 高精度模型管理員尚未就緒');
       }
       return new Promise((resolve, reject) => {
+        const abortController = new AbortController();
         const destroyed = () => { void cancelActiveOnly(new Error('辨識視窗已關閉')); };
         const id = request.requestId;
         const isServer = input.model === 'ppocr-v5-server';
         const job = {
-          id, kind: 'gpu', owner, resolve, reject, destroyed,
+          id, kind: 'gpu', owner, resolve, reject, destroyed, abortController,
           timer: setTimeout(() => { void cancelActiveOnly(new Error('本機 GPU 文字辨識逾時')); }, isServer ? Math.max(timeoutMs, 300000) : timeoutMs),
         };
         active = job;
@@ -236,6 +238,7 @@ function createFrameTextRuntime({ resourcesDir, visionGpu, paddleServer = null, 
             smartRescue: input.model !== 'ppocr-v5-fast',
             fastMode: input.model === 'ppocr-v5-fast',
             modelVariant: isServer ? 'server' : 'mobile',
+            signal: abortController.signal,
             timeoutMs,
           });
           if (active !== job) return;

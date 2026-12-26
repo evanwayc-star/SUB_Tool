@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
 const { createSettingsFile } = require('../electron/settings-file.js');
-const { mergeRendererConfig } = require('../electron/ipc-guards.js');
+const { mergeRendererConfig, sanitizeKeyBindings } = require('../electron/ipc-guards.js');
 const { createProjectWorkspace } = require('../electron/project-file-authority-engine.js');
 const roots = [];
 
@@ -20,6 +20,7 @@ function shortcutHandlers(root, fsModule = fs) {
     getConfigDir: () => root,
     path, fs: fsModule,
     createSettingsFile: options => createSettingsFile({ ...options, fsModule }),
+    sanitizeKeyBindings,
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     console: { error() {} },
   });

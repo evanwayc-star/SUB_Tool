@@ -7,6 +7,9 @@
 import { clamp } from './util.js';
 import { secToSRT, secToASS, secToEncore, srtToSec, assToSec, encoreToSec, getExactFps } from './time.js';
 import { ASS_PLAY_RES, effStyle, styleToAssStyleLine, cueAssTags, cueAssPos, assJoinLines, assJoinVertical, verticalAssCols, assAlignN, assEscapeText, assHorizontalTextLayout, subtitleBackgroundCssMetrics, STYLE_ONLY_KEYS, CUE_STYLE_KEYS, STYLE_DEFAULTS, uiFontNameFromAss, normalizeStyleValue, normalizeStyleRecord } from './substyle.js';
+import audioGroups from '../shared/audio-groups.cjs';
+
+const { normalizeAudioLanguage } = audioGroups;
 function finiteBackgroundLayout(layout){
   if(!layout || typeof layout !== 'object') return null;
   const lineIndex = Number(layout.lineIndex);
@@ -159,6 +162,15 @@ class AssDocumentBuilder {
     }
   }
 
+  buildSections() {
+    let stylesBlock = '';
+    for (const line of this.styles.values()) stylesBlock += line + '\n';
+    const backgrounds = this.events.filter(e => e.type === 'background').map(e => e.text);
+    const texts = this.events.filter(e => e.type === 'text').map(e => e.text);
+    const body = [...backgrounds, ...texts].join('\n');
+    return `[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n${stylesBlock}\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${body}\n`;
+  }
+
   build(metadata) {
     let stylesBlock = '';
     for (const line of this.styles.values()) stylesBlock += line + '\n';
@@ -249,7 +261,40 @@ const MAX_SUBTOOL_META_CUES = 100000;
 const MAX_SUBTOOL_META_TEXT = 100000;
 const MAX_SUBTOOL_META_SECONDS = 1000000000;
 const MAX_SUBTOOL_META_FRAME = 1000000000000;
-const TRACK_META_KEYS = new Set(['name', 'visible', 'locked', 'posPct', ...Object.keys(STYLE_DEFAULTS)]);
+const TRACK_META_KEYS = new Set(['name', 'visible', 'locked', 'posPct', 'language', 'audioLanguage', 'group', 'height', ...Object.keys(STYLE_DEFAULTS)]);
+
+export function computeAssEventsDigest(lines){
+  let h1=0x811c9dc5;
+  let h2=0x9e3779b9;
+  const feed=str=>{
+    for(let i=0;i<str.length;i++){
+      const code=str.charCodeAt(i);
+      h1^=code;
+      h1=Math.imul(h1, 0x01000193)>>>0;
+      h2^=code;
+      h2=Math.imul(h2^(h2>>>15), 0x85ebca6b)>>>0;
+    }
+  };
+  let section='';
+  const list=Array.isArray(lines) ? lines : String(lines??'').replace(/\r/g,'').split('\n');
+  for(const rawLine of list){
+    const trimmed=String(rawLine??'').trim();
+    if(!trimmed) continue;
+    const sectionMatch=trimmed.match(/^\[([^\]]+)]$/);
+    if(sectionMatch){
+      section=sectionMatch[1].trim().toLowerCase();
+      continue;
+    }
+    if(section==='v4+ styles' || section==='v4 styles' || section==='events'){
+      const canonicalSection=section==='v4 styles' ? 'v4+ styles' : section;
+      feed(canonicalSection);
+      feed('\n');
+      feed(trimmed);
+      feed('\n');
+    }
+  }
+  return (h1>>>0).toString(16).padStart(8,'0')+(h2>>>0).toString(16).padStart(8,'0');
+}
 const CUE_META_KEYS = new Set(['id', 'startFrame', 'endFrame', 'start', 'end', 'text', 'track', 'timed', 'style']);
 
 function hasOwn(obj, key){ return Object.prototype.hasOwnProperty.call(obj, key); }
@@ -279,6 +324,21 @@ function normalizeTrackRecord(value, strict=false){
     if(key === 'name') clean=safeLabel(raw);
     else if(key === 'visible' || key === 'locked') clean=typeof raw === 'boolean' ? raw : null;
     else if(key === 'posPct') clean=boundedNumber(raw, 0, 100);
+    else if(key === 'language' || key === 'audioLanguage'){
+      if(typeof raw === 'string' && raw.length <= 64 && !/[\u0000-\u001f\u007f]/.test(raw)){
+        const normalizedLang=normalizeAudioLanguage(raw);
+        if(normalizedLang) clean=normalizedLang;
+        else if(!strict && !raw.trim()) continue;
+      }
+    }
+    else if(key === 'group'){
+      clean=typeof raw === 'string' && raw.length <= 64 && !/[\u0000-\u001f\u007f]/.test(raw) ? raw.trim() : null;
+    }
+    else if(key === 'height'){
+      clean=strict
+        ? boundedNumber(raw, 20, 100000)
+        : (typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= 100000 ? Math.max(20, raw) : null);
+    }
     else clean=normalizeStyleValue(key, raw, true);
     if(clean == null){
       if(strict) return null;
@@ -337,6 +397,7 @@ function buildSubtoolMetadata(cues, fps, tracks, options){
     const normalized=normalizeTrackRecord(source);
     if(isPlainRecord(source)){
       for(const key of TRACK_META_KEYS){
+        if((key === 'language' || key === 'audioLanguage') && typeof source[key] === 'string' && !source[key].trim()) continue;
         if(source[key] != null && !hasOwn(normalized, key)) return null;
       }
     }
@@ -399,9 +460,14 @@ function validateMetadataCue(value, trackCount, exactFps){
   return out;
 }
 function validateSubtoolMetadata(value){
-  const keys=new Set(['version', 'fps', 'dropFrame', 'tracks', 'cues']);
+  const keys=new Set(['version', 'fps', 'dropFrame', 'tracks', 'cues', 'eventsDigest']);
   if(!isPlainRecord(value) || Object.keys(value).some(key=>!keys.has(key))) return null;
   if(value.version !== SUBTOOL_META_VERSION || !hasOwn(value, 'fps') || !hasOwn(value, 'dropFrame') || !Array.isArray(value.tracks) || !Array.isArray(value.cues)) return null;
+  let eventsDigest;
+  if(hasOwn(value, 'eventsDigest')){
+    if(typeof value.eventsDigest !== 'string' || !/^[0-9a-f]{16,64}$/i.test(value.eventsDigest)) return null;
+    eventsDigest=value.eventsDigest.toLowerCase();
+  }
   const fps=boundedNumber(value.fps, 1, 240);
   if(fps == null || typeof value.dropFrame !== 'boolean' || value.tracks.length > MAX_SUBTOOL_META_TRACKS || value.cues.length > MAX_SUBTOOL_META_CUES) return null;
   const exactFps=getExactFps(fps);
@@ -417,7 +483,7 @@ function validateSubtoolMetadata(value){
     if(clean == null) return null;
     cues.push(clean);
   }
-  return {version:SUBTOOL_META_VERSION, fps, dropFrame:value.dropFrame, tracks, cues};
+  return {version:SUBTOOL_META_VERSION, fps, dropFrame:value.dropFrame, tracks, cues, ...(eventsDigest ? {eventsDigest} : {})};
 }
 function decodeSubtoolMetadata(lines){
   const chunks=[];
@@ -704,6 +770,55 @@ function subtitleTimingIssue(a,b,kind,{fps=25,df=false}={}){
   return null;
 }
 
+function isSubtoolBackgroundHelperEvent(ev, rawEvents, styles){
+  if(ev.missingFields) return false;
+  const rec=ev.record;
+  const styleRaw=String(rec.style||'').trim();
+  const styleLower=styleRaw.toLowerCase();
+  const layerStr=String(rec.layer||'').trim();
+  const layerNum=/^\d+$/.test(layerStr) ? Number(layerStr) : NaN;
+  const leadTags=assLeadingOverrideBlocks(rec.text).join('');
+  const hasTransparentPrimary=/\\1a&hff&/i.test(leadTags);
+  const hasSubtoolBoxMetrics=hasTransparentPrimary
+    && /\\xbord[\d.]+/i.test(leadTags)
+    && /\\ybord[\d.]+/i.test(leadTags);
+
+  if(layerNum === 0 && /_box$/i.test(styleRaw)){
+    const baseStyle=styleLower.slice(0, -4);
+    const hasPairedForeground=rawEvents.some(other=>{
+      if(other === ev || other.missingFields) return false;
+      const oRec=other.record;
+      if(oRec.start !== rec.start || oRec.end !== rec.end) return false;
+      const oStyle=String(oRec.style||'').trim().toLowerCase();
+      const oLead=assLeadingOverrideBlocks(oRec.text).join('');
+      if(/\\1a&hff&/i.test(oLead) && /_box$/i.test(oStyle)) return false;
+      return !baseStyle || oStyle === baseStyle || oStyle === `${baseStyle}_text` || Number(oRec.layer) > 0;
+    });
+    if(hasTransparentPrimary || /\\p[1-9]\b/i.test(leadTags) || hasPairedForeground) return true;
+  }
+
+  if(hasSubtoolBoxMetrics){
+    const expectedTextStyle=`${styleLower}_text`;
+    const hasPairedForeground=rawEvents.some(other=>{
+      if(other === ev || other.missingFields) return false;
+      const oRec=other.record;
+      if(oRec.start !== rec.start || oRec.end !== rec.end) return false;
+      const oLead=assLeadingOverrideBlocks(oRec.text).join('');
+      if(/\\1a&hff&/i.test(oLead) && /\\xbord[\d.]+/i.test(oLead) && /\\ybord[\d.]+/i.test(oLead)) return false;
+      const oStyle=String(oRec.style||'').trim().toLowerCase();
+      const oLayerStr=String(oRec.layer||'').trim();
+      const oLayer=/^\d+$/.test(oLayerStr) ? Number(oLayerStr) : NaN;
+      return oStyle === expectedTextStyle
+        || (Number.isFinite(layerNum) && oLayer === layerNum + 1)
+        || Boolean(rec.name && oRec.name === rec.name);
+    });
+    if(hasPairedForeground || (/\\fscy100(?:\.0+)?\b/i.test(leadTags) && styles.has(expectedTextStyle))){
+      return true;
+    }
+  }
+  return false;
+}
+
 /* ===== 2. 字幕格式 解析 / 序列化 ====================================== */
 const SubFormats = {
   /* ---- SRT ---- */
@@ -804,10 +919,22 @@ const SubFormats = {
   },
   /* ---- ASS ---- */
   parseASS(text){
-    const out=[],issues=[]; const lines=text.replace(/\r/g,'').split('\n');
-    const subtool=decodeSubtoolMetadata(lines);
+    const out=[],issues=[],subtoolMetadataIssues=[]; const lines=text.replace(/\r/g,'').split('\n');
+    let subtool=decodeSubtoolMetadata(lines);
     const metadataLine=lines.findIndex(line=>/^\s*;\s*SUBTOOL-META:/i.test(line));
-    if(metadataLine>=0&&!subtool)issues.push({line:metadataLine+1,code:'invalid-metadata',message:'ASS 無損補充資料損壞或不完整，僅能匯入標準 Dialogue；未定時原稿或完整樣式可能缺失。'});
+    if(metadataLine>=0&&!subtool){
+      const metaIssue={line:metadataLine+1,code:'invalid-metadata',message:'ASS 無損補充資料損壞或不完整，僅能匯入標準 Dialogue；未定時原稿或完整樣式可能缺失。'};
+      issues.push(metaIssue);
+      subtoolMetadataIssues.push(metaIssue);
+    }else if(subtool?.eventsDigest){
+      const actualDigest=computeAssEventsDigest(lines);
+      if(actualDigest!==subtool.eventsDigest){
+        subtool=null;
+        const staleIssue={line:metadataLine>=0?metadataLine+1:1,code:'stale-metadata',message:'偵測到 ASS 字幕或樣式已於外部編輯器修改，無損補充資料已失效並改依實際 Dialogue 匯入。'};
+        issues.push(staleIssue);
+        subtoolMetadataIssues.push(staleIssue);
+      }
+    }
     const scriptInfo=Object.create(null), rawStyles=[], rawEvents=[];
     let section='', styleFormat=null, eventFormat=null;
     for(const [index,ln] of lines.entries()){
@@ -846,7 +973,17 @@ const SubFormats = {
       }
     }
     let lastTime=0;
-    for(const {record:rec,line,source,rest,missingFields} of rawEvents){
+    const skippedBoxBaseStyles=new Set();
+    const visibleEvents=[];
+    for(const ev of rawEvents){
+      if(isSubtoolBackgroundHelperEvent(ev, rawEvents, styles)){
+        const sName=String(ev.record.style||'').trim().toLowerCase();
+        if(sName) skippedBoxBaseStyles.add(sName.endsWith('_box') ? sName.slice(0, -4) : sName);
+        continue;
+      }
+      visibleEvents.push(ev);
+    }
+    for(const {record:rec,line,source,rest,missingFields} of visibleEvents){
       const txt=decodeAssDialogueText(missingFields?rest:rec.text||'').trim();
       const issue=missingFields?{code:'missing-fields',message:'ASS 字幕欄位不完整，原始內容已保留為未定時字幕。'}
         :subtitleTimingIssue(rec.start,rec.end,'ass');
@@ -860,7 +997,19 @@ const SubFormats = {
       const cue={start:issue?lastTime:assToSec(rec.start),end:issue?lastTime:assToSec(rec.end),text:txt,track,...(issue?{timed:false}:{})};
       if(!issue)lastTime=cue.end;
       if(sourceStyle || hasOverrides){
-        const withMargins={...(sourceStyle||STYLE_DEFAULTS)};
+        const pairedBoxStyleName=styleName.endsWith('_text') ? styleName.slice(0, -5) : '';
+        const pairedBoxStyle=(pairedBoxStyleName && skippedBoxBaseStyles.has(pairedBoxStyleName))
+          ? styles.get(pairedBoxStyleName)
+          : null;
+        const withMargins={
+          ...(sourceStyle||STYLE_DEFAULTS),
+          ...(pairedBoxStyle?.bgBox ? {
+            bgBox:true,
+            bgColor:pairedBoxStyle.bgColor,
+            bgAlpha:pairedBoxStyle.bgAlpha,
+            ...(pairedBoxStyle.shadow > 0 ? {shadow:pairedBoxStyle.shadow} : {}),
+          } : {}),
+        };
         if(sourceMargins) assApplyMargins(withMargins,sourceMargins,res);
         assApplyMargins(withMargins,rec,res,true);
         const applied=assApplyLeadingOverrides(withMargins,sourceMargins,rec.text,styles,styleMargins,res);
@@ -880,12 +1029,13 @@ const SubFormats = {
     // Array 仍是既有公開介面；metadata 故意做成非列舉屬性，舊的 map/filter/序列化程式
     // 不會把它當成一條字幕。呼叫端只有在存在且已通過完整驗證時才可採用它。
     if(subtool) Object.defineProperty(out, 'subtool', {value:subtool, enumerable:false});
+    if(subtoolMetadataIssues.length) Object.defineProperty(out, 'subtoolMetadataIssues', {value:subtoolMetadataIssues, enumerable:false});
     // v5.4.14 前的自產 ASS 以「先減半格」寫百分秒，29.97 回匯時會穩定落到前一格。
     // 新版一律寫 timing marker；只有舊 header 且沒有 marker/metadata 的檔案才交給匯入
     // 規劃層依使用者確認的 FPS 反推原格，不能誤修一般外部 ASS。
     const legacyHeader=lines.some(line=>/^\s*;\s*Script generated by SUB Tool\s*$/i.test(line));
     const timingMarker=lines.some(line=>/^\s*;\s*SUBTOOL-ASS-TIME:2\s*$/i.test(line));
-    if(!subtool && legacyHeader && !timingMarker) Object.defineProperty(out, 'subtoolLegacy', {value:true, enumerable:false});
+    if(!subtool && legacyHeader && !timingMarker && metadataLine<0) Object.defineProperty(out, 'subtoolLegacy', {value:true, enumerable:false});
     return parsedSubtitles(out,issues);
   },
   toASS(cues,fps,tracks=[], vww=1000, vwh=562, options={}){
@@ -893,14 +1043,12 @@ const SubFormats = {
       ? options.backgroundLayouts : {};
     const metadataPayload=options && options.includeMetadata === true
       ? buildSubtoolMetadata(cues, fps, tracks, options) : null;
-    const metadata=metadataPayload ? encodeSubtoolMetadata(metadataPayload) : '';
-    if(options?.includeMetadata === true && !metadata){
-      // 原稿、隱藏字幕及完整樣式只存在 metadata；顯式無損匯出不能在
-      // 超出安全預算或驗證失敗後，靜默交出僅剩標準 Dialogue 的檔案。
-      const reason=metadataPayload ? '中繼資料超過 8 MiB，請分批匯出或以專案格式保存。'
-        : '字幕內容或樣式超出支援範圍，無法完整保存；請分批匯出或以專案格式保存。';
+    let metadata = '';
+    if(options?.includeMetadata === true && !metadataPayload){
+      const reason='字幕內容或樣式超出支援範圍，無法完整保存；請分批匯出或以專案格式保存。';
       throw Object.assign(new Error('ASS 無損匯出失敗：'+reason), {code:'ASS_METADATA_EXPORT_FAILED'});
     }
+
 
     const builder = new AssDocumentBuilder(fps, vww, vwh);
 
@@ -929,6 +1077,14 @@ const SubFormats = {
       builder.addCue(c, trk, layout);
     }
 
+    if(metadataPayload){
+      metadataPayload.eventsDigest = computeAssEventsDigest(builder.buildSections().split('\n'));
+      metadata = encodeSubtoolMetadata(metadataPayload);
+      if(!metadata){
+        const reason='中繼資料超過 8 MiB，請分批匯出或以專案格式保存。';
+        throw Object.assign(new Error('ASS 無損匯出失敗：'+reason), {code:'ASS_METADATA_EXPORT_FAILED'});
+      }
+    }
     return builder.build(metadata);
   },
   /* ---- Adobe Encore ---- */

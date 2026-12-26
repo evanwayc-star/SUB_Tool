@@ -6,9 +6,150 @@ const path = require('node:path');
 const os = require('node:os');
 const { assertDiscWorkspace } = require('./disc-authoring');
 
-const pathKey = value => {
+const caseSensitivityCacheByIo = new WeakMap();
+const fallbackCaseSensitivityCache = new Map();
+
+function getCaseSensitivityCache(io) {
+  if (io && (typeof io === 'object' || typeof io === 'function')) {
+    let map = caseSensitivityCacheByIo.get(io);
+    if (!map) {
+      map = new Map();
+      caseSensitivityCacheByIo.set(io, map);
+    }
+    return map;
+  }
+  return fallbackCaseSensitivityCache;
+}
+
+function toggleFirstCasedChar(value) {
+  if (typeof value !== 'string' || !value) return null;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    const lower = ch.toLowerCase();
+    const upper = ch.toUpperCase();
+    if (lower !== upper) {
+      const flipped = ch === lower ? upper : lower;
+      return value.slice(0, i) + flipped + value.slice(i + 1);
+    }
+  }
+  return null;
+}
+
+function isCaseInsensitiveDirectory(directory, { io = fs, platform = process.platform, pathModule = path } = {}) {
+  if (platform === 'win32') return true;
+  if (typeof directory !== 'string' || !directory) return false;
+  const cache = getCaseSensitivityCache(io);
+  const statFn = typeof io?.lstatSync === 'function' ? io.lstatSync.bind(io)
+    : (typeof io?.statSync === 'function' ? io.statSync.bind(io) : null);
+  if (!statFn) return platform === 'darwin';
+
+  const initialDir = pathModule.resolve(directory);
+  const initialDirKey = `${platform}:dir:${initialDir}`;
+  if (cache.has(initialDirKey)) return cache.get(initialDirKey);
+
+  let current = initialDir;
+  let baseStat = null;
+  for (;;) {
+    const stepDirKey = `${platform}:dir:${current}`;
+    if (cache.has(stepDirKey)) return cache.get(stepDirKey);
+    try {
+      const realCurrent = typeof io?.realpathSync?.native === 'function'
+        ? io.realpathSync.native(current)
+        : (typeof io?.realpathSync === 'function' ? io.realpathSync(current) : current);
+      const st = statFn(realCurrent, { bigint: true });
+      if (st?.isDirectory?.()) {
+        current = realCurrent;
+        baseStat = st;
+        break;
+      }
+    } catch (_) {}
+    const parent = pathModule.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  if (!baseStat) return platform === 'darwin';
+
+  const dirKey = `${platform}:dir:${current}`;
+  const devKey = baseStat.dev != null ? `${platform}:dev:${String(baseStat.dev)}` : null;
+  if (devKey && cache.has(devKey)) {
+    const cached = cache.get(devKey);
+    cache.set(dirKey, cached);
+    cache.set(initialDirKey, cached);
+    return cached;
+  }
+  if (cache.has(dirKey)) {
+    const cached = cache.get(dirKey);
+    cache.set(initialDirKey, cached);
+    return cached;
+  }
+
+  const remember = result => {
+    cache.set(initialDirKey, result);
+    cache.set(dirKey, result);
+    if (devKey) cache.set(devKey, result);
+    return result;
+  };
+
+  const probeSegment = (dirToProbe, dirStat) => {
+    const parent = pathModule.dirname(dirToProbe);
+    if (parent === dirToProbe) return null;
+    const toggled = toggleFirstCasedChar(pathModule.basename(dirToProbe));
+    if (!toggled) return null;
+    try {
+      const alt = statFn(pathModule.join(parent, toggled), { bigint: true });
+      return String(alt.dev) === String(dirStat.dev) && String(alt.ino) === String(dirStat.ino);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return false;
+      return null;
+    }
+  };
+
+  const direct = probeSegment(current, baseStat);
+  if (typeof direct === 'boolean') return remember(direct);
+
+  if (typeof io?.readdirSync === 'function') {
+    try {
+      const names = io.readdirSync(current).map(ent => typeof ent === 'string' ? ent : ent?.name).filter(Boolean);
+      const nameSet = new Set(names);
+      for (let i = 0; i < Math.min(names.length, 64); i++) {
+        const name = names[i];
+        const toggled = toggleFirstCasedChar(name);
+        if (!toggled || nameSet.has(toggled)) continue;
+        try {
+          const orig = statFn(pathModule.join(current, name), { bigint: true });
+          const alt = statFn(pathModule.join(current, toggled), { bigint: true });
+          return remember(String(alt.dev) === String(orig.dev) && String(alt.ino) === String(orig.ino));
+        } catch (err) {
+          if (err?.code === 'ENOENT') return remember(false);
+        }
+      }
+    } catch (_) {}
+  }
+
+  let ancestor = pathModule.dirname(current);
+  while (ancestor && ancestor !== pathModule.dirname(ancestor)) {
+    try {
+      const ancStat = statFn(ancestor, { bigint: true });
+      if (String(ancStat.dev) !== String(baseStat.dev)) break;
+      const ancRes = probeSegment(ancestor, ancStat);
+      if (typeof ancRes === 'boolean') return remember(ancRes);
+    } catch (_) {
+      break;
+    }
+    ancestor = pathModule.dirname(ancestor);
+  }
+
+  return platform === 'darwin';
+}
+
+const pathKey = (value, io = fs, platform = process.platform) => {
   const absolute = path.resolve(requirePath(value, 'path'));
-  return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+  if (platform === 'win32') return absolute.toLowerCase();
+  const parent = path.dirname(absolute);
+  if (parent !== absolute && isCaseInsensitiveDirectory(parent, { io, platform })) {
+    return path.join(parent, path.basename(absolute).toLowerCase());
+  }
+  return absolute;
 };
 const unsafeOutput = cause => leaseError('UNSAFE_DELIVERY_OUTPUT',
   '交付輸出目錄已變更或包含未授權連結；請重新選擇輸出資料夾後重試', { cause });
@@ -21,7 +162,7 @@ function checkDirectoryIdentity(owner, io = fs) {
   if (!owner || typeof owner.path !== 'string' || !/^\d+$/.test(owner.dev) || !/^\d+$/.test(owner.ino)) throw unsafeOutput();
   const current = directoryIdentity(owner.path, io);
   if (current.dev !== owner.dev || current.ino !== owner.ino
-    || pathKey(io.realpathSync.native(owner.path)) !== pathKey(owner.path)) throw unsafeOutput();
+    || pathKey(io.realpathSync.native(owner.path), io) !== pathKey(owner.path, io)) throw unsafeOutput();
 }
 
 // A native picker may itself select a junction. Bind that selection to its
@@ -37,7 +178,7 @@ function captureOutputDirectory(directory, io = fs) {
 function captureOutputAuthority(outPath, root, io = fs) {
   try {
     checkDirectoryIdentity(root, io);
-    if (pathKey(io.realpathSync.native(root.requestedPath)) !== pathKey(root.path)) throw unsafeOutput();
+    if (pathKey(io.realpathSync.native(root.requestedPath), io) !== pathKey(root.path, io)) throw unsafeOutput();
     const requestedPath = path.resolve(requirePath(outPath, 'outPath'));
     const relative = path.relative(root.requestedPath, path.dirname(requestedPath));
     if (path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) throw unsafeOutput();
@@ -115,16 +256,16 @@ function prepareAcceptanceSharedLeaseRoot(userDataDir) {
 function assertOutputAuthority(authority, outPath, io = fs) {
   try {
     if (authority?.version !== 1 || !Array.isArray(authority.parents) || !authority.parents.length
-      || (pathKey(outPath) !== pathKey(authority.requestedPath) && pathKey(outPath) !== pathKey(authority.outPath))) throw unsafeOutput();
+      || (pathKey(outPath, io) !== pathKey(authority.requestedPath, io) && pathKey(outPath, io) !== pathKey(authority.outPath, io))) throw unsafeOutput();
     const { parents } = authority;
-    if (pathKey(io.realpathSync.native(authority.rootPath)) !== pathKey(parents[0].path)) throw unsafeOutput();
+    if (pathKey(io.realpathSync.native(authority.rootPath), io) !== pathKey(parents[0].path, io)) throw unsafeOutput();
     for (let index = 0; index < parents.length; index++) {
       checkDirectoryIdentity(parents[index], io);
-      if (index && pathKey(path.dirname(parents[index].path)) !== pathKey(parents[index - 1].path)) throw unsafeOutput();
+      if (index && pathKey(path.dirname(parents[index].path), io) !== pathKey(parents[index - 1].path, io)) throw unsafeOutput();
     }
     const parent = parents.at(-1).path;
-    if (pathKey(path.dirname(authority.outPath)) !== pathKey(parent)
-      || pathKey(io.realpathSync.native(path.dirname(authority.requestedPath))) !== pathKey(parent)
+    if (pathKey(path.dirname(authority.outPath), io) !== pathKey(parent, io)
+      || pathKey(io.realpathSync.native(path.dirname(authority.requestedPath)), io) !== pathKey(parent, io)
       || path.basename(authority.outPath) !== path.basename(authority.requestedPath)) throw unsafeOutput();
     return authority;
   } catch (error) { throw unsafeOutput(error); }
@@ -136,21 +277,23 @@ function assertOutputAuthority(authority, outPath, io = fs) {
 function existingEntryPath(file, io = fs) {
   try { io.lstatSync(file); }
   catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
-  return pathKey(io.realpathSync.native(file));
+  return pathKey(io.realpathSync.native(file), io);
 }
 
 // Resolve the existing output directory entry without following a final
 // symbolic link. A short symlink spelling is matched against actual entries;
 // ambiguous hard-linked symlinks are rejected rather than conflated.
-function outputReservationEntry(file) {
+function outputReservationEntry(file, io = fs, platform = process.platform) {
   let observed;
-  try { observed = fs.lstatSync(file, { bigint: true }); }
+  try { observed = io.lstatSync(file, { bigint: true }); }
   catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
-  if (!observed.isSymbolicLink()) return pathKey(fs.realpathSync.native(file));
-  const parent = fs.realpathSync.native(path.dirname(file));
+  const resolveReal = io.realpathSync?.native ? io.realpathSync.native.bind(io.realpathSync) : io.realpathSync.bind(io);
+  if (!observed.isSymbolicLink()) return pathKey(resolveReal(file), io, platform);
+  const parent = resolveReal(path.dirname(file));
   const requested = path.basename(file);
-  const fold = name => process.platform === 'win32' ? name.toLowerCase() : name;
-  const directory = fs.opendirSync(parent);
+  const insensitive = isCaseInsensitiveDirectory(parent, { io, platform });
+  const fold = name => insensitive ? name.toLowerCase() : name;
+  const directory = io.opendirSync(parent);
   let count = 0, exact = null;
   const matches = [];
   try {
@@ -158,15 +301,15 @@ function outputReservationEntry(file) {
       if (++count > 20000) throw new Error('輸出資料夾項目過多，無法核對符號連結');
       if (fold(entry.name) === fold(requested)) exact = entry.name;
       if (!entry.isSymbolicLink()) continue;
-      const candidate = fs.lstatSync(path.join(parent, entry.name), { bigint: true });
+      const candidate = io.lstatSync(path.join(parent, entry.name), { bigint: true });
       if (candidate.dev === observed.dev && candidate.ino === observed.ino) matches.push(entry.name);
     }
   } finally { directory.closeSync(); }
-  const again = fs.lstatSync(file, { bigint: true });
+  const again = io.lstatSync(file, { bigint: true });
   if (!again.isSymbolicLink() || again.dev !== observed.dev || again.ino !== observed.ino) throw new Error('輸出連結在檢查期間改變');
   const name = exact || (matches.length === 1 ? matches[0] : null);
   if (!name || !matches.includes(name)) throw new Error('無法辨識輸出連結的實際目錄項');
-  return pathKey(path.join(parent, name));
+  return pathKey(path.join(parent, name), io, platform);
 }
 
 function assertDistinctSourceEntries(sourcePaths, outPath, io = fs) {
@@ -335,23 +478,31 @@ function requirePath(value, name) {
   return value;
 }
 
-function normalizeOutputPath(outPath) {
+function normalizeOutputPath(outPath, options = {}) {
+  const io = options?.io || fs;
+  const platform = options?.platform || process.platform;
   const absolute = path.resolve(requirePath(outPath, 'outPath'));
   const parent = path.dirname(absolute);
-  let normalized = absolute;
+  let realParent = parent;
   try {
-    normalized = path.join(fs.realpathSync.native(parent), path.basename(absolute));
+    const resolveReal = io.realpathSync?.native ? io.realpathSync.native.bind(io.realpathSync) : io.realpathSync.bind(io);
+    realParent = resolveReal(parent);
   } catch {
     // The output directory may not have been created yet. path.resolve still
     // removes relative aliases, and acquisition remains fail-closed by key.
   }
-  return process.platform === 'win32' ? normalized.toLowerCase() : normalized;
+  const normalized = path.join(realParent, path.basename(absolute));
+  if (platform === 'win32') return normalized.toLowerCase();
+  if (isCaseInsensitiveDirectory(realParent, { io, platform })) {
+    return path.join(realParent, path.basename(absolute).toLowerCase());
+  }
+  return normalized;
 }
 
-function outputKey(outPath) {
+function outputKey(outPath, options) {
   return crypto
     .createHash('sha256')
-    .update(normalizeOutputPath(outPath), 'utf8')
+    .update(normalizeOutputPath(outPath, options), 'utf8')
     .digest('hex');
 }
 
@@ -898,6 +1049,7 @@ module.exports = {
   prepareAcceptanceSharedLeaseRoot,
   retargetOutputAuthority,
   acquireLease,
+  isCaseInsensitiveDirectory,
   leaseRoot,
   listLeases,
   normalizeOutputPath,

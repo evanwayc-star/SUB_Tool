@@ -52,8 +52,8 @@ export function createMediaIntakeJobs({bridge,changed=()=>{},id=()=>globalThis.c
   function run(method,options,owner=session,action=null,onWaveform=null,{signal,onProgress}={}){
     if(owner!==session||signal?.aborted) return Promise.reject(cancelled());
     const requestId=id();
-    let abort;
-    const aborted=new Promise((_,reject)=>{abort=()=>reject(cancelled());});
+    let abort,cancelledByJob=false;
+    const aborted=new Promise((_,reject)=>{abort=()=>{cancelledByJob=true;reject(cancelled());};});
     const local=method==='prepareWaveform',sourceWave=method==='prepareSourceWaveform';
     const channel=options.channel;
     const waveStage=channel?'source-channel-waveform':local?'waveform':'source-waveform';
@@ -93,32 +93,33 @@ export function createMediaIntakeJobs({bridge,changed=()=>{},id=()=>globalThis.c
       discarded=true;
       Promise.resolve().then(()=>bridge.cleanupAudio(result.wave)).catch(error=>console.warn('過期暫存波形清理失敗:',error));
     };
+    const isCancelled=()=>owner!==session||cancelledByJob||!!signal?.aborted;
     // 取消先回應 caller；原生結果晚到或在 Promise 交接間失權，仍需清掉本次私有波形。
     const resultPromise=Promise.resolve(native).then(result=>{
-      delivered=result;if(owner!==session) discard(result);return result;
+      delivered=result;if(isCancelled()) discard(result);return result;
     });
     return Promise.race([resultPromise,aborted]).then(result=>{
       signal?.removeEventListener('abort',cancelRequest);
       awaitingReply.delete(job);
-      if(owner!==session){discard(result);throw cancelled();}
+      if(isCancelled()){discard(result);throw cancelled();}
       if(result?.proxy&&(!job.terminal||job.outcome==='success')
         &&(method!=='streamIngest'||result.cached||job.terminal))updateProxy(job,'ready');
       if(method!=='streamIngest'||result?.cached||job.terminal) finish(job);
       // finish() synchronously notifies observers; they can replace the
       // workspace before this result is handed over to its original caller.
-      if(owner!==session){discard(result);throw cancelled();}
+      if(isCancelled()){discard(result);throw cancelled();}
       if(job.progressError){discard(result);throw job.progressError;}
       return result;
     },error=>{
       signal?.removeEventListener('abort',cancelRequest);
-      awaitingReply.delete(job);if(owner!==session) discard(delivered);
+      awaitingReply.delete(job);if(isCancelled()) discard(delivered);
       if(!job.terminal)updateProxy(job,job.progress?.outputs?.proxy===false?'original':'failed');
       finish(job);throw error;
     });
   }
   return {
-    ingest:options=>run('ingest',options),
-    streamIngest:options=>run('streamIngest',options),
+    ingest:(options,controls)=>run('ingest',options,session,null,null,controls),
+    streamIngest:(options,controls)=>run('streamIngest',options,session,null,null,controls),
     prepareSourceWaveform:(options,onWaveform,controls)=>run('prepareSourceWaveform',options,session,null,onWaveform,controls),
     prepareWaveform:(action,options={},controls)=>run('prepareWaveform',options,session,action,null,controls),
     registerRecovery({path,owns,retry}){

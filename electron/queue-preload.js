@@ -32,7 +32,10 @@ contextBridge.exposeInMainWorld('queueAPI', {
   openPath: (p) => ipcRenderer.invoke('app:openPath', p),
   showItemInFolder: (p) => ipcRenderer.invoke('app:showItemInFolder', p),
   onUpdate: (cb) => {
+    if (typeof cb !== 'function') return () => {};
     ipcRenderer.removeAllListeners('queue:update');
-    ipcRenderer.on('queue:update', () => cb());
+    const listener = () => cb();
+    ipcRenderer.on('queue:update', listener);
+    return () => ipcRenderer.removeListener('queue:update', listener);
   }
 });

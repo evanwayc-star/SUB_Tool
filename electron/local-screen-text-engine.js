@@ -449,7 +449,10 @@ function streamWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fpsFilte
         try { child.kill?.('SIGKILL'); } catch (_) {}
       } finally {
         draining = false;
-        if (!failed && !streamEnded && !aborted()) {
+        if (failed || aborted()) {
+          chunkQueue.length = 0;
+          try { child.stdout?.destroy?.(); child.kill?.('SIGKILL'); } catch {}
+        } else if (!streamEnded) {
           child.stdout?.resume?.();
         }
         maybeSettle();
@@ -457,7 +460,10 @@ function streamWindowRgbFrames(ffmpegPath, videoPath, winStart, winDur, fpsFilte
     };
 
     child.stdout.on('data', chunk => {
-      if (failed || aborted()) return;
+      if (failed || aborted()) {
+        try { child.stdout?.destroy?.(); child.kill?.('SIGKILL'); } catch {}
+        return;
+      }
       chunkQueue.push(chunk);
       if (draining) child.stdout?.pause?.();
       else void drain();
@@ -591,6 +597,7 @@ async function runLocalScreenTextJob({
   visionGpu,
   modelVariant = request.model === 'ppocr-v5-server' ? 'server' : 'mobile',
   cloudRec = null,
+  signal = null,
   onProgress,
   onCheckpoint,
   isCancelled,
@@ -770,6 +777,7 @@ async function runLocalScreenTextJob({
             modelVariant,
             detectOnly: true,
             jobKey,
+            ...(signal ? { signal } : {}),
           });
           winOcrPasses++;
           uniqueOcrPasses++;
@@ -830,6 +838,7 @@ async function runLocalScreenTextJob({
           fastMode,
           modelVariant,
           jobKey,
+          ...(signal ? { signal } : {}),
         });
         winOcrPasses++;
         uniqueOcrPasses++;
@@ -1115,6 +1124,7 @@ async function testLocalScreenTextFrame({
   visionGpu,
   modelVariant = request.model === 'ppocr-v5-server' ? 'server' : 'mobile',
   cloudRec = null,
+  signal = null,
   isCancelled,
   registerChild,
   spawnChild = spawn,
@@ -1150,6 +1160,7 @@ async function testLocalScreenTextFrame({
       fastMode: false,
       modelVariant,
       detectOnly: true,
+      ...(signal ? { signal } : {}),
     });
     if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
     const rawBoxes = Array.isArray(det?.boxes) ? det.boxes : [];
@@ -1216,6 +1227,7 @@ async function testLocalScreenTextFrame({
     smartRescue,
     fastMode,
     modelVariant,
+    ...(signal ? { signal } : {}),
   });
   if (isCancelled?.()) throw new Error('已取消畫面文字辨識');
   const filteredRawLines = localMaskRects ? filterLinesByMaskRects(ocr?.lines || [], localMaskRects) : (ocr?.lines || []);

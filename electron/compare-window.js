@@ -21,7 +21,7 @@ function createCompareWindow({ createWindow, document, preload, protectWindow, o
       width: 1200, height: 700, minWidth: 800, minHeight: 500,
       backgroundColor: '#0d1017',
       title: '字幕比對', autoHideMenuBar: true,
-      webPreferences: { preload, nodeIntegration: false, contextIsolation: true },
+      webPreferences: { preload, nodeIntegration: false, contextIsolation: true, sandbox: true },
     });
     const owned = { window, payload, ready: false };
     current = owned;

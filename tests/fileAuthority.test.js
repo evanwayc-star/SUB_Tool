@@ -208,21 +208,21 @@ describe('FileAuthority', () => {
     const media = fs.readFileSync(path.join(ROOT, 'src', 'media.js'), 'utf8');
     const subio = fs.readFileSync(path.join(ROOT, 'src', 'subio.js'), 'utf8');
 
-    expect(main).toMatch(/ipcMain\.handle\('fs:fileURL',[\s\S]{0,180}localResourceServer\.urlFor/);
-    expect(main).not.toMatch(/ipcMain\.handle\('fs:fileURL',[\s\S]{0,180}allowFileDir/);
+    expect(main).toMatch(/ipcMain\.handle\('fs:fileURL',[\s\S]{0,280}localResourceServer\.urlFor/);
+    expect(main).not.toMatch(/ipcMain\.handle\('fs:fileURL',[\s\S]{0,280}allowFileDir/);
     expect(localResource).toMatch(/urlFor\(file\)[\s\S]{0,180}fileAuthority\.canExposeFileURL/);
     expect(main).toMatch(/createScreenshotOutput\(\{ fileAuthority, tempDir: TMP, coordinator: fileCommitCoordinator \}\)/);
-    expect(main).toMatch(/ipcMain\.handle\('fs:writeScreenshot',[\s\S]{0,180}screenshotOutput\.write/);
+    expect(main).toMatch(/ipcMain\.handle\('fs:writeScreenshot',[\s\S]{0,280}screenshotOutput\.write/);
     expect(screenshotOutput).toMatch(/function write\(file, b64, token\)[\s\S]{0,180}fileAuthority\.canWriteScreenshot/);
-    expect(main).toMatch(/ipcMain\.handle\('mpv:screenshot',[\s\S]{0,180}fileAuthority\.canWriteScreenshot/);
-    expect(main).toMatch(/ipcMain\.handle\('mpv:launch',[\s\S]{0,180}requireReadablePath\('mpv:launch', src\)/);
+    expect(main).toMatch(/ipcMain\.handle\('mpv:screenshot',[\s\S]{0,280}fileAuthority\.canWriteScreenshot/);
+    expect(main).toMatch(/ipcMain\.handle\('mpv:launch',[\s\S]{0,280}requireReadablePath\('mpv:launch', src\)/);
     expect(main).toMatch(/requireReadablePath\('cache:clearAll', currentSrc\);[\s\S]{0,100}mediaIntakeRuntime\.clearSource\(currentSrc\)/);
     expect(mediaIntakeRuntime).toMatch(/currentSrc && fileAuthority\.canRead\(currentSrc\)/);
     expect(mediaIntakeRuntime).toMatch(/cache clear source blocked/);
     expect(main).toMatch(/QueueManager\.assertJobCapabilities\(\{ payload: authorizationPayload \}\)/);
     expect(main).toMatch(/fileAuthority\.canWriteDelivery/);
-    expect(main).toMatch(/app:openPath[\s\S]{0,180}requirePermittedShellOpenPath/);
-    expect(main).toMatch(/app:showItemInFolder[\s\S]{0,180}requirePermittedDeliveryRevealPath/);
+    expect(main).toMatch(/app:openPath[\s\S]{0,280}requirePermittedShellOpenPath/);
+    expect(main).toMatch(/app:showItemInFolder[\s\S]{0,280}requirePermittedDeliveryRevealPath/);
     expect(main).toMatch(/expectedExportExtension\(format\)/);
     expect(preload).toMatch(/authorizeDroppedFile:\s*\(file\)[\s\S]{0,180}webUtils\.getPathForFile\(file\)/);
     expect(subio).toMatch(/await DESK\.authorizeDroppedFile\(f\)/);

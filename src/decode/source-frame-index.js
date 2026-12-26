@@ -7,6 +7,13 @@ const indexes=new Map();
 const MAX_SOURCES=4;
 const INCOMPLETE_RETRY_MS=1000;
 
+function isUnsupportedFormatError(error){
+  if(!error||error.name==='AbortError') return false;
+  if(error.unsupportedContainer===true) return true;
+  const msg=String(error.message||'');
+  return /^(不支援的容器格式|無效或超出範圍的 moov box|找不到 ftyp|demux：找不到視訊軌|moov 軌道缺少)/.test(msg);
+}
+
 function sourceIndex(url,{retryIncomplete=false}={}){
   const existing=indexes.get(url);
   if(existing&&!(existing.retryable&&(retryIncomplete||Date.now()>=existing.retryAt))){
@@ -52,7 +59,17 @@ function sourceIndex(url,{retryIncomplete=false}={}){
     const chosen=evidenceCount(result)>=evidenceCount(previous)?result:previous;
     if(indexes.get(url)===entry){entry.result=chosen;entry.retryable=incomplete(chosen);entry.retryAt=Date.now()+INCOMPLETE_RETRY_MS;}
     return chosen;
-  }).catch(()=>{
+  }).catch(error=>{
+    if(!previous&&isUnsupportedFormatError(error)){
+      const empty=Object.freeze({samples:Object.freeze([]),metadata:null});
+      if(indexes.get(url)===entry){
+        entry.result=empty;
+        entry.retryable=false;
+        entry.retryAt=0;
+        entry.pending=Promise.resolve(empty);
+      }
+      return empty;
+    }
     // Failed I/O is retryable. An old failure must not evict a newer load for
     // this URL after reset/eviction; late completion never re-inserts itself.
     if(indexes.get(url)===entry){

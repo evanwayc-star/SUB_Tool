@@ -201,10 +201,63 @@ function createDeliveryCapabilities(options = {}) {
   const encoder = options.encoder || {};
   const timeoutMs = options.timeoutMs ?? 8000;
   const active = new Set();
+  const drawtextFilterCache = new Map();
   let shutdown = new AbortController();
   let resumeWhenIdle = false;
 
   const fail = (code, message, cause) => Object.assign(new Error(message), { code, ...(cause ? { cause } : {}) });
+
+  async function ensureDrawtextFilter(ffmpeg, { signal } = {}) {
+    signal?.throwIfAborted();
+    if (drawtextFilterCache.has(ffmpeg)) {
+      if (!drawtextFilterCache.get(ffmpeg)) {
+        throw fail('DELIVERY_ENCODER_UNAVAILABLE', '目前 FFmpeg 不支援 drawtext 濾鏡（缺少 libfreetype），無法燒入時間碼');
+      }
+      return;
+    }
+    let child;
+    try {
+      child = spawn(ffmpeg, ['-hide_banner', '-filters'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (cause) {
+      throw fail('DELIVERY_ENCODER_UNAVAILABLE', `無法檢查 FFmpeg drawtext 濾鏡能力：${cause.message || cause}`, cause);
+    }
+    let processError = null, timedOut = false, matched = false, carry = '', tail = '';
+    const tokenRe = /(^|\s)drawtext(\s|$)/m;
+    const receive = bytes => {
+      const chunk = bytes.toString('utf8');
+      tail = (tail + chunk).slice(-4000);
+      if (!matched) {
+        const windowText = carry + chunk;
+        if (tokenRe.test(windowText)) matched = true;
+        else carry = windowText.slice(-64);
+      }
+    };
+    child.stdout?.on('data', receive);
+    child.stderr?.on('data', receive);
+    const closed = new Promise(resolve => {
+      child.on('error', error => { processError ||= error; });
+      child.once('close', (exitCode, exitSignal) => resolve({ exitCode, exitSignal }));
+    });
+    const stop = () => { try { child.kill('SIGKILL'); } catch (error) { processError ||= error; } };
+    const timer = setTimeout(() => { timedOut = true; stop(); }, timeoutMs);
+    signal?.addEventListener('abort', stop, { once: true });
+    try {
+      if (signal?.aborted) stop();
+      const { exitCode, exitSignal } = await closed;
+      signal?.throwIfAborted();
+      if (processError || timedOut || exitCode !== 0 || exitSignal) {
+        const detail = processError?.message || (timedOut ? '能力探針逾時' : tail.trim() || `結束碼 ${exitCode ?? exitSignal}`);
+        throw fail('DELIVERY_ENCODER_UNAVAILABLE', `無法確認 FFmpeg drawtext 濾鏡能力：${detail}`, processError);
+      }
+      drawtextFilterCache.set(ffmpeg, matched);
+      if (!matched) {
+        throw fail('DELIVERY_ENCODER_UNAVAILABLE', '目前 FFmpeg 不支援 drawtext 濾鏡（缺少 libfreetype），無法燒入時間碼');
+      }
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', stop);
+    }
+  }
 
   async function probe(executable, args, { signal, code, label, outputToken } = {}) {
     signal?.throwIfAborted();
@@ -245,6 +298,10 @@ function createDeliveryCapabilities(options = {}) {
     signal?.throwIfAborted();
     const ffmpeg = getFFmpegPath();
     if (!ffmpeg) throw fail('DELIVERY_ENCODER_UNAVAILABLE', '找不到交付所需的 ffmpeg');
+    if (!isAudioDeliveryFormat(spec.format) && spec.timecodeWatermark) {
+      await ensureDrawtextFilter(ffmpeg, { signal });
+      signal?.throwIfAborted();
+    }
     if (spec.format === 'h264' && encoder.ready) {
       await encoder.ready();
       signal?.throwIfAborted();

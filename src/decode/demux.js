@@ -100,6 +100,42 @@ async function fetchRange(url, start, end, allowShort, signal){
 
 /* 開場探針：先用 1KB 確認此 url 真的支援 Range，之後的取用才可信。
    （檔案必大於 1KB——不到 1KB 的不會是影片。） */
+const ISO_BMFF_TOP_BOXES = new Set([
+  'ftyp', 'styp', 'moov', 'mdat', 'free', 'skip', 'wide', 'pnot', 'pict', 'uuid', 'pdin', 'meta', 'jP  ',
+]);
+
+function assertIsoBmffHeader(buffer){
+  if(!buffer || buffer.byteLength < 16) return;
+  const view = new DataView(buffer);
+  const size32 = view.getUint32(0);
+  const magic = String.fromCharCode(view.getUint8(0), view.getUint8(1), view.getUint8(2), view.getUint8(3));
+  const type = String.fromCharCode(view.getUint8(4), view.getUint8(5), view.getUint8(6), view.getUint8(7));
+  const badMagic = magic === 'RIFF' || magic === 'RF64' || magic === 'OggS' || magic === 'fLaC'
+    || magic.startsWith('ID3') || magic.startsWith('FLV') || size32 === 0x060e2b34;
+  const badBox = !/^[\x20-\x7e]{4}$/.test(type) || !ISO_BMFF_TOP_BOXES.has(type)
+    || (size32 !== 0 && size32 !== 1 && size32 < 8)
+    || (size32 === 1 && Number(view.getBigUint64(8)) < 16);
+  if(badMagic || badBox){
+    throw Object.assign(new Error('不支援的容器格式'), { unsupportedContainer: true });
+  }
+}
+
+async function probeRange(url, signal){
+  try{
+    const r = await fetch(url, { headers: { Range: 'bytes=0-1023' }, signal });
+    const contentRange = r.headers?.get?.('content-range') || '';
+    const liveGrowing = /^bytes\s+\d+-\d+\/\*/i.test(contentRange);
+    const sizeMatch = /^bytes\s+\d+-\d+\/(\d+)/i.exec(contentRange);
+    const totalSize = sizeMatch ? Number(sizeMatch[1]) : null;
+    const ab = await readMediaBytes(r, 1024);
+    const ok = ab.byteLength === 1024 || (r.status === 206 && ab.byteLength > 0 && ab.byteLength < 1024);
+    return { ok, totalSize, liveGrowing, head: ok ? ab : null };
+  }catch(e){
+    if(signal?.aborted) throw e;
+    return { ok: false, totalSize: null, liveGrowing: false, head: null };
+  }
+}
+
 async function rangeWorks(url, signal){
   try{ return (await fetchRange(url, 0, 1024, false, signal)).byteLength === 1024; }
   catch(e){ if(signal?.aborted) throw e; return false; }
@@ -112,6 +148,8 @@ async function rangeWorks(url, signal){
 const INDEX_BYTE_LIMIT = 24 << 20;
 const HEADER_BYTES = 64 << 10;
 const INDEX_BYTES = 4 << 20;
+const DENSE_FRAGMENT_WINDOW_BYTES = 512 << 10;
+const FRAGMENT_REQUEST_LIMIT = 16384;
 const HEADER_REQUEST_LIMIT = 4096;
 
 async function readMovieHeader(url, signal){
@@ -139,7 +177,7 @@ async function readMovieHeader(url, signal){
       }
       if(box.type==='moov'){
         if(!brand)throw new Error('找不到 ftyp');
-        return {brand,movie:complete.buffer};
+        return {brand,movie:complete.buffer,afterMoov:position+box.size};
       }
       brand=complete.buffer;
     }
@@ -191,6 +229,232 @@ function movieSampleTables(movie){
   return tables;
 }
 
+function movieTrackExtends(movie){
+  const view=new DataView(movie),moov=movieBox(view,0,view.byteLength);
+  const mvex=movieChildren(view,moov).find(box=>box.type==='mvex');
+  const trexByTrack=new Map();
+  let fragmentDuration=0;
+  if(!mvex) return {hasMvex:false,trexByTrack,fragmentDuration};
+  for(const child of movieChildren(view,mvex)){
+    if(child.type==='trex'&&child.body+24<=child.end){
+      const trackId=view.getUint32(child.body+4);
+      trexByTrack.set(trackId,{
+        defaultSampleDescriptionIndex:view.getUint32(child.body+8),
+        defaultSampleDuration:view.getUint32(child.body+12),
+        defaultSampleSize:view.getUint32(child.body+16),
+        defaultSampleFlags:view.getUint32(child.body+20),
+      });
+    }else if(child.type==='mehd'&&child.body+8<=child.end){
+      const ver=view.getUint8(child.body);
+      if(ver===1&&child.body+12<=child.end) fragmentDuration=Number(view.getBigUint64(child.body+4));
+      else if(ver===0) fragmentDuration=view.getUint32(child.body+4);
+    }
+  }
+  return {hasMvex:true,trexByTrack,fragmentDuration};
+}
+
+function parseMoofBox(view,moofBox,moofFileOffset,{trexByTrack,trackState,collectTrackId,samples}){
+  let isFirstTraf=true;
+  let prevTrafDataEnd=moofFileOffset;
+  for(const traf of movieChildren(view,moofBox).filter(box=>box.type==='traf')){
+    const children=movieChildren(view,traf);
+    const tfhd=children.find(box=>box.type==='tfhd');
+    if(!tfhd||tfhd.body+8>tfhd.end) continue;
+    const tfhdFlags=(view.getUint8(tfhd.body+1)<<16)|(view.getUint8(tfhd.body+2)<<8)|view.getUint8(tfhd.body+3);
+    let p=tfhd.body+4;
+    const trackId=view.getUint32(p);p+=4;
+    const trex=trexByTrack.get(trackId);
+    let baseDataOffset=null;
+    if(tfhdFlags&0x000001){
+      if(p+8>tfhd.end) throw new Error('不完整的 tfhd');
+      baseDataOffset=Number(view.getBigUint64(p));p+=8;
+    }
+    if(tfhdFlags&0x000002) p+=4;
+    let defDuration=trex?.defaultSampleDuration??0;
+    if(tfhdFlags&0x000008){
+      if(p+4>tfhd.end) throw new Error('不完整的 tfhd');
+      defDuration=view.getUint32(p);p+=4;
+    }
+    let defSize=trex?.defaultSampleSize??0;
+    if(tfhdFlags&0x000010){
+      if(p+4>tfhd.end) throw new Error('不完整的 tfhd');
+      defSize=view.getUint32(p);p+=4;
+    }
+    let defFlags=trex?.defaultSampleFlags??0;
+    if(tfhdFlags&0x000020){
+      if(p+4>tfhd.end) throw new Error('不完整的 tfhd');
+      defFlags=view.getUint32(p);p+=4;
+    }
+    const defaultBaseIsMoof=(tfhdFlags&0x020000)!==0;
+    const baseOffset=baseDataOffset!==null?baseDataOffset:((defaultBaseIsMoof||isFirstTraf)?moofFileOffset:prevTrafDataEnd);
+    isFirstTraf=false;
+
+    let st=trackState.get(trackId);
+    if(!st){
+      st={nextDts:0,minCts:Infinity,maxEndTicks:0,count:0};
+      trackState.set(trackId,st);
+    }
+    const tfdt=children.find(box=>box.type==='tfdt');
+    let dts=st.nextDts;
+    if(tfdt){
+      if(tfdt.body+8>tfdt.end) throw new Error('不完整的 tfdt');
+      const tfdtVer=view.getUint8(tfdt.body);
+      if(tfdtVer===1){
+        if(tfdt.body+12>tfdt.end) throw new Error('不完整的 tfdt');
+        dts=Number(view.getBigUint64(tfdt.body+4));
+      }else dts=view.getUint32(tfdt.body+4);
+    }
+
+    let trafDataCursor=baseOffset;
+    for(const trun of children.filter(box=>box.type==='trun')){
+      if(trun.body+8>trun.end) throw new Error('不完整的 trun');
+      const trunVer=view.getUint8(trun.body);
+      const trunFlags=(view.getUint8(trun.body+1)<<16)|(view.getUint8(trun.body+2)<<8)|view.getUint8(trun.body+3);
+      let tp=trun.body+4;
+      const sampleCount=view.getUint32(tp);tp+=4;
+      if(trunFlags&0x000001){
+        if(tp+4>trun.end) throw new Error('不完整的 trun');
+        trafDataCursor=baseOffset+view.getInt32(tp);tp+=4;
+      }
+      let firstSampleFlags=defFlags;
+      if(trunFlags&0x000004){
+        if(tp+4>trun.end) throw new Error('不完整的 trun');
+        firstSampleFlags=view.getUint32(tp);tp+=4;
+      }
+      const hasDur=(trunFlags&0x000100)!==0;
+      const hasSize=(trunFlags&0x000200)!==0;
+      const hasFlags=(trunFlags&0x000400)!==0;
+      const hasCto=(trunFlags&0x000800)!==0;
+      const bytesPerSample=(hasDur?4:0)+(hasSize?4:0)+(hasFlags?4:0)+(hasCto?4:0);
+      if(tp+sampleCount*bytesPerSample>trun.end) throw new Error('不完整的 trun sample table');
+      for(let i=0;i<sampleCount;i++){
+        const duration=hasDur?(tp+=4,view.getUint32(tp-4)):defDuration;
+        const size=hasSize?(tp+=4,view.getUint32(tp-4)):defSize;
+        const sflags=hasFlags?(tp+=4,view.getUint32(tp-4)):(i===0&&(trunFlags&0x000004)?firstSampleFlags:defFlags);
+        const cto=hasCto?(tp+=4,trunVer===0?view.getUint32(tp-4):view.getInt32(tp-4)):0;
+        const cts=dts+cto;
+        const isSync=((sflags>>>16)&0x1)===0;
+        const offset=trafDataCursor;
+        trafDataCursor+=size;
+        dts+=duration;
+        st.count++;
+        if(cts<st.minCts) st.minCts=cts;
+        if(cts+duration>st.maxEndTicks) st.maxEndTicks=cts+duration;
+        if(dts>st.maxEndTicks) st.maxEndTicks=dts;
+        if(collectTrackId===trackId){
+          samples.push({offset,size,cts,duration,is_sync:isSync});
+        }
+      }
+    }
+    st.nextDts=dts;
+    prevTrafDataEnd=trafDataCursor;
+  }
+}
+
+async function fetchFragmentWindow(url,start,length,signal){
+  const r=await fetch(url,{headers:{Range:`bytes=${start}-${start+length-1}`},signal});
+  if(r.status===416){
+    try{await r.body?.cancel?.();}catch(_){}
+    return new ArrayBuffer(0);
+  }
+  const ab=await readMediaBytes(r,length);
+  if(ab.byteLength>length) throw new Error(`Range 未生效（要 ${length} bytes、得 ${ab.byteLength}）`);
+  return ab;
+}
+
+async function readFragmentedSamples(url,{startOffset,totalSize=null,trexByTrack,collectTrackId=null,signal}={}){
+  const samples=[];
+  const trackState=new Map();
+  let filePos=startOffset,moofBytes=0,requests=0,windowBytes=HEADER_BYTES;
+  while(totalSize===null||filePos<totalSize){
+    if(++requests>FRAGMENT_REQUEST_LIMIT) throw new Error('moof 分段索引超出有界請求範圍');
+    const want=totalSize!==null?Math.min(windowBytes,totalSize-filePos):windowBytes;
+    if(want<=0) break;
+    const chunk=await fetchFragmentWindow(url,filePos,want,signal);
+    const bufLen=chunk.byteLength;
+    if(bufLen<8) break;
+    const reachedEof=(totalSize!==null&&filePos+bufLen>=totalSize)||bufLen<want;
+    const view=new DataView(chunk);
+    let localPos=0,moofsInWindow=0,advanced=false;
+    while(localPos<bufLen){
+      if(bufLen-localPos<8){
+        if(reachedEof) localPos=bufLen;
+        break;
+      }
+      let boxSize=view.getUint32(localPos),headerLen=8;
+      const type=String.fromCharCode(...new Uint8Array(chunk,localPos+4,4));
+      if(boxSize===1){
+        if(bufLen-localPos<16){
+          if(reachedEof) localPos=bufLen;
+          break;
+        }
+        boxSize=Number(view.getBigUint64(localPos+8));
+        headerLen=16;
+      }else if(boxSize===0){
+        if(type!=='moof'){
+          return {samples,tracks:trackState};
+        }
+        boxSize=totalSize!==null?(totalSize-(filePos+localPos)):(bufLen-localPos);
+      }
+      if(!Number.isSafeInteger(boxSize)||boxSize<headerLen) throw new Error('無效或超出範圍的 moof box');
+      const boxFileOffset=filePos+localPos;
+      if(type==='moof'){
+        if(boxSize>INDEX_BYTE_LIMIT-moofBytes) throw new Error('moof 分段索引超出有界讀取範圍');
+        if(localPos+boxSize<=bufLen){
+          const moofView=new DataView(chunk,localPos,boxSize);
+          const moof=movieBox(moofView,0,boxSize);
+          parseMoofBox(moofView,moof,boxFileOffset,{trexByTrack,trackState,collectTrackId,samples});
+          moofBytes+=boxSize;
+          moofsInWindow++;
+          localPos+=boxSize;
+          advanced=true;
+          continue;
+        }
+        if(boxSize>windowBytes){
+          const complete=new Uint8Array(boxSize);
+          let copied=Math.min(boxSize,bufLen-localPos);
+          complete.set(new Uint8Array(chunk,localPos,copied));
+          while(copied<boxSize){
+            if(++requests>FRAGMENT_REQUEST_LIMIT) throw new Error('moof 分段索引超出有界請求範圍');
+            const part=await fetchFragmentWindow(url,boxFileOffset+copied,Math.min(INDEX_BYTES,boxSize-copied),signal);
+            if(!part.byteLength) throw new Error('找不到完整 moof box');
+            complete.set(new Uint8Array(part),copied);
+            copied+=part.byteLength;
+          }
+          const moofView=new DataView(complete.buffer);
+          const moof=movieBox(moofView,0,boxSize);
+          parseMoofBox(moofView,moof,boxFileOffset,{trexByTrack,trackState,collectTrackId,samples});
+          moofBytes+=boxSize;
+          moofsInWindow++;
+          filePos=boxFileOffset+boxSize;
+          advanced=true;
+          localPos=bufLen;
+          break;
+        }
+        break;
+      }
+      if(localPos+boxSize<=bufLen){
+        localPos+=boxSize;
+        advanced=true;
+      }else{
+        filePos=boxFileOffset+boxSize;
+        advanced=true;
+        localPos=bufLen;
+        break;
+      }
+    }
+    if(moofsInWindow>=2) windowBytes=DENSE_FRAGMENT_WINDOW_BYTES;
+    if(localPos<bufLen){
+      const nextPos=filePos+localPos;
+      if(nextPos<=filePos&&!advanced) throw new Error('moof 分段索引解析沒有進展');
+      filePos=nextPos;
+    }else if(reachedEof){
+      break;
+    }
+  }
+  return {samples,tracks:trackState};
+}
+
 function parseMovieHeader(brand,movie,tables,selectedId=null){
   const projected=movie.slice(0),bytes=new Uint8Array(projected);
   for(const track of tables){
@@ -235,8 +499,10 @@ function minimumCompositionTime(table,count){
    回 { config, index:[{type,timestamp,duration,offset,size}], keyIdx:[], info, maxEnd }。
    metadataOnly 音訊來源只回真實 metadata；視訊仍建立實際逐格證據。 */
 export async function demuxIndex(url,{allowAudio=false,metadataOnly=false,signal}={}){
-  if(!await rangeWorks(url,signal)) throw new Error('此來源不支援 Range（無法串流式讀取）');
-  const {brand,movie}=await readMovieHeader(url,signal),tables=movieSampleTables(movie);
+  const probe=await probeRange(url,signal);
+  if(!probe.ok) throw new Error('此來源不支援 Range（無法串流式讀取）');
+  assertIsoBmffHeader(probe.head);
+  const {brand,movie,afterMoov}=await readMovieHeader(url,signal),tables=movieSampleTables(movie);
   // First let the actual parser identify supported sample entries and edits,
   // without materializing any samples. Restore only the selected decoder table.
   const metadata=parseMovieHeader(brand,movie,tables);
@@ -254,7 +520,23 @@ export async function demuxIndex(url,{allowAudio=false,metadataOnly=false,signal
 
     const audioMetadataOnly=metadataOnly&&!videoTrack;
     const {file}=audioMetadataOnly?metadata:parseMovieHeader(brand,movie,tables,vt.id);
-    const samples=audioMetadataOnly?[]:file.getTrackSamplesInfo(vt.id);
+    let samples=audioMetadataOnly?[]:file.getTrackSamplesInfo(vt.id);
+    const ext=movieTrackExtends(movie);
+    const vtStblCount=tables.find(track=>track.id===vt.id)?.count||0;
+    const vtHasSamples=audioMetadataOnly?vtStblCount>0:!!(samples&&samples.length);
+    const needsFragments=!vtHasSamples||(ext.hasMvex&&audioTracks.some(track=>!(tables.find(item=>item.id===track.id)?.count>0)));
+    let frag=null;
+    if(needsFragments){
+      if(probe.liveGrowing) throw new Error('直播串流尚未完成，無法建立完整分段索引');
+      frag=await readFragmentedSamples(url,{
+        startOffset:afterMoov,
+        totalSize:probe.totalSize,
+        trexByTrack:ext.trexByTrack,
+        collectTrackId:audioMetadataOnly?null:vt.id,
+        signal,
+      });
+      if(!vtHasSamples&&!audioMetadataOnly) samples=frag.samples;
+    }
     if(!audioMetadataOnly&&(!samples||!samples.length))throw new Error('取不到 sample 索引');
 
     const scale = vt.timescale || 1;
@@ -282,7 +564,9 @@ export async function demuxIndex(url,{allowAudio=false,metadataOnly=false,signal
     // packet grid or retain encoded preroll that decodeAudioData discards.
     const audioOffsets=audioTracks.map(track=>{
       const active=presentationEdit(track),table=metadata.file.getTrackById(track.id)?.mdia?.minf?.stbl;
-      const cts=table?minimumCompositionTime(table,tables.find(item=>item.id===track.id)?.count):null;
+      const stblCount=tables.find(item=>item.id===track.id)?.count||0;
+      const fragMinCts=frag?.tracks.get(track.id)?.minCts;
+      const cts=stblCount>0&&table?minimumCompositionTime(table,stblCount):(Number.isFinite(fragMinCts)?fragMinCts:null);
       if(!active||!Number.isFinite(cts)||!(track.timescale>0)) return null;
       const origin=Math.max(active.startExactUs/1e6,cts/track.timescale+active.offsetExactUs/1e6);
       return -origin||0;
@@ -293,9 +577,26 @@ export async function demuxIndex(url,{allowAudio=false,metadataOnly=false,signal
       index, keyIdx, maxEnd,
       info: {
         width: videoTrack?(vt.video?.width||vt.track_width):0, height: videoTrack?(vt.video?.height||vt.track_height):0, codec: vt.codec, hasVideo:!!videoTrack,
-        timescale: scale, nbSamples: audioMetadataOnly?tables.find(track=>track.id===vt.id)?.count||0:samples.length,
-        durationUs: Math.round((vt.movie_duration / (vt.movie_timescale || scale)) * 1e6),
-        containerDurationUs: Math.round(ready.duration / ready.timescale * 1e6),
+        timescale: scale, nbSamples: audioMetadataOnly?(vtStblCount||frag?.tracks.get(vt.id)?.count||0):samples.length,
+        durationUs: (()=>{
+          const movieDurUs=Math.round((vt.movie_duration/(vt.movie_timescale||scale))*1e6);
+          if(movieDurUs>0) return movieDurUs;
+          const fragEnd=frag?.tracks.get(vt.id)?.maxEndTicks||0;
+          if(fragEnd>0) return Math.round((fragEnd/scale)*1e6);
+          return ext.fragmentDuration>0&&ready.timescale>0?Math.round((ext.fragmentDuration/ready.timescale)*1e6):0;
+        })(),
+        containerDurationUs: (()=>{
+          const rawDurUs=ready.timescale>0?Math.round(ready.duration/ready.timescale*1e6):0;
+          if(rawDurUs>0) return rawDurUs;
+          let maxEndUs=ext.fragmentDuration>0&&ready.timescale>0?Math.round((ext.fragmentDuration/ready.timescale)*1e6):0;
+          if(frag){
+            for(const t of ready.tracks){
+              const st=frag.tracks.get(t.id);
+              if(st?.maxEndTicks>0&&t.timescale>0) maxEndUs=Math.max(maxEndUs,Math.round((st.maxEndTicks/t.timescale)*1e6));
+            }
+          }
+          return maxEndUs;
+        })(),
         // Container CTS includes decoder preroll. Native/HTML media time follows
         // the edit list instead; only a single rate-1 media edit is supported.
         presentationOffsetUs: edit?.offsetUs ?? null,

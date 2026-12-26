@@ -638,6 +638,7 @@ export function renderImageOverlays(stageRect){
   const imageClips = Seq.clipsAt(t).filter(c => Seq.isStill(c) && videoTrackVisible(c.vtrack || 0));
   
   let html = '';
+  const guideItems = [];
   // MPV 的原生畫面在主 DOM 上方，圖片外觀交給透明 guide 顯示；互動始終由
   // 這個主 renderer 的 #imageLayer 收到，不能另建第二條 native pointer 路徑。
   imageClips.forEach(c => {
@@ -670,7 +671,27 @@ export function renderImageOverlays(stageRect){
       `left:${(cx === 'w' ? visL : visR - HS).toFixed(1)}px;top:${(cy === 'n' ? visT : visB - HS).toFixed(1)}px;right:auto;bottom:auto;`;
     // 被選取的圖片留下操作框，讓使用者能一眼辨識目前可拖曳／縮放的素材。
     const selected = c.id === State.selectedClipId || previewDrag.imageDrag()?.clip?.id === c.id;
-    html += `<div class="img-wrap${selected ? ' selected' : ''}" data-id="${c.id}" style="${contStyle}">
+    guideItems.push({
+      id: String(c.id ?? ''),
+      selected: !!selected,
+      box: {
+        x: Number(box.x.toFixed(2)),
+        y: Number(box.y.toFixed(2)),
+        w: Number(box.w.toFixed(2)),
+        h: Number(box.h.toFixed(2)),
+      },
+      opacity: alpha,
+      src: imgSrc,
+      hidden: !!bitmapInCanvas,
+      crop: crop.map(v => Number(v.toFixed(2))),
+      handles: {
+        nw: { left: Number(visL.toFixed(1)), top: Number(visT.toFixed(1)) },
+        ne: { left: Number((visR - HS).toFixed(1)), top: Number(visT.toFixed(1)) },
+        sw: { left: Number(visL.toFixed(1)), top: Number((visB - HS).toFixed(1)) },
+        se: { left: Number((visR - HS).toFixed(1)), top: Number((visB - HS).toFixed(1)) },
+      },
+    });
+    html += `<div class="img-wrap${selected ? ' selected' : ''}" data-id="${escapeHTML(String(c.id ?? ''))}" style="${contStyle}">
       <img draggable="false" crossorigin="anonymous" src="${escapeHTML(imgSrc)}" style="visibility:${bitmapInCanvas?'hidden':'visible'};clip-path:inset(${crop.map(v=>v.toFixed(2)+'px').join(' ')});" />
       <div class="resize-handle rh-nw" data-corner="nw" style="${hPos('w','n')}"></div>
       <div class="resize-handle rh-ne" data-corner="ne" style="${hPos('e','n')}"></div>
@@ -698,7 +719,7 @@ export function renderImageOverlays(stageRect){
     // 原生 guide 是另一個 BrowserWindow；只在內容變更時更新，避免播放中每格重寫 DOM。
     if(_mpvImageGuideSig !== guideSig){
       _mpvImageGuideSig = guideSig;
-      getPlayerAdapter().setImageGuide({ html, rect }).catch(()=>{});
+      getPlayerAdapter().setImageGuide({ items: guideItems, html, rect }).catch(()=>{});
     }
   } else if(getPlayerAdapter().setImageGuide){
     if(_mpvImageGuideSig){

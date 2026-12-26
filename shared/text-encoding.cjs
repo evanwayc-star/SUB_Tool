@@ -38,7 +38,15 @@ function decodeText(buf) {
   if (zeroEven > length * 0.15 && zeroEven > zeroOdd * 3) {
     return new globalThis.TextDecoder('utf-16be').decode(bytes);
   }
-  return new globalThis.TextDecoder('utf-8').decode(bytes);
+  try {
+    return new globalThis.TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new globalThis.TextDecoder('big5', { fatal: true }).decode(bytes);
+    } catch {
+      return new globalThis.TextDecoder('utf-8').decode(bytes);
+    }
+  }
 }
 
 /**

@@ -30,7 +30,7 @@
 'use strict';
 
 const path = require('path');
-const { assertOutputAuthority, assertDestinationEvidence, assertDeliveryDestinationEvidence, assertDistinctSourceEntries, captureDestinationEvidence, outputReservationEntry, needsDeliveryDestinationConfirmation } = require('./export-lease');
+const { assertOutputAuthority, assertDestinationEvidence, assertDeliveryDestinationEvidence, assertDistinctSourceEntries, captureDestinationEvidence, normalizeOutputPath, outputReservationEntry, needsDeliveryDestinationConfirmation } = require('./export-lease');
 
 /**
  * 匯出工作狀態枚舉。
@@ -282,8 +282,7 @@ function createExportQueue(deps) {
     if (typeof admission?.outputKey === 'function') {
       try { return admission.outputKey(job); } catch (e) {}
     }
-    const resolved = path.resolve(outPath);
-    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    return normalizeOutputPath(outPath);
   };
   const liveRunnerConflictFor = (job, excludeId = job?.id) => {
     const key = outputKeyOf(job);

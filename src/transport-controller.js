@@ -56,6 +56,7 @@ function createReverseShuttleSession({
   let healthTimer = null;
   let anchorTime = 0;
   let anchorWallTime = 0;
+  let lastZeroPresented = null;
   let lastNativePresented = null;
   let lastNativeProgressAt = 0;
   let nativeProgressSeen = false;
@@ -86,6 +87,7 @@ function createReverseShuttleSession({
     active = false; mode = 'idle'; generation += 1;
     clearTimers();
     lastStopPromise = null; lastStopFailed = false;
+    lastZeroPresented = null;
     pendingDirectionRestore = null; startingDirectionPromise = null;
     ownsPlayback = () => true;
     if (notify) onAbandoned?.();
@@ -136,9 +138,15 @@ function createReverseShuttleSession({
       if (result?.status !== 'presented') return;
       const presentedTime = Number(result.presentedTime);
       if (!Number.isFinite(presentedTime)) return;
-      if (presentedTime <= 0.5 / fps && targetTime === 0) {
-        finishAtStart(token, Math.max(0, presentedTime));
-        return;
+      if (targetTime === 0) {
+        const stalledAtZero = lastZeroPresented != null && presentedTime >= lastZeroPresented - 1e-6;
+        lastZeroPresented = presentedTime;
+        if (presentedTime <= 1.5 / fps || stalledAtZero) {
+          finishAtStart(token, Math.max(0, presentedTime));
+          return;
+        }
+      } else {
+        lastZeroPresented = null;
       }
       onPresented?.(presentedTime);
     }).catch(() => {});
@@ -158,6 +166,7 @@ function createReverseShuttleSession({
     media?.setReverseShuttleMuted?.(true);
     presentation?.cancel?.('reverse-fallback-start');
     mode = 'fallback';
+    lastZeroPresented = null;
     anchorTime = latestPresentedTime();
     anchorWallTime = now();
     const frameInterval = 1000 / Math.min(60, exactFps());
@@ -258,6 +267,7 @@ function createReverseShuttleSession({
       media?.setRate?.(rate);
     } else if (mode === 'fallback') {
       presentation?.cancel?.('reverse-speed-changed');
+      lastZeroPresented = null;
       anchorTime = latestPresentedTime();
       anchorWallTime = now();
     }
@@ -275,6 +285,7 @@ function createReverseShuttleSession({
     const previousStop = lastStopPromise;
     active = false;
     generation += 1;
+    lastZeroPresented = null;
     clearTimers();
     presentation?.cancel?.('reverse-stopped');
     media?.pause?.();
@@ -1141,7 +1152,7 @@ export function getFirstLastCue({ cues, listTrack, dir }) {
 export function getAdjacentCue({ cues, selectedId, listTrack, activeSubTrack, currentTime, isPlaying, dir }) {
   const sel = cues.find(c => c.id === selectedId);
   const track = sel ? (sel.track || 0) : (listTrack !== undefined ? listTrack : (activeSubTrack || 0));
-  const list = cues.filter(c => (c.track || 0) === track);
+  const list = cues.filter(c => (c.track || 0) === track && (sel || c.timed !== false));
   if (!list.length) return null;
 
   let idx;
@@ -1164,7 +1175,7 @@ export function getAdjacentCue({ cues, selectedId, listTrack, activeSubTrack, cu
 export function getCueInMinusFrames({ cues, selectedId, listTrack, currentTime, fps, dropFrame = false, dir, frames }) {
   const sel = cues.find(c => c.id === selectedId);
   const track = sel ? (sel.track || 0) : listTrack;
-  const list = cues.filter(c => (c.track || 0) === track);
+  const list = cues.filter(c => (c.track || 0) === track && (sel || c.timed !== false));
   if (!list.length) return null;
 
   let idx;

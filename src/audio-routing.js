@@ -10,7 +10,7 @@ import { Seq } from './sequence.js';
 import { Media } from './media.js';
 import { AudioPipeline } from './audio-routing-engine.js';
 import { drawTimeline } from './timeline-renderer.js';
-import { renderAudioTracks } from './mixer.js';
+import * as MixerModule from './mixer.js';
 import { escapeHTML } from './util.js';
 import { emit, on } from './events.js';
 import { History } from './history.js';
@@ -18,7 +18,7 @@ import { deliveryPresetAudioProblem, normalizeDeliveryPresetAudio } from '../sha
 import { openModal, closeModal, showToast } from './ui.js';
 import { requestConfirmation } from './confirmation-dialog.js';
 import { isTextEntry } from './dom.js';
-import { LAYOUTS, MAX_AUDIO_BUSES, DELIVERY_PRESETS, layoutWidth, AudioRoutingModel, resizeProjectAudioBuses } from './audio-routing-engine.js';
+import { LAYOUTS, MAX_AUDIO_BUSES, DELIVERY_PRESETS, layoutWidth, AudioRoutingModel, resizeProjectAudioBuses, findLockedBusesInReduction } from './audio-routing-engine.js';
 import { renameStreamForDownmix } from './export-job-engine.js';
 import audioGroups from '../shared/audio-groups.cjs';
 
@@ -87,7 +87,8 @@ function isDefaultStyleGroupName(currentName, prevGroup){
 }
 function updateViews(){
   Media.applyGains();
-  renderAudioTracks();
+  if(Object.hasOwn(MixerModule,'renderAudioTracks')) MixerModule.renderAudioTracks?.();
+  if(Object.hasOwn(MixerModule,'renderMixer')) MixerModule.renderMixer?.();
   drawTimeline();
 }
 let activeProjectEditor=null;
@@ -157,6 +158,14 @@ function routesForSource(source){
 function confirmBusReduction(current,rawCount){
   const count=Math.max(0,Math.min(MAX_AUDIO_BUSES,Math.floor(Number(rawCount)||0)));
   if(count>=current.buses.length) return true;
+  const locked=findLockedBusesInReduction(current.buses,count);
+  if(locked.length){
+    const lockedLabels=locked.map(item=>item.label).join('、');
+    const msg=`無法減少專案音軌：${lockedLabels} 已鎖定，請先解鎖該專案音軌。`;
+    showAudioDialogError(msg);
+    showToast(msg,'error');
+    return false;
+  }
   const removed=new Set(current.buses.slice(count).map(bus=>bus.id));
   const affected=Object.values(current.sourceMaps||{}).map(map=>(map.channels||[])
     .filter(route=>(route.busIds||[]).some(id=>removed.has(id))).length).filter(Boolean);
@@ -263,8 +272,13 @@ async function setBusCount(rawCount){
   const snapshot=JSON.stringify(current);
   if(!await confirmBusReduction(current,rawCount)||State.audioProject!==current||JSON.stringify(current)!==snapshot) return false;
   const transition=resizeProjectAudioBuses(current,rawCount);
-  if(!transition.changed) return false;
+  if(!transition.changed){
+    if(transition.error) showToast(transition.error,'error');
+    return false;
+  }
   State.audioProject=transition.project;
+  updateViews();
+  emit('history:record',`設定專案音軌數：${transition.project.buses.length} 軌`);
   return true;
 }
 
@@ -881,7 +895,7 @@ function outputStreamsFromDialog(buses, existingStreams){
     if(!prev) return;
     const layout=row.querySelector('.audio-output-layout')?.value||'mono';
     const roleSel=row.querySelector('.audio-output-role');
-    const role=roleSel?.dataset.dirty==='1' ? (roleSel.value||'') : (prev.role||'');
+    const rawRole=roleSel?.dataset.dirty==='1' ? (roleSel.value||'') : (prev.role||'');
     const langSel=row.querySelector('.audio-output-lang');
     const langCustom=row.querySelector('.audio-output-lang-custom');
     const language=langSel?.dataset.dirty==='1'
@@ -898,9 +912,12 @@ function outputStreamsFromDialog(buses, existingStreams){
       :startIndex>=0?buses.slice(startIndex,startIndex+width).map(bus=>bus.id):[];
     let name=(row.querySelector('.audio-output-name')?.value||'').trim();
     if(prev.layout!==layout) name=renameStreamForDownmix(name,prev.layout,layout);
-    const disposition = roleSel?.dataset.dirty === '1'
-      ? audioGroupDisposition({ role })
-      : audioGroupDisposition({ role, disposition: prev.disposition });
+    const role=rawRole
+      ? normalizeGroupRole(rawRole, layout, name, roleSel?.dataset.dirty==='1' ? null : prev.disposition)
+      : '';
+    const disposition = (roleSel?.dataset.dirty === '1' || role !== rawRole || prev.layout !== layout)
+      ? audioGroupDisposition({ role, layout })
+      : audioGroupDisposition({ role, disposition: prev.disposition, layout });
     const entry={
       id,
       layout,
@@ -1252,7 +1269,29 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
 
     document.querySelectorAll('.audio-output-layout,.audio-output-start,.audio-output-bus').forEach(select=>select.addEventListener('change',()=>{
       showAudioDialogError('',{allowBusReuse:delivery});
-      if(select.classList.contains('audio-output-layout')) rerender();
+      if(select.classList.contains('audio-output-layout')){
+        const row=select.closest('tr');
+        const nextLayout=select.value||'mono';
+        const roleSel=row?.querySelector('.audio-output-role');
+        const langSel=row?.querySelector('.audio-output-lang');
+        const langCustom=row?.querySelector('.audio-output-lang-custom');
+        const nameInput=row?.querySelector('.audio-output-name');
+        const prevStream=editor.current().exportLayout.streams.find(s=>String(s.id)===row?.dataset.streamId);
+        if(roleSel){
+          const curRole=roleSel.value||prevStream?.role||'';
+          const candidateName=renameStreamForDownmix(nameInput?.value||prevStream?.name||'',prevStream?.layout||nextLayout,nextLayout);
+          const nextRole=normalizeGroupRole(curRole,nextLayout,candidateName);
+          if(nextRole && nextRole!==curRole){
+            roleSel.value=nextRole;
+            if(prevStream?.role || roleSel.dataset.dirty==='1') roleSel.dataset.dirty='1';
+            if(nameInput && nameInput.value && candidateName===nameInput.value && isDefaultStyleGroupName(nameInput.value, prevStream)){
+              const effectiveLang=readRowAudioLang(langSel, langCustom, prevStream?.language||'') || (nextRole.endsWith('ME') ? 'zxx' : '');
+              nameInput.value=defaultAudioGroupName({role:nextRole, layout:nextLayout, language:effectiveLang});
+            }
+          }
+        }
+        rerender();
+      }
       else { const current=editor.current(); editor.setStreams(outputStreamsFromDialog(current.buses,current.exportLayout.streams)); }
     }));
     document.querySelectorAll('.audio-output-name').forEach(input=>input.addEventListener('input',()=>{

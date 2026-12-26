@@ -70,10 +70,10 @@ function readMessages(output, receive, fail) {
 // The Rust process owns decoder children. Stop the live tree, never a PID
 // recovered from an old cache file, before allowing the next recognition job.
 function terminateWorker(child) {
-  if (!child.pid) { child.kill('SIGKILL'); return Promise.resolve(); }
+  if (!child.pid) { try { child.kill('SIGKILL'); } catch {} return Promise.resolve(); }
   if (process.platform !== 'win32') {
     try { process.kill(-child.pid, 'SIGKILL'); }
-    catch (error) { if (error.code !== 'ESRCH') child.kill('SIGKILL'); }
+    catch { try { child.kill('SIGKILL'); } catch {} }
     return Promise.resolve();
   }
   return new Promise((resolve, reject) => {
@@ -236,6 +236,7 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
             visionGpu: getVisionGpu(),
             modelVariant,
             cloudRec,
+            signal: abortController.signal,
             spawnChild,
             registerChild: c => {
               localChildren.add(c);
@@ -605,6 +606,7 @@ function createScreenTextRuntime({ executable, settings, cacheDir, ffmpegPath, f
         visionGpu: getVisionGpu(),
         modelVariant,
         cloudRec,
+        signal: abortController.signal,
         isCancelled: () => Boolean(failure),
         registerChild: child => {
           children.add(child);

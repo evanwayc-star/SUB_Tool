@@ -358,4 +358,15 @@ describe('時間碼輸入真實按鍵與影格格網', () => {
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }));
     expect(input.value).toBe('59:59:59:23');
   });
+
+  it('拒絕 29.97 DF / 59.94 DF 非整十分鐘跳號格，整十分鐘 ;00 仍合法', () => {
+    State.fps = 29.97; State.dropFrame = true;
+    expect(parseTimecodeInput('00:01:00;00')).toBeNull();
+    expect(parseTimecodeInput('00:01:00;01')).toBeNull();
+    expect(parseTimecodeInput('00:10:00;00')).not.toBeNull();
+
+    State.fps = 59.94; State.dropFrame = true;
+    expect(parseTimecodeInput('00:01:00;03')).toBeNull();
+    expect(parseTimecodeInput('00:01:00;04')).not.toBeNull();
+  });
 });

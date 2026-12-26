@@ -1270,7 +1270,7 @@ async function initDesktop(){
         renderSubList();
       }
       selectCueSingle(cueId, false);
-      requestPointerSeek(cue.start);
+      if (cue.timed !== false) requestPointerSeek(cue.start);
       return true;
     },
     onMatchStyle: ({ targetCueId, sourceCueId }) => {
@@ -1348,25 +1348,30 @@ async function initDesktop(){
   window.SUB.SubStyle = { effStyle, styleToCss, styleMatchesPreset, pruneRedundantCueStyle, verticalChars, STYLE_DEFAULTS, CUE_STYLE_KEYS, ASS_PLAY_RES, loadPresets, getPresets, getAllPresets, BUILTIN_PRESETS, isBuiltinPresetName, savePresets, styleSnapshot, loadFonts, getFonts, anchorPct }; // v4.23 字幕樣式（驗證/診斷入口）
 }
 
-setTimeout(() => {
+{
   const audioTracksCountInput = document.getElementById('projectAudioTracksCount');
   if (audioTracksCountInput) {
+    const syncBusCountInput = () => {
+      audioTracksCountInput.value = String(State.audioProject?.buses?.length ?? 2);
+    };
     audioTracksCountInput.addEventListener('change', async () => {
-      const val = parseInt(audioTracksCountInput.value, 10);
-      if (val >= 1 && val <= 64) {
-        if (typeof AudioRouting !== 'undefined' && AudioRouting.setBusCount) {
-          if (await AudioRouting.setBusCount(val)) {
-            setStatus(`已將專案音軌數設定為 ${val}`, 'ok');
-            if (typeof emit === 'function') emit('render:all');
-            if (typeof renderMixer === 'function') renderMixer();
-            if (typeof renderAudioTracks === 'function') renderAudioTracks();
-          } else {
-            audioTracksCountInput.value = State.audioProject?.buses?.length || 2;
-          }
+      const raw = String(audioTracksCountInput.value ?? '').trim();
+      const val = /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isInteger(val) || val < 0 || val > 64) {
+        syncBusCountInput();
+        return;
+      }
+      if (typeof AudioRouting !== 'undefined' && AudioRouting.setBusCount) {
+        if (await AudioRouting.setBusCount(val)) {
+          const actual = State.audioProject?.buses?.length ?? val;
+          audioTracksCountInput.value = String(actual);
+          setStatus(`已將專案音軌數設定為 ${actual}`, 'ok');
+        } else {
+          syncBusCountInput();
         }
       }
     });
   }
-}, 500);
+}
 
 init();

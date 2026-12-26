@@ -35,18 +35,30 @@ export function subtitleFrameIndex(time, fps, dropFrame = false) {
   return Math.round(snapped * getExactFps(fps));
 }
 
-function cueView(cue, trackIndex, fps, dropFrame) {
-  if (!cue) return null;
-  const start = asFiniteTime(cue.start);
-  const end = asFiniteTime(cue.end);
+export function normalizeCue(cue) {
+  if (!cue || typeof cue !== 'object') return null;
   return {
-    id: cue.id,
+    ...cue,
+    start: asFiniteTime(cue.start),
+    end: asFiniteTime(cue.end),
+    text: cue.text == null ? '' : String(cue.text),
+    timed: cue.timed !== false,
+  };
+}
+
+function cueView(cue, trackIndex, fps, dropFrame) {
+  const normalized = normalizeCue(cue);
+  if (!normalized) return null;
+  const { start, end, timed } = normalized;
+  return {
+    id: normalized.id,
     track: trackIndex,
     start,
     end,
-    text: cue.text || '',
-    startTimecode: secToEncore(start, fps, dropFrame),
-    endTimecode: secToEncore(end, fps, dropFrame),
+    timed,
+    text: normalized.text,
+    startTimecode: timed ? secToEncore(start, fps, dropFrame) : '--:--:--:--',
+    endTimecode: timed ? secToEncore(end, fps, dropFrame) : '--:--:--:--',
   };
 }
 
@@ -58,46 +70,70 @@ function styleDifference(leftCue, rightCue, leftTrack, rightTrack) {
 }
 
 export function pairSubtitleCues(leftCues, rightCues, tolerance = SUBTITLE_COMPARE_TOLERANCE_SECONDS) {
-  const left = Array.isArray(leftCues) ? leftCues.slice() : [];
-  const right = Array.isArray(rightCues) ? rightCues.slice() : [];
+  const left = (Array.isArray(leftCues) ? leftCues : []).map(normalizeCue).filter(Boolean);
+  const right = (Array.isArray(rightCues) ? rightCues : []).map(normalizeCue).filter(Boolean);
   const safeTolerance = Number.isFinite(Number(tolerance)) ? Math.max(0, Number(tolerance)) : SUBTITLE_COMPARE_TOLERANCE_SECONDS;
+
+  const leftTimed = left.filter(cue => cue.timed !== false);
+  const rightTimed = right.filter(cue => cue.timed !== false);
+  const leftUntimed = left.filter(cue => cue.timed === false);
+  const rightUntimed = right.filter(cue => cue.timed === false);
+
   const pairs = [];
   let leftIndex = 0;
   let rightIndex = 0;
 
-  while (leftIndex < left.length || rightIndex < right.length) {
-    const leftCue = left[leftIndex] || null;
-    const rightCue = right[rightIndex] || null;
+  while (leftIndex < leftTimed.length || rightIndex < rightTimed.length) {
+    const leftCue = leftTimed[leftIndex] || null;
+    const rightCue = rightTimed[rightIndex] || null;
     if (leftCue && rightCue) {
       if (Math.abs(asFiniteTime(leftCue.start) - asFiniteTime(rightCue.start)) <= safeTolerance) {
-        pairs.push({ left: leftCue, right: rightCue, leftIndex: leftIndex + 1, rightIndex: rightIndex + 1 });
+        pairs.push({ left: leftCue, right: rightCue, leftIndex: leftIndex + 1, rightIndex: rightIndex + 1, timed: true });
         leftIndex += 1;
         rightIndex += 1;
       } else if (asFiniteTime(leftCue.start) < asFiniteTime(rightCue.start)) {
-        pairs.push({ left: leftCue, right: null, leftIndex: leftIndex + 1, rightIndex: null });
+        pairs.push({ left: leftCue, right: null, leftIndex: leftIndex + 1, rightIndex: null, timed: true });
         leftIndex += 1;
       } else {
-        pairs.push({ left: null, right: rightCue, leftIndex: null, rightIndex: rightIndex + 1 });
+        pairs.push({ left: null, right: rightCue, leftIndex: null, rightIndex: rightIndex + 1, timed: true });
         rightIndex += 1;
       }
     } else if (leftCue) {
-      pairs.push({ left: leftCue, right: null, leftIndex: leftIndex + 1, rightIndex: null });
+      pairs.push({ left: leftCue, right: null, leftIndex: leftIndex + 1, rightIndex: null, timed: true });
       leftIndex += 1;
     } else {
-      pairs.push({ left: null, right: rightCue, leftIndex: null, rightIndex: rightIndex + 1 });
+      pairs.push({ left: null, right: rightCue, leftIndex: null, rightIndex: rightIndex + 1, timed: true });
       rightIndex += 1;
     }
   }
+
+  const maxUntimed = Math.max(leftUntimed.length, rightUntimed.length);
+  for (let idx = 0; idx < maxUntimed; idx += 1) {
+    const leftCue = leftUntimed[idx] || null;
+    const rightCue = rightUntimed[idx] || null;
+    pairs.push({
+      left: leftCue,
+      right: rightCue,
+      leftIndex: leftCue ? leftTimed.length + idx + 1 : null,
+      rightIndex: rightCue ? rightTimed.length + idx + 1 : null,
+      timed: false,
+    });
+  }
+
   return pairs;
 }
 
 function comparisonRow(pair, { leftTrack, rightTrack, tracks, fps, dropFrame, checks }) {
   const left = cueView(pair.left, leftTrack, fps, dropFrame);
   const right = cueView(pair.right, rightTrack, fps, dropFrame);
+  const rowTimed = pair.timed !== false && (left?.timed ?? right?.timed ?? true) !== false;
   const missing = !left || !right;
   const time = !missing && (
-    subtitleFrameIndex(left.start, fps, dropFrame) !== subtitleFrameIndex(right.start, fps, dropFrame)
-    || subtitleFrameIndex(left.end, fps, dropFrame) !== subtitleFrameIndex(right.end, fps, dropFrame)
+    left.timed !== right.timed
+    || (left.timed && (
+      subtitleFrameIndex(left.start, fps, dropFrame) !== subtitleFrameIndex(right.start, fps, dropFrame)
+      || subtitleFrameIndex(left.end, fps, dropFrame) !== subtitleFrameIndex(right.end, fps, dropFrame)
+    ))
   );
   const text = !missing && left.text !== right.text;
   const style = !missing
@@ -116,6 +152,7 @@ function comparisonRow(pair, { leftTrack, rightTrack, tracks, fps, dropFrame, ch
     right,
     leftIndex: pair.leftIndex,
     rightIndex: pair.rightIndex,
+    timed: rowTimed,
     difference: { ...raw, any: raw.missing || raw.time || raw.text || raw.style },
     active,
   };
@@ -140,9 +177,19 @@ export function buildSubtitleComparisonPlan(snapshot = {}, selection = {}, optio
   const leftTrack = normaliseTrackIndex(selection.leftTrack, 0, tracks.length);
   const rightFallback = tracks.length > 1 ? 1 : 0;
   const rightTrack = normaliseTrackIndex(selection.rightTrack, rightFallback, tracks.length);
-  const sortByTime = (first, second) => asFiniteTime(first.start) - asFiniteTime(second.start);
-  const leftCues = cues.filter(cue => (cue.track || 0) === leftTrack).sort(sortByTime);
-  const rightCues = cues.filter(cue => (cue.track || 0) === rightTrack).sort(sortByTime);
+  const sortTrackCues = trackIndex => {
+    const normalized = cues
+      .filter(cue => (cue?.track || 0) === trackIndex)
+      .map(normalizeCue)
+      .filter(Boolean);
+    const timed = normalized
+      .filter(cue => cue.timed !== false)
+      .sort((first, second) => asFiniteTime(first.start) - asFiniteTime(second.start));
+    const untimed = normalized.filter(cue => cue.timed === false);
+    return [...timed, ...untimed];
+  };
+  const leftCues = sortTrackCues(leftTrack);
+  const rightCues = sortTrackCues(rightTrack);
   const tolerance = options.tolerance ?? SUBTITLE_COMPARE_TOLERANCE_SECONDS;
   const rows = pairSubtitleCues(leftCues, rightCues, tolerance)
     .map(pair => comparisonRow(pair, { leftTrack, rightTrack, tracks, fps, dropFrame, checks }));
@@ -286,9 +333,10 @@ export function createSubtitleCompareSession({
       if (!cueExists(command.cueId)) return failed('unknown-cue');
       // 選軌也會改變顯示列，但不遞增 revision，讓同一批快速選取仍可連續送出。
       // 因此除了快照 revision，操作還須核對目前計畫中的列與配對。
-      if (!currentPlan?.rows.some(row => row.left?.id === command.cueId || row.right?.id === command.cueId))
-        return failed('stale-row');
-      return onSeek({ cueId: command.cueId, revision }) === false
+      const matchedRow = currentPlan?.rows.find(row => row.left?.id === command.cueId || row.right?.id === command.cueId);
+      if (!matchedRow) return failed('stale-row');
+      const matchedCue = matchedRow.left?.id === command.cueId ? matchedRow.left : matchedRow.right;
+      return onSeek({ cueId: command.cueId, timed: matchedCue?.timed !== false, revision }) === false
         ? failed('seek-rejected')
         : { accepted: true, revision };
     }

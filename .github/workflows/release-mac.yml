@@ -23,6 +23,7 @@ jobs:
   build-and-upload-mac:
     name: 建置並發布 macOS Apple Silicon (.dmg / .zip)
     runs-on: macos-latest
+    timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}
       TARGET_TAG: ${{ github.event.release.tag_name || inputs.tag }}
@@ -38,12 +39,24 @@ jobs:
             exit 1
           fi
           VERSION="${TARGET_TAG#v}"
+          ESCAPED_VERSION="${VERSION//./\\.}"
           echo "tag=$TARGET_TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-          # 確認目標 Release 已存在；若為自動觸發且已附掛 mac-arm64 的 dmg 與 zip 則跳過重跑
-          HAS_DMG="$(gh release view "$TARGET_TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | test("mac-arm64\\.dmg$"; "i")] | any')"
-          HAS_ZIP="$(gh release view "$TARGET_TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '[.assets[].name | test("mac-arm64\\.zip$"; "i")] | any')"
+          RELEASE_JSON="$(gh release view "$TARGET_TAG" -R "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets)"
+          IS_DRAFT="$(jq -r '.isDraft' <<< "$RELEASE_JSON")"
+          IS_PRERELEASE="$(jq -r '.isPrerelease' <<< "$RELEASE_JSON")"
+          if [[ "$EVENT_NAME" == "release" && ( "$IS_DRAFT" == "true" || "$IS_PRERELEASE" == "true" ) ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Release $TARGET_TAG 為草稿或預覽版（isDraft=$IS_DRAFT, isPrerelease=$IS_PRERELEASE），略過自動發布。"
+            exit 0
+          fi
+
+          # GitHub 會將檔名空白正規化為 '.'，以精確包含 ${VERSION} 的正則 ^SUB[ .]Tool-${VERSION}-mac-arm64\.(dmg|zip)$ 判斷
+          DMG_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\\.dmg$"
+          ZIP_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\\.zip$"
+          HAS_DMG="$(jq -r --arg re "$DMG_REGEX" '[.assets[].name | test($re)] | any' <<< "$RELEASE_JSON")"
+          HAS_ZIP="$(jq -r --arg re "$ZIP_REGEX" '[.assets[].name | test($re)] | any' <<< "$RELEASE_JSON")"
           if [[ "$EVENT_NAME" == "release" && "$HAS_DMG" == "true" && "$HAS_ZIP" == "true" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "Release $TARGET_TAG 已包含 mac-arm64 .dmg 與 .zip，略過重複建置。"
@@ -57,14 +70,21 @@ jobs:
         with:
           ref: ${{ steps.check.outputs.tag }}
 
-      - name: 核對 package.json 版號與 tag 一致
+      - name: 核對 package.json 與 package-lock.json 版號與 tag 一致
         if: steps.check.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
+          EXPECTED_VER="${{ steps.check.outputs.version }}"
           PKG_VER="$(node -p "require('./package.json').version")"
-          if [[ "$PKG_VER" != "${{ steps.check.outputs.version }}" ]]; then
+          LOCK_VER="$(node -p "require('./package-lock.json').version")"
+          LOCK_ROOT_VER="$(node -p "require('./package-lock.json').packages?.['']?.version || ''")"
+          if [[ "$PKG_VER" != "$EXPECTED_VER" ]]; then
             echo "::error::package.json 版號 ($PKG_VER) 與 Release tag (${{ steps.check.outputs.tag }}) 不符"
+            exit 1
+          fi
+          if [[ "$LOCK_VER" != "$EXPECTED_VER" || "$LOCK_ROOT_VER" != "$EXPECTED_VER" ]]; then
+            echo "::error::package-lock.json 版號 (version=$LOCK_VER, packages[''].version=$LOCK_ROOT_VER) 與 Release tag (${{ steps.check.outputs.tag }}) 不符"
             exit 1
           fi
 
@@ -79,15 +99,21 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         run: npm ci
 
+      - name: 準備並驗證 arm64 FFmpeg/FFprobe
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          npm run native:prepare:mac
+          node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
+
       - name: 設定鎖定版本 Rust 1.100.0
         if: steps.check.outputs.skip != 'true'
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup override set 1.100.0
 
-      - name: 準備單格離線 OCR 模型（驗證 SHA-256）
+      - name: 離線測試畫面文字辨識原生引擎
         if: steps.check.outputs.skip != 'true'
-        run: npm run native:prepare:frame-ocr
+        run: npm run test:card-vision
 
       - name: 建置 Apple Silicon Mac 封裝 (.dmg / .zip)
         if: steps.check.outputs.skip != 'true'
@@ -103,14 +129,45 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${{ steps.check.outputs.version }}"
+          ESCAPED_VERSION="${VERSION//./\\.}"
           TAG="${{ steps.check.outputs.tag }}"
           DMG="release/SUB Tool-${VERSION}-mac-arm64.dmg"
           ZIP="release/SUB Tool-${VERSION}-mac-arm64.zip"
           test -f "$DMG"
           test -f "$ZIP"
+
+          DMG_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\.dmg$"
+          ZIP_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\.zip$"
+          EXISTING_ASSETS="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            gh release upload "$TAG" "$DMG" "$ZIP" -R "$GITHUB_REPOSITORY" --clobber
-          else
+            while IFS= read -r ASSET_NAME; do
+              [[ -z "$ASSET_NAME" ]] && continue
+              if [[ "$ASSET_NAME" =~ $DMG_REGEX || "$ASSET_NAME" =~ $ZIP_REGEX ]]; then
+                echo "移除舊有 Mac 附件：$ASSET_NAME"
+                gh release delete-asset "$TAG" "$ASSET_NAME" -R "$GITHUB_REPOSITORY" --yes
+              fi
+            done <<< "$EXISTING_ASSETS"
             gh release upload "$TAG" "$DMG" "$ZIP" -R "$GITHUB_REPOSITORY"
+          else
+            HAS_DMG="false"
+            HAS_ZIP="false"
+            while IFS= read -r ASSET_NAME; do
+              [[ -z "$ASSET_NAME" ]] && continue
+              if [[ "$ASSET_NAME" =~ $DMG_REGEX ]]; then
+                HAS_DMG="true"
+              elif [[ "$ASSET_NAME" =~ $ZIP_REGEX ]]; then
+                HAS_ZIP="true"
+              fi
+            done <<< "$EXISTING_ASSETS"
+
+            UPLOAD_FILES=()
+            [[ "$HAS_DMG" != "true" ]] && UPLOAD_FILES+=("$DMG")
+            [[ "$HAS_ZIP" != "true" ]] && UPLOAD_FILES+=("$ZIP")
+            if [[ "${#UPLOAD_FILES[@]}" -gt 0 ]]; then
+              gh release upload "$TAG" "${UPLOAD_FILES[@]}" -R "$GITHUB_REPOSITORY"
+            else
+              echo "Release $TAG 已存在同版 Mac .dmg 與 .zip，無需重複上傳。"
+            fi
           fi
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,url,assets

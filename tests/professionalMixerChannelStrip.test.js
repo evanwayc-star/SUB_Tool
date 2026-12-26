@@ -184,9 +184,11 @@ describe('專業 DAW 調音台通道條 (Channel Strip) 介面與功能', () => 
     const faderValEl = strip1.querySelector('.mx-fader-val');
     expect(faderValEl.textContent).toBe('0.0 dB');
 
-    // 點擊觸發就地輸入
+    // 點擊觸發就地輸入（插入 .mx-readout-box，不巢狀於 <button> 內）
     faderValEl.click();
-    const inlineInput = faderValEl.querySelector('.mx-fader-inline-input');
+    expect(faderValEl.querySelector('.mx-fader-inline-input')).toBeNull();
+    expect(faderValEl.hidden).toBe(true);
+    const inlineInput = strip1.querySelector('.mx-fader-inline-input');
     expect(inlineInput).not.toBeNull();
 
     // 輸入 -6 dB

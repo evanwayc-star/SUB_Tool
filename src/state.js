@@ -258,7 +258,7 @@ function _normalExportLayout(rawLayout, buses){
     if(language) stream.language=language;
     const channelOrder=channelOrderForLayout(layout,raw.channelOrder);
     if(channelOrder==='sideFirst') stream.channelOrder='sideFirst';
-    const disposition=audioGroupDisposition({role:stream.role,disposition:raw.disposition});
+    const disposition=audioGroupDisposition({role:stream.role,disposition:raw.disposition,layout});
     if(disposition) stream.disposition=disposition;
     if(raw.muted===true) stream.muted=true;
     if(raw.solo===true) stream.solo=true;
@@ -952,6 +952,26 @@ export function pruneSelections(state) {
   const clipIds = [...new Set(rawClipIds.filter(id => aliveClips.has(id)))];
   state.selectedClipIds = clipIds;
   state.selectedClipId = aliveClips.has(state.selectedClipId) ? state.selectedClipId : (clipIds[clipIds.length - 1] ?? null);
+
+  const rawAudioClips = Array.isArray(state.externalAudioState)
+    ? state.externalAudioState
+    : (Array.isArray(state.externalAudioState?.clips) ? state.externalAudioState.clips : null);
+  if (state.selectedAudioClipId != null && rawAudioClips) {
+    const target = String(state.selectedAudioClipId);
+    const hasSelectedAudio = rawAudioClips.some(item =>
+      item && (
+        String(item.id || '') === target
+        || String(item.audioSourceId || '') === target
+        || (item.audioSourceId && `external:${item.audioSourceId}` === target)
+        || String(item.audioSrc || '') === target
+        || String(item.source || '') === target
+      )
+    );
+    if (!hasSelectedAudio) {
+      state.selectedAudioClipId = null;
+      if (state.activeTrackKind === 'audio') state.activeTrackKind = 'sub';
+    }
+  }
   return state;
 }
 

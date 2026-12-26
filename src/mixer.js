@@ -101,11 +101,10 @@ function notifyMonitorChange(){
 function recordBusHistory(action,bus,index){ emit('history:record',`${action}：${busLabel(bus,index)}`); }
 function refreshBusViews(){
   renderAudioTracks();
-  if($('mixerPanel')?.classList.contains('show')) renderMixer();
 }
 
 const volumeEdits = new Map();
-const _groupWheelTimers = new WeakMap();
+const _groupWheelOwners = new WeakMap();
 function captureBusOwnership(bus, element=null){
   const ownsWorkspace=Project.captureWorkspaceOwnership();
   return ()=>ownsWorkspace() && State.audioProject?.buses?.includes(bus) && (!element || element.isConnected);
@@ -114,7 +113,7 @@ function captureGroupOwnership(group){
   const ownsWorkspace=Project.captureWorkspaceOwnership();
   return ()=>ownsWorkspace() && projectGroups().includes(group);
 }
-function beginBusVolumeEdit(bus,index,element=null,label='調整音訊軌音量'){
+function beginBusVolumeEdit(bus,index,element=null,label='調整音訊軌音量',{onCancel=null}={}){
   const owns=captureBusOwnership(bus,element);
   if(!owns()) return null;
   volumeEdits.get(bus)?.cancel();
@@ -131,7 +130,13 @@ function beginBusVolumeEdit(bus,index,element=null,label='調整音訊軌音量'
       if(changed) notifyBusChange(bus,'volume',bus.volume);
       return changed;
     },
-    cancel(){if(!active) return;edit.cancel();finish();},
+    cancel(){
+      if(!active) return false;
+      const restored=edit.cancel();
+      finish();
+      onCancel?.();
+      return restored;
+    },
   };
   volumeEdits.set(bus,session);
   return session;
@@ -280,11 +285,16 @@ function pruneSoloForMonitor(monitor, groups, buses){
   const activeGroupIds = monitor.mode === 'group' ? new Set(monitor.groupIds.map(String)) : null;
   const singleGroup = monitor.mode === 'group' && monitor.groupIds.length <= 1;
   const activeBusIds = new Set();
+  const clearedGroups = [];
+  const clearedBuses = [];
   for(const group of groups){
     const gid = String(group?.id || '');
     const inMonitor = !activeGroupIds || activeGroupIds.has(gid);
     if(singleGroup || !inMonitor){
-      if(group.solo) group.solo = false;
+      if(group.solo){
+        group.solo = false;
+        clearedGroups.push(group);
+      }
     }
     if(inMonitor){
       for(const bid of group.busIds || []) activeBusIds.add(String(bid));
@@ -292,9 +302,19 @@ function pruneSoloForMonitor(monitor, groups, buses){
   }
   if(activeGroupIds){
     for(const bus of buses){
-      if(bus.solo && !activeBusIds.has(String(bus.id))) bus.solo = false;
+      if(bus.solo && !activeBusIds.has(String(bus.id))){
+        bus.solo = false;
+        clearedBuses.push(bus);
+      }
     }
   }
+  for(const group of clearedGroups){
+    notifyBusChange(null, 'groupSolo', { groupId: String(group?.id || ''), solo: false });
+  }
+  for(const bus of clearedBuses){
+    notifyBusChange(bus, 'solo', false);
+  }
+  return clearedGroups.length > 0 || clearedBuses.length > 0;
 }
 
 function selectMonitorGroup(groupId, { toggleLayer = false } = {}){
@@ -313,11 +333,13 @@ function selectMonitorGroup(groupId, { toggleLayer = false } = {}){
       next.add(id);
     }
     State.audioProject.monitor = normalizeMonitorState({ ...cur, mode: 'group', groupIds: [...next] }, groups);
-    pruneSoloForMonitor(State.audioProject.monitor, groups, buses);
+    const soloPruned = pruneSoloForMonitor(State.audioProject.monitor, groups, buses);
+    if(soloPruned) emit('history:record', `疊聽群組並解除獨奏：${name}`);
     showToast(`疊聽群組：${[...next].map(gid => formatAudioGroupName(groups.find(g => String(g.id) === gid))).join(' + ')}`);
   }else{
     State.audioProject.monitor = normalizeMonitorState({ ...cur, mode: 'group', groupIds: [id] }, groups);
-    pruneSoloForMonitor(State.audioProject.monitor, groups, buses);
+    const soloPruned = pruneSoloForMonitor(State.audioProject.monitor, groups, buses);
+    if(soloPruned) emit('history:record', `切換監聽群組並解除獨奏：${name}`);
     showToast(`監聽群組：${name}`);
   }
   notifyMonitorChange('group', State.audioProject.monitor);
@@ -587,36 +609,82 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
   });
 
   if (faderValEl) {
+    const readoutBox = faderValEl.parentElement;
+    const resetFaderValToUnity = () => {
+      if (!owns()) return;
+      const edit = beginBusVolumeEdit(bus, index, faderValEl, '重設音訊軌音量為 0 dB');
+      if (edit?.commit(1)) {
+        showToast(`${label} 音量已歸零 (0.0 dB)`);
+        refreshBusViews();
+      } else {
+        const dbText = volumeToDbText(busVolume(bus));
+        faderValEl.textContent = dbText;
+        faderValEl.setAttribute('aria-label', `${label} 目標分貝 ${dbText}`);
+        faderValEl.hidden = false;
+      }
+    };
+
     faderValEl.addEventListener('click', (e) => {
       e.stopPropagation();
-      if (!owns() || faderValEl.querySelector('input')) return;
+      if (e.detail > 1) return;
+      if (!owns() || !readoutBox || readoutBox.querySelector('.mx-fader-inline-input')) return;
       const curVol = busVolume(bus);
       const curDb = curVol <= 0 ? -60 : +(20 * Math.log10(curVol)).toFixed(1);
 
       const inlineInput = document.createElement('input');
       inlineInput.type = 'text';
       inlineInput.className = 'mx-fader-inline-input';
+      inlineInput.setAttribute('aria-label', `${label} 目標分貝輸入`);
+      inlineInput.style.order = '1';
+      inlineInput.style.height = '21px';
+      inlineInput.style.minHeight = '21px';
       inlineInput.value = curVol > 0 ? (curDb > 0 ? `+${curDb}` : `${curDb}`) : '-inf';
-      const initialValue=inlineInput.value;
+      const initialValue = inlineInput.value;
       inlineInput.title = '輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2';
 
-      faderValEl.textContent = '';
-      faderValEl.appendChild(inlineInput);
-      const edit=beginBusVolumeEdit(bus,index,inlineInput,'設定音訊軌音量');
+      let finished = false;
+      let userTyped = false;
+      const closeInlineInput = () => {
+        finished = true;
+        if (inlineInput.parentNode) inlineInput.remove();
+        const dbText = volumeToDbText(busVolume(bus));
+        faderValEl.textContent = dbText;
+        faderValEl.setAttribute('aria-label', `${label} 目標分貝 ${dbText}`);
+        faderValEl.hidden = false;
+      };
+
+      faderValEl.hidden = true;
+      readoutBox.insertBefore(inlineInput, faderValEl);
+      const edit = beginBusVolumeEdit(bus, index, inlineInput, '設定音訊軌音量', { onCancel: closeInlineInput });
       inlineInput.focus();
       inlineInput.select();
 
-      let finished = false;
       const commitEdit = () => {
         if (finished) return;
         finished = true;
         const val = inlineInput.value;
-        if(val===initialValue){edit?.cancel();faderValEl.textContent=volumeToDbText(busVolume(bus));return;}
-        applyDbStringToBus(bus, val, index,edit);
+        if (val === initialValue) {
+          edit?.cancel();
+          closeInlineInput();
+          return;
+        }
+        applyDbStringToBus(bus, val, index, edit);
+        closeInlineInput();
       };
 
+      inlineInput.addEventListener('input', () => {
+        userTyped = true;
+      });
+
+      inlineInput.addEventListener('dblclick', (de) => {
+        if (userTyped) return;
+        de.preventDefault();
+        de.stopPropagation();
+        resetFaderValToUnity();
+      });
+
       inlineInput.addEventListener('keydown', (ke) => {
-        if(ke.isComposing||ke.keyCode===229){ ke.stopPropagation();return; }
+        if (ke.isComposing || ke.keyCode === 229) { ke.stopPropagation(); return; }
         if (ke.key === 'Enter') {
           ke.preventDefault();
           ke.stopPropagation();
@@ -626,7 +694,7 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
           ke.stopPropagation();
           finished = true;
           edit?.cancel();
-          faderValEl.textContent = volumeToDbText(busVolume(bus));
+          closeInlineInput();
         }
       });
 
@@ -638,22 +706,20 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
     faderValEl.addEventListener('wheel', (we) => {
       we.preventDefault();
       we.stopPropagation();
-      if(!owns() || faderValEl.querySelector('input')) return;
+      if (!owns() || readoutBox?.querySelector('.mx-fader-inline-input')) return;
       const step = we.deltaY < 0 ? 0.5 : -0.5;
       const curVol = busVolume(bus);
       const curDb = curVol <= 0 ? -60 : 20 * Math.log10(curVol);
       const nextDb = Math.max(-60, Math.min(MAX_FADER_DB, curDb + step));
       const next = volumeFromDb(nextDb);
       if (next === curVol) return;
-      const edit=beginBusVolumeEdit(bus,index,faderValEl);
-      if(edit?.commit(next)) refreshBusViews();
+      const edit = beginBusVolumeEdit(bus, index, faderValEl);
+      if (edit?.commit(next)) refreshBusViews();
     }, { passive: false });
 
     faderValEl.addEventListener('dblclick', (de) => {
       de.stopPropagation();
-      if(!owns()) return;
-      const edit=beginBusVolumeEdit(bus,index,faderValEl,'重設音訊軌音量為 0 dB');
-      if(edit?.commit(1)){showToast(`${label} 音量已歸零 (0.0 dB)`);refreshBusViews();}
+      resetFaderValToUnity();
     });
   }
 
@@ -727,7 +793,11 @@ function buildBusStrip(bus, index, previousMeters, { channelTag = '', monitored 
 }
 
 /* ===== 專業混音器：依專案音軌群組分區摺疊，或直接顯示 A1…An ===== */
+const STRIP_FOCUS_SELECTORS = ['.mx-mute', '.mx-solo', '.mx-fader', '.mx-fader-val', '.mx-clip-indicators'];
+const GROUP_FOCUS_SELECTORS = ['.mx-grp-collapse', '.mx-grp-mute', '.mx-grp-solo', '.mx-grp-vol'];
+const MONITOR_UTIL_SELECTORS = ['.mx-mon-mono', '.mx-mon-follow', '.mx-mon-filter', '.mx-mon-collapse-all'];
 let _meterStrips=[];
+let _renderedGroups=new Map();
 let _mixerPanelOpen=false;
 function renderMixer(){
   const wrap=$('mixerStrips'); if(!wrap)return;
@@ -735,18 +805,74 @@ function renderMixer(){
   const preserveLevels=!(isOpen && !_mixerPanelOpen && !Media.playing);
   _mixerPanelOpen=isOpen;
   if(isOpen) emit('ticker:wake');
+
+  const prevScrollLeft = wrap.scrollLeft;
+  const prevScrollTop = wrap.scrollTop;
+  const bodyEl = wrap.parentElement;
+  const prevBodyScrollLeft = bodyEl ? bodyEl.scrollLeft : 0;
+  const prevBodyScrollTop = bodyEl ? bodyEl.scrollTop : 0;
+
+  const monitorBar = $('mixerMonitorBar');
+  const focusedEl = document.activeElement;
+  let restoreFocus = null;
+  let ownsFocus = null;
+
+  if (focusedEl && wrap.contains(focusedEl)) {
+    const stripSelector = STRIP_FOCUS_SELECTORS.find(sel => focusedEl.matches?.(sel)) || null;
+    if (stripSelector) {
+      const focusedBusId = focusedEl.closest('.mx-strip')?.dataset.busId ?? null;
+      const focusedBus = focusedBusId != null
+        ? _meterStrips.find(({ bus }) => String(bus.id || '') === focusedBusId)?.bus
+        : null;
+      if (focusedBus) {
+        ownsFocus = captureBusOwnership(focusedBus);
+        restoreFocus = () => [...wrap.querySelectorAll('.mx-strip')]
+          .find(strip => strip.dataset.busId === focusedBusId)
+          ?.querySelector(stripSelector);
+      }
+    } else {
+      const groupSelector = GROUP_FOCUS_SELECTORS.find(sel => focusedEl.matches?.(sel)) || null;
+      if (groupSelector) {
+        const focusedGroupId = focusedEl.closest('.mx-group-section')?.dataset.groupId ?? null;
+        const focusedGroup = focusedGroupId != null
+          ? (_renderedGroups.get(focusedGroupId) || projectGroups().find(g => String(g?.id || '') === focusedGroupId))
+          : null;
+        if (focusedGroup) {
+          ownsFocus = captureGroupOwnership(focusedGroup);
+          restoreFocus = () => [...wrap.querySelectorAll('.mx-group-section')]
+            .find(sec => sec.dataset.groupId === focusedGroupId)
+            ?.querySelector(groupSelector);
+        }
+      }
+    }
+  } else if (focusedEl && monitorBar?.contains(focusedEl) && focusedEl.tagName === 'BUTTON') {
+    const monGroupId = focusedEl.dataset.monitorGroupId;
+    const monMode = focusedEl.dataset.monitorMode;
+    const utilSel = MONITOR_UTIL_SELECTORS.find(sel => focusedEl.matches?.(sel)) || null;
+    if (monGroupId != null) {
+      ownsFocus = Project.captureWorkspaceOwnership();
+      restoreFocus = () => [...(monitorBar.querySelectorAll('button[data-monitor-group-id]') || [])]
+        .find(btn => btn.dataset.monitorGroupId === monGroupId);
+    } else if (monMode != null) {
+      ownsFocus = Project.captureWorkspaceOwnership();
+      restoreFocus = () => [...(monitorBar.querySelectorAll('button[data-monitor-mode]') || [])]
+        .find(btn => btn.dataset.monitorMode === monMode);
+    } else if (utilSel) {
+      ownsFocus = Project.captureWorkspaceOwnership();
+      restoreFocus = () => monitorBar.querySelector(utilSel);
+    }
+  }
+
   cancelVolumeEdits(wrap);
   renderMonitorBar();
-  const focusedButton=document.activeElement;
-  const focusSelector=wrap.contains(focusedButton) && focusedButton.matches('.mx-mute,.mx-solo')
-    ? (focusedButton.classList.contains('mx-mute') ? '.mx-mute' : '.mx-solo') : null;
-  const focusedBusId=focusSelector ? focusedButton.closest('.mx-strip')?.dataset.busId : null;
-  const focusedBus=focusSelector ? _meterStrips.find(({bus})=>String(bus.id||'')===focusedBusId)?.bus : null;
-  const ownsFocus=focusedBus ? captureBusOwnership(focusedBus) : null;
   const previousMeters=new Map(_meterStrips.map(strip=>[strip.bus,strip]));
   _meterStrips=[];
+  _renderedGroups=new Map();
   const buses=projectBuses();
-  if(!buses.length){ wrap.innerHTML='<div class="empty">尚未建立專案音軌。<br>匯入影音或在專案音軌設定中新增音軌。</div>'; return; }
+  if(!buses.length){
+    wrap.innerHTML='<div class="empty">尚未建立專案音軌。<br>匯入影音或在專案音軌設定中新增音軌。</div>';
+    return;
+  }
   wrap.innerHTML='';
 
   // 同步工具列按鈕狀態
@@ -818,6 +944,7 @@ function renderMixer(){
       const section = document.createElement('div');
       section.className = `mx-group-section${sizeClass}${isEffectivelyMonitored ? ' is-monitored' : ''}${group.muted ? ' is-muted' : ''}${group.collapsed ? ' is-collapsed' : ''}`;
       section.dataset.groupId = gid;
+      _renderedGroups.set(gid, group);
 
       const head = document.createElement('div');
       head.className = 'mx-group-head';
@@ -892,6 +1019,7 @@ function renderMixer(){
         }
         const nextVol = volumeFromDb(Math.max(-60, Math.min(MAX_FADER_DB, targetDb)));
         if (nextVol === curVol) return;
+        _groupWheelOwners.delete(group);
         group.volume = nextVol;
         notifyBusChange(null, 'groupVolume', { groupId: gid, volume: group.volume });
         emit('history:record', `設定群組音量：${name} (${volumeToDbText(group.volume)})`);
@@ -911,16 +1039,15 @@ function renderMixer(){
         if (nextVol === curVol) return;
         group.volume = nextVol;
         notifyBusChange(null, 'groupVolume', { groupId: gid, volume: group.volume });
-        clearTimeout(_groupWheelTimers.get(group));
-        _groupWheelTimers.set(group, setTimeout(() => {
-          _groupWheelTimers.delete(group);
-          if (!ownsGroup()) return;
-          emit('history:record', `調整群組音量：${name} (${volumeToDbText(group.volume)})`);
-        }, 320));
+        const nextOwner = History.recordCoalesced(`調整群組音量：${name}`, _groupWheelOwners.get(group) || null);
+        if (nextOwner) _groupWheelOwners.set(group, nextOwner);
+        else _groupWheelOwners.delete(group);
         refreshBusViews();
       }, { passive: false });
       volEl.addEventListener('dblclick', (de) => {
         de.stopPropagation();
+        if (!captureGroupOwnership(group)()) return;
+        _groupWheelOwners.delete(group);
         group.volume = 1.0;
         notifyBusChange(null, 'groupVolume', { groupId: gid, volume: 1.0 });
         emit('history:record', `重設群組音量：${name}`);
@@ -977,11 +1104,17 @@ function renderMixer(){
     }
   }
 
-  // 同步 bus 通知可能重繪數次；只接回本次被移除的 M/S 焦點，不搶走其他控制的焦點。
-  if(ownsFocus?.() && !focusedButton.isConnected && document.activeElement===document.body
-    && $('mixerPanel')?.classList.contains('show')){
-    [...wrap.querySelectorAll('.mx-strip')].find(strip=>strip.dataset.busId===focusedBusId)
-      ?.querySelector(focusSelector)?.focus({preventScroll:true});
+  wrap.scrollLeft = prevScrollLeft;
+  wrap.scrollTop = prevScrollTop;
+  if (bodyEl) {
+    bodyEl.scrollLeft = prevBodyScrollLeft;
+    bodyEl.scrollTop = prevBodyScrollTop;
+  }
+
+  // 同步 bus 通知可能重繪數次；只接回本次被移除的控制焦點，不搶走其他外部控制的焦點。
+  if (ownsFocus?.() && restoreFocus && focusedEl && !focusedEl.isConnected && document.activeElement === document.body
+    && $('mixerPanel')?.classList.contains('show')) {
+    restoreFocus()?.focus({ preventScroll: true });
   }
 }
 
@@ -1047,6 +1180,7 @@ function mixerReset(){
     bus.volume=1.0;
   }
   for(const group of projectGroups()){
+    _groupWheelOwners.delete(group);
     group.solo=false;
     group.muted=false;
     group.volume=1.0;
@@ -1088,6 +1222,7 @@ function mixerZeroFaders(){
     bus.volume = 1.0;
   }
   for(const group of projectGroups()){
+    _groupWheelOwners.delete(group);
     group.volume = 1.0;
   }
   notifyBusChange(null,'zeroFaders',1.0);
@@ -1101,11 +1236,15 @@ function mixerCenterPans(){
 }
 
 function applyDbStringToBus(bus, text, index = 0, pendingEdit=null){
-  if(!bus || text == null) return;
+  if(!bus || text == null) return false;
   const edit=pendingEdit || beginBusVolumeEdit(bus,index,null,'設定音訊軌音量');
-  if(!edit) return;
+  if(!edit) return false;
   const raw = String(text).trim().toLowerCase().replace(/db|分貝/g, '').trim();
-  if(!raw){ edit.cancel();refreshBusViews(); return; }
+  if(!raw){
+    const restored = edit.cancel();
+    if(restored) refreshBusViews();
+    return false;
+  }
 
   const currentVol = busVolume(bus);
   const currentDb = currentVol <= 0 ? -60 : 20 * Math.log10(currentVol);
@@ -1123,17 +1262,20 @@ function applyDbStringToBus(bus, text, index = 0, pendingEdit=null){
   }else if(!isNaN(parseFloat(raw))){
     targetDb = parseFloat(raw);
   }else{
-    edit.cancel();
+    const restored = edit.cancel();
     showToast('請輸入有效的 dB 數值（例如 -6、0、+2 或 -inf）');
-    refreshBusViews();
-    return;
+    if(restored) refreshBusViews();
+    return false;
   }
 
   targetDb = Math.max(-60, Math.min(MAX_FADER_DB, targetDb));
   const changed=edit.commit(volumeFromDb(targetDb));
-  const dbText = volumeToDbText(bus.volume);
-  if(changed) showToast(`${busLabel(bus, index)} 音量已設為 ${dbText}`);
-  refreshBusViews();
+  if(changed){
+    const dbText = volumeToDbText(bus.volume);
+    showToast(`${busLabel(bus, index)} 音量已設為 ${dbText}`);
+    refreshBusViews();
+  }
+  return changed;
 }
 
 async function mixerAdjustAllDb(deltaInput){

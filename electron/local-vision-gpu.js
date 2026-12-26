@@ -242,6 +242,7 @@ function createLocalVisionGpuEngine({
   let idleTimer = null;
   let reqSeq = 0;
   let lastDeviceLabel = BrowserWindow && ipcMain ? 'WebGPU' : 'CPU SIMD';
+  const stoppedWindows = new WeakSet();
   const pending = new Map();
   const workerPending = new Map();
 
@@ -256,16 +257,26 @@ function createLocalVisionGpuEngine({
   function rejectMap(map, err) {
     for (const [, entry] of map) {
       clearTimeout(entry.timer);
+      entry.cleanupAbort?.();
       entry.reject(err);
     }
     map.clear();
   }
 
+  function notifyGpuCancel(targetWin, id) {
+    if (!targetWin || targetWin.isDestroyed?.()) return;
+    try {
+      targetWin.webContents?.send?.('subtool-gpu-ocr:cancel', { id });
+    } catch (_) {}
+  }
+
   const onIpcResponse = (_event, payload) => {
+    if (_event?.sender !== gpuWin?.webContents) return;
     if (!payload || !pending.has(payload.id)) return;
     const entry = pending.get(payload.id);
     pending.delete(payload.id);
     clearTimeout(entry.timer);
+    entry.cleanupAbort?.();
     if (payload.result?.backend) lastDeviceLabel = payload.result.backend;
     if (payload.error) entry.reject(new Error(payload.error));
     else entry.resolve(payload.result);
@@ -649,14 +660,27 @@ function createLocalVisionGpuEngine({
         // 預熱 detector 以驗證封裝環境 WebGPU 與 WASM bridge 可正常載入
         await getSession('detector');
 
+        const cancelledIds = new Set();
+        ipcRenderer.on('subtool-gpu-ocr:cancel', (_e, msg) => {
+          if (msg && Number.isInteger(msg.id)) {
+            cancelledIds.add(msg.id);
+            if (cancelledIds.size > 512) {
+              cancelledIds.delete(cancelledIds.values().next().value);
+            }
+          }
+        });
+
         // 串列化佇列處理請求，並在請求間讓出時間片，徹底避免 GPU command buffer 堆積
         let queue = Promise.resolve();
         ipcRenderer.on('subtool-gpu-ocr:request', (_e, msg) => {
           queue = queue.then(async () => {
+            if (cancelledIds.delete(msg.id)) return;
             try {
               const result = await processFrame(msg);
+              if (cancelledIds.delete(msg.id)) return;
               ipcRenderer.send('subtool-gpu-ocr:response', { id: msg.id, result });
             } catch (err) {
+              if (cancelledIds.delete(msg.id)) return;
               ipcRenderer.send('subtool-gpu-ocr:response', { id: msg.id, error: String(err?.message || err) });
             }
             await paceGpu();
@@ -666,9 +690,20 @@ function createLocalVisionGpuEngine({
         return { backend: gpuDesc, provider: activeProvider };
       })()`);
 
+      if (stoppedWindows.has(win) || win.isDestroyed()) {
+        throw Object.assign(new Error('已停止本機 GPU 文字辨識'), { isIntentionalStop: true });
+      }
       lastDeviceLabel = bootInfo?.backend || 'WebGPU';
       return win;
     })().catch(err => {
+      if (stoppedWindows.has(win)) {
+        try { if (!win.isDestroyed()) win.destroy(); } catch (_) {}
+        if (gpuWin === win) {
+          gpuWin = null;
+          gpuReadyPromise = null;
+        }
+        throw Object.assign(err instanceof Error ? err : new Error(String(err)), { isIntentionalStop: true });
+      }
       // 記錄永久失敗避免對後續每一格重複開啟／銷毀 BrowserWindow 造成主行程卡死
       gpuPermanentFailure = err;
       lastDeviceLabel = 'CPU SIMD';
@@ -728,17 +763,37 @@ function createLocalVisionGpuEngine({
     fastMode = false,
     modelVariant = 'mobile',
     detectOnly = false,
+    signal = null,
     timeoutMs = 30000,
   }) {
+    if (signal?.aborted) {
+      return Promise.reject(signal.reason instanceof Error ? signal.reason : new Error('已取消本機背景文字辨識'));
+    }
     const worker = ensureCpuWorker();
     const id = ++reqSeq;
     const effectiveTimeout = modelVariant === 'server' ? Math.max(timeoutMs, 90000) : timeoutMs;
     return new Promise((resolve, reject) => {
+      let onAbort = null;
+      const cleanupAbort = () => {
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+      };
       const timer = setTimeout(() => {
         workerPending.delete(id);
+        cleanupAbort();
         reject(new Error('本機背景文字辨識逾時'));
       }, effectiveTimeout);
-      workerPending.set(id, { resolve, reject, timer });
+      if (signal) {
+        onAbort = () => {
+          if (!workerPending.has(id)) return;
+          workerPending.delete(id);
+          clearTimeout(timer);
+          cleanupAbort();
+          reject(signal.reason instanceof Error ? signal.reason : new Error('已取消本機背景文字辨識'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      workerPending.set(id, { resolve, reject, timer, cleanupAbort });
       worker.postMessage({
         id,
         ...(rgb ? { rgb } : { rgba }),
@@ -764,30 +819,59 @@ function createLocalVisionGpuEngine({
     modelVariant = 'mobile',
     detectOnly = false,
     jobKey = null,
+    signal = null,
     timeoutMs = 30000,
   }) {
+    if (signal?.aborted) {
+      throw (signal.reason instanceof Error ? signal.reason : new Error('已取消本機 GPU 文字辨識'));
+    }
     touchIdle();
     let win = null;
     try {
       win = await ensureGpuWindow();
-    } catch {
+    } catch (err) {
+      if (err?.isIntentionalStop || signal?.aborted) {
+        throw (signal?.reason instanceof Error ? signal.reason : err);
+      }
       win = null;
+    }
+    if (signal?.aborted) {
+      throw (signal.reason instanceof Error ? signal.reason : new Error('已取消本機 GPU 文字辨識'));
     }
 
     if (!win || win.isDestroyed()) {
       return recognizeViaCpuWorker({
-        rgb, rgba, width, height, sourceLang, smartRescue, fastMode, modelVariant, detectOnly, timeoutMs,
+        rgb, rgba, width, height, sourceLang, smartRescue, fastMode, modelVariant, detectOnly, signal, timeoutMs,
       });
     }
 
     const id = ++reqSeq;
     const effectiveTimeout = modelVariant === 'server' ? Math.max(timeoutMs, 90000) : timeoutMs;
     return new Promise((resolve, reject) => {
+      let onAbort = null;
+      const cleanupAbort = () => {
+        if (signal && onAbort) signal.removeEventListener('abort', onAbort);
+        onAbort = null;
+      };
       const timer = setTimeout(() => {
+        if (!pending.has(id)) return;
         pending.delete(id);
+        cleanupAbort();
+        notifyGpuCancel(win, id);
         reject(new Error('本機 GPU 文字辨識逾時'));
       }, effectiveTimeout);
-      pending.set(id, { resolve, reject, timer });
+      if (signal) {
+        onAbort = () => {
+          if (!pending.has(id)) return;
+          pending.delete(id);
+          clearTimeout(timer);
+          cleanupAbort();
+          notifyGpuCancel(win, id);
+          reject(signal.reason instanceof Error ? signal.reason : new Error('已取消本機 GPU 文字辨識'));
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+      pending.set(id, { resolve, reject, timer, cleanupAbort });
       win.webContents.send('subtool-gpu-ocr:request', {
         id,
         ...(rgb ? { rgb } : { rgba }),
@@ -806,9 +890,11 @@ function createLocalVisionGpuEngine({
   async function stop() {
     clearTimeout(idleTimer);
     idleTimer = null;
+    const win = gpuWin;
+    if (win) stoppedWindows.add(win);
+    for (const id of pending.keys()) notifyGpuCancel(win, id);
     rejectMap(pending, new Error('已停止本機 GPU 文字辨識'));
     rejectMap(workerPending, new Error('已停止本機背景文字辨識'));
-    const win = gpuWin;
     gpuWin = null;
     gpuReadyPromise = null;
     if (win && !win.isDestroyed()) {

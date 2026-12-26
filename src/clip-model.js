@@ -13,7 +13,6 @@ import { showToast, openModal, closeModal } from './ui.js';
 import { escapeHTML } from './util.js';
 import { History, recordHistory } from './history.js';
 import { fitScale } from './image-compositor-engine.js';
-import { parseTimecodeInput, setupTimecodeInput } from './tcparse.js';
 import { Project } from './project.js';
 import { projectCanvasSize } from './project-canvas.js';
 import { lastSourceFrameIndex } from '../shared/clip-visual.cjs';
@@ -278,12 +277,12 @@ function crossfadeWithPrev(c, T, expectedPrevious=null){
   if(!Number.isFinite(maxT)||maxT<=0) return false;
   T=Math.min(T,maxT);
   const prevEnd=Seq.clipEnd(prev);
-  const offset=Math.max(0,prevEnd-T);
+  const offset=snapTimeToFrame(Math.max(0,prevEnd-T),State.fps,State.dropFrame);
   if(Seq.trackClips(nv).some(other=>other!==c && other.offset<offset+Seq.len(c)-1e-6 && Seq.clipEnd(other)>offset+1e-6)){
     showToast('目標視訊軌已有重疊片段，請先移開再溶接'); return false;
   }
   c.vtrack=nv; ensureVideoTrackCount(nv+1);
-  c.offset=Math.max(0, prevEnd - T);
+  c.offset=offset;
   // 只淡入上層（此段）：下層(前段)維持不透明當底，重疊處 50%A+50%B＝乾淨溶接（避免經過黑而變暗）
   writeNewClipFade(c,T,c.fadeOut);
   Seq.sort(); Seq.recomputeDuration();

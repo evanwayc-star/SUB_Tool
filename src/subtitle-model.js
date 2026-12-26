@@ -6,6 +6,7 @@ import { History, recordHistory } from './history.js';
 import { showToast, openModal, closeModal, setStatus } from './ui.js';
 import { planCueStyleAssignment } from './subtitle-style-engine.js';
 import { effStyle, trackStyleSnapshot, CUE_STYLE_KEYS } from './substyle.js';
+import { subtitleTrackMetadataSnapshot } from './subtitle-groups.js';
 import { Project } from './project.js';
 import { Seq } from './sequence.js';
 import { assetRange } from './external-audio.js';
@@ -1078,7 +1079,17 @@ function _execCopyTrack(srcIdx, withText) {
   const names = State.tracks.map(t => t.name);
   while (names.includes(name)) name = base + (n++);
   
-  const tk = { name, visible: true, locked: false, ...trackStyleSnapshot(srcTrack) };
+  const heightPatch = typeof srcTrack.height === 'number' && Number.isFinite(srcTrack.height) && srcTrack.height > 0
+    ? { height: Math.max(20, srcTrack.height) }
+    : {};
+  const tk = {
+    name,
+    visible: true,
+    locked: false,
+    ...subtitleTrackMetadataSnapshot(srcTrack),
+    ...heightPatch,
+    ...trackStyleSnapshot(srcTrack),
+  };
   const newIdx = State.tracks.length;
   State.tracks.push(tk);
   ensureTrackCount(State.tracks.length);

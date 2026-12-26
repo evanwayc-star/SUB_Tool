@@ -122,10 +122,20 @@ function rememberProjectFrame(time, stage, layers) {
 /* 來源解析快取：同一來源的不可變索引／整檔 payload 共用，decoder 各自持有
    reader 與有界位元組視窗，避免不同來源游標互相淘汰仍在等待的讀取。 */
 const _demuxCache = new Map();
-function demuxCached(url){
+function isLiveStreamSource(url, clip = null){
+  if(clip?.previewKind === 'stream' || clip?.web?.previewKind === 'stream') return true;
+  if(typeof url !== 'string' || !url) return false;
+  if(!/^(?:file|subtool-local|blob):/i.test(url) && /\/l-[^/?#]+(?:[/?#]|$)/.test(url)) return true;
+  return (State.clips || []).some(c =>
+    (c?.previewKind === 'stream' || c?.web?.previewKind === 'stream') &&
+    (c?.proxyUrl === url || c?.web?.url === url)
+  );
+}
+function demuxCached(url, { liveStream = false } = {}){
   let entry = _demuxCache.get(url);
   if(!entry){
     const controller = new AbortController();
+    const isLive = liveStream || isLiveStreamSource(url);
     entry = { controller, promise: null };
     entry.promise = (async()=>{
       // 主路：串流式（只讀檔頭 moov 建索引）——長片 proxy 動輒 2–4GB，整檔路吃不下
@@ -135,10 +145,10 @@ function demuxCached(url){
         return { config:r.config, index:presentationSamples(r.index,r.info), keyIdx:r.keyIdx,
           createReader:()=>new SampleReader(url,r.index,r.maxEnd,{ onReady: () => emit('ticker:wake') }), streaming:true };
       }catch(e){
-        if(controller.signal.aborted) throw e;
+        if(controller.signal.aborted || isLive || isLiveStreamSource(url)) throw e;
         console.warn('[WC] 串流式索引失敗，退回整檔:', e && (e.message||e));
       }
-      // 退路：整檔抽出（moov 不在檔頭的外來檔／不支援 Range 的來源）
+      // 退路：整檔抽出（moov 不在檔頭的外來檔／不支援 Range 的來源；成長中的直播串流禁止走此退路）
       const resp = await fetch(url, { signal: controller.signal });
       const ab = await readMediaBytes(resp, wholeMediaByteLimit());
       const r = await demuxFile(ab);
@@ -169,13 +179,13 @@ function releaseUnusedDemux(liveUrls){
 /* 單一來源檔的串流解碼器（每「作用層」一個：同 url 疊多軌時各自獨立游標，demux 共享）。
    frames[] 依呈現序遞增；呈現中的 frame 屬本物件、呼叫端勿 close。 */
 class SourceStream {
-  constructor(url){ this.url = url; this.state = 'idle'; /* idle|loading|ready|failed */ this._discarded = false; this._disposed=false; }
+  constructor(url, { liveStream = false } = {}){ this.url = url; this.liveStream = !!liveStream; this.state = 'idle'; /* idle|loading|ready|failed */ this._discarded = false; this._disposed=false; }
 
   async load(){
     if(this.state !== 'idle') return;
     this.state = 'loading';
     try{
-      const { config, index:rawIndex, keyIdx, createReader } = await demuxCached(this.url);
+      const { config, index:rawIndex, keyIdx, createReader } = await demuxCached(this.url, { liveStream: this.liveStream });
       const shift=Math.round(timestampOffset(getPlayerAdapter().sourceClock?.(this.url))*1e6);
       const index=rawIndex&&rawIndex.map(sample=>({...sample,timestamp:sample.timestamp+shift}));
       if(this._disposed) return;
@@ -348,18 +358,24 @@ export const WCPreview = {
   /* 來源 url 解析：加入的片段優先用自己的 proxy（v4.25：原檔可能非原生或過大 → 引擎解不了）；
      mpv 模式主媒體（含切割片段）走主 proxy；原生走 clip.web / video 元素來源。 */
   _clipUrl(c, isTop){
-    if(c.proxyUrl) return c.proxyUrl;
+    const proxyFailed = !!Media.isClipProxyFailed?.(c);
+    if(!proxyFailed && c.proxyUrl) return c.proxyUrl;
+    const webUrl = proxyFailed && c.web?.previewKind === 'proxy'
+      ? (c.web.originalUrl || null)
+      : (c.web?.url || null);
     if(Media.mpvMode){
-      if(c.path && c.path === Media.webCodecsProxyPath()) return Media.webCodecsProxyUrl();
-      if((c.audioSrc || 'video') === 'video' || c.primary) return Media.webCodecsProxyUrl()||c.web?.url||null;
-      return (c.web && c.web.url) || null; // mpv 模式下加入的檔目前無 proxy/web → 該層不可解
+      if(!proxyFailed && c.path && c.path === Media.webCodecsProxyPath()) return Media.webCodecsProxyUrl();
+      if((c.audioSrc || 'video') === 'video' || c.primary) return (!proxyFailed && Media.webCodecsProxyUrl())||webUrl||null;
+      return webUrl; // mpv 模式下加入的檔目前無 proxy/web → 該層不可解
     }
-    return (c.web && c.web.url) || (isTop ? (video.currentSrc || video.src) : null) || null;
+    return webUrl || (isTop ? (video.currentSrc || video.src) : null) || null;
   },
 
-  _sourceFor(url,key){
+  _sourceFor(url,key,clip=null){
+    const liveStream=isLiveStreamSource(url,clip);
     let ss=this.sources.get(key);
-    if(!ss){ ss=new SourceStream(url); this.sources.set(key,ss); }
+    if(!ss){ ss=new SourceStream(url,{liveStream}); this.sources.set(key,ss); }
+    else if(liveStream) ss.liveStream=true;
     this._sourceUse.set(key,performance.now());
     return ss;
   },
@@ -413,7 +429,7 @@ export const WCPreview = {
       const key=url+'#'+(layer.vtrack||0);
       keep.add(key);
       if(activeKeys.has(key)) continue; // 目前層已沿播放時鐘解碼，勿提前 seek 後又退回。
-      const ss=this._sourceFor(url,key);
+      const ss=this._sourceFor(url,key,layer);
       const su=clipSourceTargetUs(next.at,layer);
       ss.request(su);
     }
@@ -492,7 +508,7 @@ export const WCPreview = {
     // FPS-SYNC: element clocks round to microseconds; NTSC project frame
     // boundaries are fractional microseconds. Evaluate every layer against
     // the requested boundary itself before publishing that capture.
-    const clock = Media.tlTime();
+    const clock = typeof Media.displayTime === 'function' ? Media.displayTime() : Media.tlTime();
     const t = projectFrameRequest && Math.abs(clock - projectFrameRequest.time) <= 1e-6
       ? projectFrameRequest.time : clock;
     const plan=visualStackPlan(Seq.clipsAt(t),State.videoTracks);
@@ -503,7 +519,7 @@ export const WCPreview = {
     // (註：單純的圖片疊層已改交由 mpv-host 的透明 guide 在原生 MPV 上方顯示，不再強制 WebCodecs 接管，確保流暢度與字體大小不變)
     // 判斷在 image-compositor-engine.js 的 visualStackPlan()（純函式、可測）；這裡只依結果決定要不要讓回 mpv。
     const mustComposite=plan.needsComposite;
-    if(mpv&&mustComposite) void Media.ensurePrimaryPreviewProxy?.();
+    if(mpv&&mustComposite) void Media.ensurePrimaryPreviewProxy?.({auto:true});
     const activeKeys=new Set();
     for(const c of acts){
       if(c.type==='image') continue;
@@ -514,7 +530,9 @@ export const WCPreview = {
     const htmlDirect=!mpv&&!projectFrameRequest&&!State.projectCanvas
       &&acts.length===1&&!mustComposite&&!acts[0].reverse
       &&!!videoUrl&&videoUrl===acts[0].web?.url&&!(video.readyState<2);
-    const directPresenter=(mpv&&acts.length>0&&!mustComposite)||htmlDirect;
+    const mpvCarrierAligned=typeof Media.activeClip!=='function'
+      ||(Media.activeClip()?.id===acts[0]?.id&&!Media.sequenceSwitching?.()&&!Media.mpvSourceTransitionPending?.());
+    const directPresenter=(mpv&&acts.length>0&&!mustComposite&&mpvCarrierAligned)||htmlDirect;
     const keep=this._warmUpcoming(t,directPresenter ? new Set() : activeKeys);
     if(!directPresenter) for(const key of activeKeys) keep.add(key);
     this._pruneSources(keep);
@@ -547,7 +565,7 @@ export const WCPreview = {
       const url = this._clipUrl(c, isTop);
       if(!url){ if(alpha>0.003) failedLayer=true; continue; }
       const key = url + '#' + (c.vtrack||0);
-      const ss=this._sourceFor(url,key);
+      const ss=this._sourceFor(url,key,c);
       if(ss.state === 'failed'){
         if(alpha>0.003) failedLayer=true;
         continue; // 不可解時不能發布半個 stack。

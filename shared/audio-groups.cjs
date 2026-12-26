@@ -323,14 +323,33 @@ function detectLanguageFromText(text) {
   return '';
 }
 
+function isRoleCompatibleWithLayout(spec, layout) {
+  if (!spec) return false;
+  if (spec.allowedLayouts.includes(layout)) return true;
+  if (spec.kind === 'accessibility') return false;
+  const layoutSpec = getStreamLayoutSpec(layout);
+  if (!layoutSpec) return false;
+  return Boolean(
+    (layoutSpec.ffmpegLayout && spec.allowedLayouts.includes(layoutSpec.ffmpegLayout))
+    || (layoutSpec.inputLayout && spec.allowedLayouts.includes(layoutSpec.inputLayout))
+  );
+}
+
 function normalizeGroupRole(rawRole, layout = 'mono', name = '', disposition = null) {
-  if (rawRole && ROLE_BY_ID.has(String(rawRole))) return String(rawRole);
+  if (rawRole && ROLE_BY_ID.has(String(rawRole))) {
+    const roleStr = String(rawRole);
+    const spec = ROLE_BY_ID.get(roleStr);
+    if (isRoleCompatibleWithLayout(spec, layout)) return roleStr;
+  }
   const text = String(name || '');
   const lower = text.toLowerCase();
-  const isHi = disposition?.hearing_impaired === 1 || disposition === 'hearing_impaired' || /(?:^|[\s_\-.(])hi(?:$|[\s_\-.)])|聽障|聽力障礙/i.test(text);
-  if (isHi) return 'HI';
-  const isVi = disposition?.visual_impaired === 1 || disposition === 'visual_impaired' || /(?:^|[\s_\-.(])(vi-?n|ad)(?:$|[\s_\-.)])|視障|視覺障礙|口述影像|旁白/i.test(text);
-  if (isVi) return 'VI-N';
+  const canUseAccessibilityRole = ROLE_BY_ID.get('HI').allowedLayouts.includes(layout);
+  if (canUseAccessibilityRole) {
+    const isHi = disposition?.hearing_impaired === 1 || disposition === 'hearing_impaired' || /(?:^|[\s_\-.(])hi(?:$|[\s_\-.)])|聽障|聽力障礙/i.test(text);
+    if (isHi) return 'HI';
+    const isVi = disposition?.visual_impaired === 1 || disposition === 'visual_impaired' || /(?:^|[\s_\-.(])(vi-?n|ad)(?:$|[\s_\-.)])|視障|視覺障礙|口述影像|旁白/i.test(text);
+    if (isVi) return 'VI-N';
+  }
   const isMe = /(?:^|[\s_\-.\d])m&?e(?:$|[\s_\-.])/i.test(lower) || /國際音|音樂音效/.test(text);
   if (layout === '7.1' || layout === 'stereoFrom71' || layout === 'surround51From71') return isMe ? '7.1ME' : '7.1FM';
   if (layout === '5.1' || layout === 'stereoFrom51') return isMe ? '5.1ME' : '5.1FM';
@@ -348,9 +367,12 @@ function defaultLayoutForRole(role, currentLayout = '') {
 
 function audioGroupDisposition(group) {
   if (!group) return '';
-  if (group.disposition === 'hearing_impaired' || group.disposition === 'visual_impaired') return group.disposition;
   const spec = getGroupRoleSpec(group.role);
-  return spec?.disposition || '';
+  if (spec) return spec.disposition || '';
+  if (group.disposition === 'hearing_impaired' || group.disposition === 'visual_impaired') {
+    if (!group.layout || ['mono', 'stereo'].includes(group.layout)) return group.disposition;
+  }
+  return '';
 }
 
 function defaultAudioGroupName({ role = 'mono', layout = 'mono', language = '' } = {}) {

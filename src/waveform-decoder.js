@@ -625,26 +625,33 @@ export const Wave = {
           await Promise.resolve();
           if(!owns())return null;
           const channel={sourceStream:entry.sourceStream,sourceChannel:entry.sourceChannel};
-          const result=await MediaIntakeJobs.prepareSourceWaveform({path,duration,continuous:true,displayPeaks:true,
-            channel},null,{
-            signal:controller.signal,onProgress:data=>updateProgress(Number.isFinite(data.pct)?data.pct*.95:null,data.phase||'generating'),
-          });
-          if(!owns())return null;
-          if(!result?.complete||!result.wave)throw new Error('聲道波形未完成，請重試');
-          const cached=sourceDisplayPeaks(result,duration,this.resolution,channel);
-          if(cached){entry.peaks=cached;return cached;}
-          const peaks=await MediaIntakeJobs.prepareWaveform(({owns:ownsRead,report})=>{
-            updateProgress(null,'reading');
-            report({label:'讀取聲道波形',pct:0});
-            return this._loadPcmMix({paths:[result.wave]},()=>owns()&&ownsRead(),0,value=>{
-              report({label:'讀取聲道波形',pct:Math.round(value*100)});
-              updateProgress(value*100,'reading');
+          let result;
+          try{
+            result=await MediaIntakeJobs.prepareSourceWaveform({path,duration,continuous:true,displayPeaks:true,
+              channel},null,{
+              signal:controller.signal,onProgress:data=>updateProgress(Number.isFinite(data.pct)?data.pct*.95:null,data.phase||'generating'),
             });
-          },{path,channel},{signal:controller.signal});
-          if(!owns())return null;
-          if(!peaks?.length)throw new Error('聲道波形檔案無法讀取，請重試');
-          entry.peaks=peaks;
-          return peaks;
+            if(!owns())return null;
+            if(!result?.complete||!result.wave)throw new Error('聲道波形未完成，請重試');
+            const cached=sourceDisplayPeaks(result,duration,this.resolution,channel);
+            if(cached){entry.peaks=cached;return cached;}
+            const peaks=await MediaIntakeJobs.prepareWaveform(({owns:ownsRead,report})=>{
+              updateProgress(null,'reading');
+              report({label:'讀取聲道波形',pct:0});
+              return this._loadPcmMix({paths:[result.wave]},()=>owns()&&ownsRead(),0,value=>{
+                report({label:'讀取聲道波形',pct:Math.round(value*100)});
+                updateProgress(value*100,'reading');
+              });
+            },{path,channel},{signal:controller.signal});
+            if(!owns())return null;
+            if(!peaks?.length)throw new Error('聲道波形檔案無法讀取，請重試');
+            entry.peaks=peaks;
+            return peaks;
+          }finally{
+            if(result?.temporary&&result.wave){
+              try{await DESK.cleanupAudio?.(result.wave);}catch(_){}
+            }
+          }
         }
         if(!entry.path||!DESK?.fileURL){
           await Promise.resolve();

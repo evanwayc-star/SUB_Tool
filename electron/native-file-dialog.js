@@ -130,7 +130,8 @@ function createNativeFileDialogRunner({
 } = {}) {
   const initialShowOpenDialog = dialog?.showOpenDialog;
   const initialShowSaveDialog = dialog?.showSaveDialog;
-  const activeChildren = new Set();
+  const activeChildren = new Map();
+  let disposing = false;
   let prunedStaleDirs = false;
 
   function pruneStaleHelperDirs(baseTmp) {
@@ -207,25 +208,42 @@ function createNativeFileDialogRunner({
       let stderr = '';
       let settled = false;
       let killTimer = null;
+      let cleanupTimer = null;
+      let workDirCleaned = false;
+      let resolveClosed = null;
+      const closedPromise = new Promise(done => { resolveClosed = done; });
 
       const child = spawnImpl(process.execPath, cliArgs, {
         windowsHide: false,
         stdio: ['ignore', 'pipe', 'pipe'],
         env,
       });
-      activeChildren.add(child);
+
+      const removeWorkDirSync = () => {
+        clearTimeout(killTimer);
+        clearTimeout(cleanupTimer);
+        if (workDirCleaned) return;
+        workDirCleaned = true;
+        try { fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch (_) {}
+      };
+
+      activeChildren.set(child, { workDir, closedPromise, removeWorkDirSync });
 
       const cleanupWorkDir = () => {
         clearTimeout(killTimer);
-        setTimeout(() => {
-          try { fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 80 }); } catch (_) {}
-        }, 150).unref?.();
+        if (disposing) {
+          removeWorkDirSync();
+          return;
+        }
+        cleanupTimer = setTimeout(() => {
+          removeWorkDirSync();
+        }, 150);
+        cleanupTimer.unref?.();
       };
 
       const finish = (err, value) => {
         if (settled) return;
         settled = true;
-        activeChildren.delete(child);
         // 若子行程在送出結果後因 Windows Shell DLL 拆卸卡住，1.5 秒後強制終止以釋放暫存目錄
         killTimer = setTimeout(() => {
           try { if (!child.killed) child.kill('SIGKILL'); } catch (_) {}
@@ -266,9 +284,16 @@ function createNativeFileDialogRunner({
       child.stderr?.on?.('data', chunk => { stderr += chunk; });
       child.on('error', err => {
         finish(err);
-        cleanupWorkDir();
+        if (!child.pid) {
+          activeChildren.delete(child);
+          removeWorkDirSync();
+          resolveClosed();
+        } else {
+          cleanupWorkDir();
+        }
       });
       child.on('close', code => {
+        activeChildren.delete(child);
         if (!settled) {
           if (stdoutBuf.trim()) tryConsumeLine(stdoutBuf.trim());
         }
@@ -279,11 +304,13 @@ function createNativeFileDialogRunner({
               if (parsed && parsed.ok && parsed.result) {
                 finish(null, parsed.result);
                 cleanupWorkDir();
+                resolveClosed();
                 return;
               }
               if (parsed && parsed.ok === false) {
                 finish(new Error(parsed.error || '選檔子行程執行失敗'));
                 cleanupWorkDir();
+                resolveClosed();
                 return;
               }
             }
@@ -296,16 +323,42 @@ function createNativeFileDialogRunner({
           }
         }
         cleanupWorkDir();
+        resolveClosed();
       });
     });
   }
 
-  function dispose() {
-    for (const child of [...activeChildren]) {
-      activeChildren.delete(child);
-      if (child && !child.killed) {
-        try { child.kill('SIGKILL'); } catch (_) {}
+  async function dispose() {
+    disposing = true;
+    try {
+      const entries = [...activeChildren.entries()];
+      const waits = [];
+      for (const [child, entry] of entries) {
+        if (child && !child.killed && child.exitCode == null && child.signalCode == null) {
+          try { child.kill('SIGKILL'); } catch (_) {}
+        }
+        waits.push(entry.closedPromise);
       }
+      if (waits.length > 0) {
+        let timer;
+        try {
+          await Promise.race([
+            Promise.allSettled(waits),
+            new Promise(resolve => {
+              timer = setTimeout(resolve, 2500);
+              timer.unref?.();
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      for (const [child, entry] of entries) {
+        activeChildren.delete(child);
+        entry.removeWorkDirSync();
+      }
+    } finally {
+      disposing = false;
     }
   }
 

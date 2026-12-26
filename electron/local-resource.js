@@ -265,6 +265,13 @@ function createLocalResourceServer({
       internalDocuments.add(key);
     },
 
+    /** 撤銷先前登記的暫存內部 HTML 檔案（例如 mpv guide 視窗銷毀時） */
+    revokeInternalDocument(file) {
+      const key = canonicalPath(file);
+      if (!key) return false;
+      return internalDocuments.delete(key);
+    },
+
     /** 將 preload 的能力限制在該視窗自己的應用頁；外部頁面只可交給系統瀏覽器。 */
     protectApplicationWindow(window, { document, developmentURL = null, openExternal } = {}) {
       const documentKey = canonicalPath(document);

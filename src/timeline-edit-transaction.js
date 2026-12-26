@@ -93,6 +93,7 @@ function notify(kind, index, field, phase, selectionChanged = false){
   if (field === 'visible') {
     emit('render:videoSub');
     if (kind === 'subtitle') emit('mpv:refreshSubs');
+    else if (kind === 'video') emit('media:videoTrackVisibilityChanged', { index, phase });
   }
   if (kind === 'subtitle' && field === 'name') emit('render:listTrackSel');
   if (kind === 'subtitle' && index === State.listTrack && (field === 'locked' || field === 'name')) {

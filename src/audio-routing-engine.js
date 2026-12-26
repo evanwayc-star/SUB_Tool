@@ -349,6 +349,16 @@ export function deliveryStreamsForPreset(preset, buses) {
   });
 }
 
+export function findLockedBusesInReduction(buses, rawCount) {
+  const list = Array.isArray(buses) ? buses : [];
+  const count = Math.max(0, Math.min(MAX_AUDIO_BUSES, Math.floor(Number(rawCount) || 0)));
+  if (count >= list.length) return [];
+  return list
+    .map((bus, index) => ({ bus, index, label: `A${index + 1}` }))
+    .slice(count)
+    .filter(({ bus }) => bus?.locked === true);
+}
+
 export function resizeProjectAudioBuses(projectDraft, rawCount) {
   const original = structuredClone(projectDraft || {});
   let project = normalizeAudioProject(original);
@@ -372,6 +382,17 @@ export function resizeProjectAudioBuses(projectDraft, rawCount) {
       };
     }
     return { changed: true, project };
+  }
+
+  const lockedRemoved = findLockedBusesInReduction(project.buses, count);
+  if (lockedRemoved.length > 0) {
+    const labels = lockedRemoved.map(item => item.label);
+    return {
+      changed: false,
+      project,
+      lockedBuses: labels,
+      error: `無法減少專案音軌：${labels.join('、')} 已鎖定，請先解鎖該專案音軌。`,
+    };
   }
 
   const removedIds = new Set(project.buses.slice(count).map(bus => bus.id));
@@ -484,6 +505,9 @@ export class AudioRoutingModel {
           if (totalNeeded > MAX_AUDIO_BUSES) {
             return { ok: false, error: `總聲道數 (${totalNeeded}) 超過專案上限 ${MAX_AUDIO_BUSES} 軌` };
           }
+          if (p.buses.slice(0, totalNeeded).some(bus => bus?.locked === true)) {
+            return { ok: false, error: '目標專案音軌已鎖定，請先解鎖再套用編組。' };
+          }
           if (p.buses.length < totalNeeded) this.setBusCount(totalNeeded);
           p.mode = 'manual';
           let cursor = 0;
@@ -527,7 +551,7 @@ export class AudioRoutingModel {
 
         const existingStreams = Array.isArray(p.exportLayout?.streams) ? p.exportLayout.streams : [];
         const assignedIds = new Set(existingStreams.flatMap(s => s.busIds || []).map(String));
-        const freeBuses = p.buses.filter(bus => !assignedIds.has(String(bus.id)));
+        const freeBuses = p.buses.filter(bus => !assignedIds.has(String(bus.id)) && !bus.locked);
         const extraNeeded = Math.max(0, totalNeeded - freeBuses.length);
         if (p.buses.length + extraNeeded > MAX_AUDIO_BUSES) {
           return { ok: false, error: `追加後總軌數 (${p.buses.length + extraNeeded}) 超過專案上限 ${MAX_AUDIO_BUSES} 軌` };
@@ -537,7 +561,7 @@ export class AudioRoutingModel {
           p.exportLayout = { streams: [] };
         }
 
-        const pool = p.buses.filter(bus => !assignedIds.has(String(bus.id))).map(bus => bus.id);
+        const pool = p.buses.filter(bus => !assignedIds.has(String(bus.id)) && !bus.locked).map(bus => bus.id);
         const usedStreamIds = new Set(existingStreams.map(s => String(s.id)));
         let seq = existingStreams.length + 1;
         const nextId = () => {

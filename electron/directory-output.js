@@ -5,11 +5,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
 const { isPathContained } = require('./file-authority');
+const { isCaseInsensitiveDirectory } = require('./export-lease');
 const { sameSnapshot, digestFileSync } = require('./file-content-evidence');
 
 // Native picker authority stays in main. This module owns the complete filesystem
 // operation for both style bundles and subtitle batches, including publication.
-function writeDirectoryFiles(directory, files, { fsModule = fs, randomUUID = crypto.randomUUID, rootEvidence = null } = {}) {
+function writeDirectoryFiles(directory, files, { fsModule = fs, randomUUID = crypto.randomUUID, rootEvidence = null, platform = process.platform } = {}) {
   const root = fsModule.realpathSync(directory);
   const sameFile = (left, right) => left.dev === right.dev && left.ino === right.ino;
   const rootOwner = fsModule.lstatSync(root, { bigint: true });
@@ -88,16 +89,26 @@ function writeDirectoryFiles(directory, files, { fsModule = fs, randomUUID = cry
     return true;
   };
 
+  const rootCaseInsensitive = isCaseInsensitiveDirectory(root, { io: fsModule, platform });
+  const seenBatchKeys = new Set();
   let written = 0, blocked = 0, conflicted = 0;
   for (const entry of Array.isArray(files) ? files : []) {
     const data = entry && (entry.content ?? entry.b64);
     if (!entry || typeof entry.name !== 'string' || !entry.name || typeof data !== 'string') continue;
     const target = path.resolve(root, entry.name);
+    const relativeTarget = path.relative(root, target);
     if (target === root || !isPathContained(root, entry.name)
-      || (process.platform === 'win32' && path.relative(root, target).includes(':'))) {
+      || (platform === 'win32' && relativeTarget.includes(':'))) {
       blocked++;
       continue;
     }
+    const batchKey = rootCaseInsensitive ? relativeTarget.toLowerCase() : relativeTarget;
+    if (seenBatchKeys.has(batchKey)) {
+      blocked++;
+      conflicted++;
+      continue;
+    }
+    seenBatchKeys.add(batchKey);
     let temporary = null, descriptor = null, temporaryOwner = null, writtenEvidence = null, completed = null, preserveTemporary = false, bytes;
     const readClosedStage = evidence => {
       checkParents([{ file: root, owner: rootOwner }]);

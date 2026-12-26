@@ -733,6 +733,23 @@ function openSettings(source, settings, failure = '') {
       testText.textContent='目前的桌面版本不支援單格文字測試。';
       return;
     }
+    const isHybridTarget=useLocalPipeline&&isHybridScreenTextProvider(provider.value);
+    if(isHybridTarget){
+      const keyProv=cloudKeyProviderFor(provider.value);
+      const rawKey=apiKey.value.trim();
+      if(!rawKey&&!(keyProv&&hasApiKey[keyProv])){
+        const msg='請填入此供應商的 API 金鑰。';
+        error.textContent=msg;
+        error.hidden=false;
+        testResult.hidden=false;
+        testResult.classList.remove('is-loading','is-empty');
+        testResult.classList.add('is-error');
+        testText.textContent=msg;
+        apiKey.focus();
+        return;
+      }
+      error.hidden=true;
+    }
     const previous=cancelTestFrame();
     const work={id:crypto.randomUUID(),kind:useLocalPipeline?'local':'frame'};
     testWork=work;
@@ -755,6 +772,41 @@ function openSettings(source, settings, failure = '') {
           : (isHybrid
             ? (model.value === customModelOption ? (customModel.value.trim() || defaultModels[provider.value]) : model.value)
             : defaultModels.local);
+        if(isHybrid){
+          const rawKey=apiKey.value.trim();
+          const keyProv=cloudKeyProviderFor(provider.value);
+          if(rawKey){
+            if(!window.subtool.saveScreenTextSettings){
+              throw new Error('目前的桌面版本不支援儲存 API 金鑰。');
+            }
+            const saved=await window.subtool.saveScreenTextSettings({
+              provider:provider.value,
+              ...(keyProv?{keyProvider:keyProv}:{}),
+              model:testModel,
+              sourceLang:language.value,
+              sampleFps:Number.isFinite(rate.valueAsNumber)?rate.valueAsNumber:defaults.sampleFps,
+              frameWidth:Number(width.value)||defaults.frameWidth,
+              smartAccuracy:smart.checked,
+              contentMode:$('ocrContentMode').value,
+              region:regionPayload.region??null,
+              ...(regionPayload.regions?.length?{regions:regionPayload.regions}:{}),
+              apiKey:rawKey,
+            });
+            clearKey();
+            if(testWork!==work||!session.isCurrent()||!ownsWorkspace())return;
+            hasApiKey=saved?.hasApiKey||(keyProv?{...hasApiKey,[keyProv]:true}:hasApiKey);
+            updateKeyStatus();
+          }else if(!(keyProv&&hasApiKey[keyProv])){
+            const msg='請填入此供應商的 API 金鑰。';
+            error.textContent=msg;
+            error.hidden=false;
+            testResult.classList.remove('is-loading','is-empty');
+            testResult.classList.add('is-error');
+            testText.textContent=msg;
+            apiKey.focus();
+            return;
+          }
+        }
         const req=window.subtool.testScreenTextFrame({
           requestId:work.id,
           path:target.path,

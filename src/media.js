@@ -37,7 +37,7 @@ import { projectCanvasSize } from './project-canvas.js';
 import { intakeCacheLabel, intakeErrorSummary, MediaIntakeJobs } from './media-intake-jobs.js';
 import { MediaAudioRouter, AudioPipeline } from './audio-routing-engine.js';
 import { destroyScrubber } from './audio-engine.js';
-import { State, DESK, snapFps, ensureVideoTrackCount, resetVideoTracks, ensureAudioSourceMap, deselect, saveConfig } from './state.js';
+import { State, DESK, snapFps, newVideoTrack, ensureVideoTrackCount, resetVideoTracks, ensureAudioSourceMap, deselect, saveConfig } from './state.js';
 import { setStatus, setMediaProcessingStatus, showToast, openModal, closeModal, renderCurrentTimecode } from './ui.js';
 import { Seq } from './sequence.js';
 import { createAudioEffects } from './audio-effects.js';
@@ -842,6 +842,13 @@ const Media = {
     // playhead available to the two source buttons while it is being retried.
     return this._activeClip()||(this.inGap()&&this.seqOn()?Seq.clipAt(this.displayTime()):null);
   },
+  isClipProxyFailed(clip){
+    if(!clip) return false;
+    const record=this._previewSources?.get(clipSourceFingerprint(clip));
+    if(record?.failed) return true;
+    const preparation=!record&&clip.path?MediaIntakeJobs.proxyState(clip.path):null;
+    return preparation?.state==='failed';
+  },
   proxyStatus(){
     const clip=this._previewClip();
     if(!clip||Seq.isStill(clip))return {state:'idle',pct:null};
@@ -875,7 +882,7 @@ const Media = {
     // The hidden mpv carrier can use the mother while the visible compositor
     // still uses preview assets. Keep that distinction separate from preference.
     const stack=this.mpvMode&&!this.inGap()&&this.seqOn()
-      ?visualStackPlan(Seq.clipsAt(this.tlTime()),State.videoTracks):null;
+      ?visualStackPlan(Seq.clipsAt(position),State.videoTracks):null;
     const compositePreview=this.mpvMode?!!stack?.videos.length&&(stack.needsComposite||this.webCodecsTakeover()):
       !!clip&&!this.inGap()&&this.webCodecsTakeover();
     const start=this._presenterStart;
@@ -1190,7 +1197,7 @@ const Media = {
     this.invalidateExternalActivity();
     if(this.playing) this._restartElements();
     else {
-      const t = this.tlTime();
+      const t = this.displayTime();
       for(const tr of this.tracks){
         const source = tr.source||'';
         if(tr.kind==='element' && tr.el && source.startsWith('ext-')){
@@ -1483,7 +1490,7 @@ const Media = {
         _routingSourceId:restoredSource?._routingSourceId,
         timelineLaneId:restoredSource?.timelineLaneId,
         duration,
-        offset:restoredSource?.offset ?? ((!restoredSource && (State.clips.length > 0 || this.externalAudioSources.length > 0)) ? this.displayTime() : 0),
+        offset:restoredSource?.offset ?? ((!restoredSource && (State.clips.length > 0 || this.externalAudioSources.length > 0)) ? snapTimeToFrame(this.displayTime(), State.fps, State.dropFrame) : 0),
         in:restoredSource?.in,
         out:restoredSource?.out,
         speed:restoredSource?.speed,
@@ -1636,10 +1643,21 @@ const Media = {
     const preserved=this._preservedImageTimeline;
     delete this._preservedImageTimeline;
     if(!preserved?.clips?.length) return false;
-    if(Array.isArray(preserved.videoTracks)&&preserved.videoTracks.length)
-      State.videoTracks=preserved.videoTracks.map(track=>({...track}));
+    const shift=preserved.clips.some(image=>Math.max(0,Math.round(Number(image.vtrack)||0))===0)?1:0;
+    if(Array.isArray(preserved.videoTracks)&&preserved.videoTracks.length){
+      if(shift){
+        const baseTrack=State.videoTracks[0]?{...State.videoTracks[0]}:newVideoTrack('視訊軌 1');
+        const shifted=preserved.videoTracks.map((track,idx)=>({
+          ...track,
+          name:track?.name===`視訊軌 ${idx+1}`?`視訊軌 ${idx+2}`:track?.name,
+        }));
+        State.videoTracks=[baseTrack,...shifted];
+      }else{
+        State.videoTracks=preserved.videoTracks.map(track=>({...track}));
+      }
+    }
     for(const image of preserved.clips){
-      const vtrack=Math.max(0,Math.round(Number(image.vtrack)||0));
+      const vtrack=Math.max(0,Math.round(Number(image.vtrack)||0))+shift;
       ensureVideoTrackCount(vtrack+1);
       State.clips.push({...image,type:'image',primary:false,vtrack,web:image.web?{...image.web}:null});
     }
@@ -1725,7 +1743,7 @@ const Media = {
         _routingSourceId:restoredSource?._routingSourceId,
         timelineLaneId:restoredSource?.timelineLaneId,
         duration:sourceDuration,
-        offset:restoredSource?.offset ?? ((!restoredSource && (State.clips.length > 0 || this.externalAudioSources.length > 0)) ? this.displayTime() : 0),
+        offset:restoredSource?.offset ?? ((!restoredSource && (State.clips.length > 0 || this.externalAudioSources.length > 0)) ? snapTimeToFrame(this.displayTime(), State.fps, State.dropFrame) : 0),
         in:restoredSource?.in,
         out:restoredSource?.out,
         speed:restoredSource?.speed,
@@ -1820,7 +1838,7 @@ const Media = {
         _routingSourceId:restoredSource?._routingSourceId,
         timelineLaneId:restoredSource?.timelineLaneId,
         duration:sourceDuration,
-        offset:restoredSource?.offset ?? ((!restoredSource && (State.clips.length > 0 || this.externalAudioSources.length > 0)) ? this.displayTime() : 0),
+        offset:restoredSource?.offset ?? ((!restoredSource && (State.clips.length > 0 || this.externalAudioSources.length > 0)) ? snapTimeToFrame(this.displayTime(), State.fps, State.dropFrame) : 0),
         in:restoredSource?.in,
         out:restoredSource?.out,
         speed:restoredSource?.speed,
@@ -2052,11 +2070,12 @@ const Media = {
     }
   },
 
-  ensurePrimaryPreviewProxy(){
+  ensurePrimaryPreviewProxy({auto=false}={}){
     const spec=this._deferredPrimaryProxy;
     if(!spec||!DESK) return Promise.resolve();
     if(this._wcProxyPath===spec.path){ this._deferredPrimaryProxy=null; return Promise.resolve(); }
     if(this._deferredPrimaryProxyPromise) return this._deferredPrimaryProxyPromise;
+    if(auto&&MediaIntakeJobs.proxyState(spec.path)?.state==='stopped') return Promise.resolve();
     const version=this._bgVersion;
     const owns=()=>this._bgVersion===version&&!!this._liveClipForSource(spec.primary);
     const pending=(async()=>{
@@ -2068,10 +2087,14 @@ const Media = {
       if(!owns()||!res?.proxy) return;
       const url=await DESK.fileURL(res.proxy);
       if(!owns()) return;
+      if(url) getPlayerAdapter().registerSourceClock(url,null);
+      const livePrimary=this._liveClipForSource(spec.primary);
+      if(livePrimary&&url) this._syncClipProxyUrl(livePrimary,url);
       this._wcProxyUrl=url;
       this._wcProxyPath=spec.path;
       this._reverseProxyPath=res.proxy;
       this._reverseProxySourcePath=spec.path;
+      if(livePrimary) this._publishPreviewAssets(livePrimary,{...res,...(url?{proxyUrl:url}:{})},owns);
       this._deferredPrimaryProxy=null;
       // 喚醒 rafLoop 讓 WCPreview.tick 讀取新 Proxy 並在畫格就緒後接管。
       if(url) emit('ticker:wake');
@@ -2477,10 +2500,16 @@ const Media = {
   set _vStart(value){ this._transport.virtualStartedAt = value; },
   get _lastSeekTime(){ return this._transport.pausedTime; },
   set _lastSeekTime(value){ this._transport.pausedTime = value; },
+  _noVideoTimeline:false,
+  _virtualTimeline(){
+    if(this.seqOn()) return false;
+    if(this._noVideoTimeline||this.audioOnlyTimeline()||State.clips.some(c=>c.type==='image')) return true;
+    return !this.mpvMode&&!video.hasAttribute('src');
+  },
   vTime(){
-    // 所有影片段都被移除後，仍可保留／播放獨立音訊素材；這時不能再讀取
-    // 停住的 <video> currentTime，必須改由虛擬時鐘推進時間軸。
-    const virtual=this.audioOnlyTimeline()||(!this.mpvMode&&!video.hasAttribute('src'));
+    // 所有影片段都被移除後，仍可保留／播放獨立音訊或靜態圖片／純字幕時間軸；
+    // 這時不能再讀取停住的 <video> currentTime 或 mpv，必須改由虛擬時鐘推進時間軸。
+    const virtual=this._virtualTimeline();
     if(virtual) return this._transport.virtualTimeAt(video.playbackRate||1);
     if(this.mpvMode) return this._mpvTime;
     return getPlayerAdapter().sourceTime(video.currentTime||0,video.currentSrc||video.src);
@@ -2490,7 +2519,7 @@ const Media = {
   // 不可直接讀 video.currentTime / mpv e.data，否則會與刻度差一格。詳見 FPS_時碼一致性.md。
   // 序列模式後 displayTime/_lastSeekTime 一律為【時間軸時間】。
   displayTime(){
-    const virtual=this.audioOnlyTimeline()||(!this.mpvMode&&!video.hasAttribute('src'));
+    const virtual=this._virtualTimeline();
     const clip=this.seqOn()?this._activeClip():null;
     return this._transport.displayTime({
       // seek→play 的實際畫格尚未呈現時，播放器來源 clock 仍停在舊畫格；
@@ -2527,6 +2556,27 @@ const Media = {
      mpvPresenting() 對應原生畫面是否正在出圖。WebCodecs 接管或影片間隙隱藏原生
      視窗時，字幕和操作提示都由 renderer 繪製。 */
   activeClip(){ return this._activeClip(); },
+  sequenceSwitching(){ return !!(this._seqSwitching || this.mpvSourceTransitionPending()); },
+  syncVideoTrackVisibility(){
+    if(!this.seqOn()) return false;
+    const t=this.displayTime();
+    const expected=Seq.clipAt(t);
+    const active=this._activeClip();
+    const activeHidden=!!active&&State.videoTracks[active.vtrack||0]?.visible===false;
+    if((expected?.id??null)===(active?.id??null)&&!activeHidden&&(expected?!this.inGap():this.inGap())) return false;
+    if(this.playing&&!this._seqSwitching&&!this.playbackTransitionPending()){
+      if(expected) void this._ensureClip(expected,Seq.toSource(t,expected),true);
+      else{
+        const owns=this.capturePlaybackTargetOwnership();
+        this._enterGap(t,owns);
+        if(owns()&&this.playing) this._playback.startFollowers(t,t,{owns,buffers:false});
+      }
+    }else{
+      void this.seek(t,{resumePlayback:this.playing});
+    }
+    emit('mpv:refreshSubs');
+    return true;
+  },
   inGap(){ return !!this._gap; },
   sourceLocalTime(srcId, t){ return this._srcLocalT(srcId, t); },
   mpvPresenting(){ return !!(this.mpvMode && !this.inGap() && !this.webCodecsTakeover()); },
@@ -2551,7 +2601,7 @@ const Media = {
   /* 時間軸權威時間（播放中） */
   tlTime(){
     if(this.playbackTransitionPending()) return this.displayTime();
-    const virtual=this.audioOnlyTimeline()||(!this.mpvMode&&!video.hasAttribute('src'));
+    const virtual=this._virtualTimeline();
     const clip=this.seqOn()?this._activeClip():null;
     return this._transport.timelineTime({
       sourceTime:this.vTime(), clip, virtual, playbackRate:video.playbackRate||1,useGap:this.seqOn(),
@@ -2576,7 +2626,7 @@ const Media = {
         sourceTime:(targetTime,clip)=>this._transport.sourceTime(targetTime,clip),
         requiresClip:clip=>this._needsClipActivation(clip),
         ensureClip:(clip,sourceTarget,resume,work)=>this._ensureClip(clip,sourceTarget,resume,work),
-        isVirtual:()=>this.audioOnlyTimeline()||(!this.mpvMode&&!video.hasAttribute('src')),
+        isVirtual:()=>this._virtualTimeline(),
         seekVirtual:(targetTime,options)=>this._transport.seekVirtual(targetTime,options),
         timelineTime:(sourceTime,clip)=>this._transport.timelineTime({sourceTime,clip}),
       },
@@ -2659,7 +2709,7 @@ const Media = {
     return !!state&&state.pause!==true&&(state.pausedForCache===true||state.coreIdle===true||state.seeking===true);
   },
   _holdNativeFollowers(){
-    if(!this.playing||!this.mpvMode||this._gap||this.audioOnlyTimeline()||this._nativeReverse
+    if(!this.playing||!this.mpvMode||this._gap||this._virtualTimeline()||this._nativeReverse
       ||(this._seqSwitching&&!this._presenterStart?.owns())||this.presentationPending())return;
     let work=this._nativeBuffering;
     if(!work?.owns()){
@@ -2792,7 +2842,7 @@ const Media = {
       const ownsDisconnect=adapter.captureNativeDisconnect?.(e);
       if(!ownsDisconnect?.()||!this.mpvMode) return;
       const ownsTarget=this.capturePlaybackTargetOwnership();
-      const virtualPlaying=(this._gap||this.audioOnlyTimeline())&&!this.playbackTransitionPending();
+      const virtualPlaying=(this._gap||this._virtualTimeline())&&!this.playbackTransitionPending();
       const session=virtualPlaying?null:this._ensurePresentationSession();
       const owns=()=>getPlayerAdapter()===adapter&&this.mpvMode&&(!session||this._presentationSession===session)
         &&ownsTarget()&&ownsDisconnect();
@@ -2813,7 +2863,7 @@ const Media = {
         const starting=this._presenterStart?.owns();
         // loadfile／方向尚未完成時維持原切換圍籬。只有已取得目前來源的
         // 起播 owner 可保存 ACK 等待期間前進的時鐘，供稍後聲音對齊。
-        if((this._seqSwitching&&!starting) || this._gap || this.audioOnlyTimeline()) return;
+        if((this._seqSwitching&&!starting) || this._gap || this._virtualTimeline()) return;
         // loadfile 的初始 0 秒不是呈現證據；等來源切換命中目標才採用。
         if(!this.acceptMpvSourceTime(e.data)) return;
         const prev=this._mpvTime; this._mpvTime=e.data;
@@ -2843,8 +2893,8 @@ const Media = {
         // 舊 suspend 的 property event 與新 play 的 IPC 回覆可交錯；
         // 使用者 pause 會先撤銷此 owner，真正 error/end-file 仍走終止流程。
         if(paused&&(this._presenterStart||(this._reverseStartup?.retried&&this._reverseStartup.owns()))) return;
-        // 進入影片間隙／純音訊時間軸是本層主動暫停 mpv，不能當使用者暫停。
-        if(this._gap || this.audioOnlyTimeline()) return;
+        // 進入影片間隙／無影片時間軸是本層主動暫停 mpv，不能當使用者暫停。
+        if(this._gap || this._virtualTimeline()) return;
         if(paused&&this.playing){
           const c=this.seqOn()?this._activeClip():null;
           if(c && Math.abs(this.vTime()-(c.reverse?c.in:c.out))<0.3 && (Seq.clipAt(Seq.clipEnd(c)+0.001)||Seq.nextAfter(Seq.clipEnd(c))||State.duration>Seq.clipEnd(c)+0.001)){
@@ -2879,12 +2929,12 @@ const Media = {
         const duration=Math.max(e.data,c?.dur||0,this.seqOn()?0:this._mpvDuration||0);
         this._mpvDuration=duration;
         if(this.seqOn()){ if(c) Seq.observeSourceDuration(c,duration); }
-        else if(!this.audioOnlyTimeline()){ State.duration=duration; emit('duration:known'); }
+        else if(!this._virtualTimeline()){ State.duration=duration; emit('duration:known'); }
       }
     }
     if(e.event==='end-file'&&this.mpvMode){
-      // 主動停住的 mpv 舊 end-file 不可停止間隙或外部音訊播放頭。
-      if(this._gap || this.audioOnlyTimeline()) return;
+      // 主動停住的 mpv 舊 end-file 不可停止間隙或無影片虛擬播放頭。
+      if(this._gap || this._virtualTimeline()) return;
       if(e.reason==='error'){
         const clip=this._activeClip(),adapter=getPlayerAdapter();
         if(!adapter.ownsNativeSourceSession(e.sourceSessionId))return;
@@ -2936,7 +2986,7 @@ const Media = {
   previewFadeDarkness(){
     if(!this.seqOn() || this._gap) return 0;
     const c = this._activeClip(); if(!c) return 0;
-    const t = this.tlTime();
+    const t = this.displayTime();
     // 時間域轉換由 image-compositor-engine.js 的 fadeAlphaAtTimeline() 共用 shared/clip-fade.cjs；這裡原本內聯了一份相同的算式。
     let vis = fadeAlphaAtTimeline(c, t);
     const vt = State.videoTracks[c.vtrack || 0];
@@ -3388,6 +3438,7 @@ const Media = {
       this._sourceStillReferenced(c);
     const restoreOperation=this._assetOperation(null,{kind:'project-clip-restore',id:c.id},restoreBaseOwns);
     const restoreOwns=()=>this._ownsAssetOperation(restoreOperation);
+    this._noVideoTimeline = false;
     this.activeClipId = c.id;
     this._restorePreservedImageTimeline();
     // 開啟專案時還原其餘 clip（桌面：同一路徑且同 audioSourceId 的切割片段共用資源、只 ingest 一次）
@@ -3509,6 +3560,7 @@ const Media = {
     if(pending) await pending;
   },
   _enterNoVideoTimeline(playhead,wasPlaying=this.playing){
+    this._noVideoTimeline=true;
     const target=Math.min(Math.max(0,Number(playhead)||0),Math.max(0,State.duration||0));
     this.activeClipId=null;
     this._applyClipRate(null);
@@ -3526,6 +3578,7 @@ const Media = {
       this.seek(target);
       if(wasPlaying) this.startElementSources(target,target);
     }else{
+      this._transport.seek(target,{duration:State.duration,fps:State.fps,dropFrame:State.dropFrame});
       this._vStart=null;
       this.playing=false;
       if(wasPlaying){
@@ -3571,6 +3624,7 @@ const Media = {
     }
     notifyAudioTracks();
     if(this.seqOn()){
+      this._noVideoTimeline=false;
       this.seek(Math.max(0,Number(timelineTime)||0));
       // The restored topology starts a new presentation, even at the same
       // time as a removed source's gap. Preserve only the current play intent.
@@ -3691,8 +3745,9 @@ const Media = {
     if (!geo && State.clips.length > 0) {
       overrides.vtrack = State.videoTracks.length;
       ensureVideoTrackCount(overrides.vtrack + 1);
-      overrides.offset = this.displayTime();
+      overrides.offset = snapTimeToFrame(this.displayTime(), State.fps, State.dropFrame);
     }
+    this._noVideoTimeline = false;
     const c = Seq.add({ ...meta, ...overrides, ...audioLimiterSnapshot(geo), audioSourceId: geo?.audioSourceId || makeAudioSourceId(), audioDetached:!!geo?.audioDetached, locked:!!geo?.locked });
     if(geo) preserveRestoredSourceDuration(c,geo,dur);
     c.audioSrc = 'clip:' + c.id; // 此來源的音軌識別（切割片段將共用）
@@ -3869,7 +3924,7 @@ const Media = {
       console.warn('image file URL unavailable:', p);
       return null;
     }
-    const imgOffset = geo?.offset ?? this.displayTime();
+    const imgOffset = geo?.offset ?? snapTimeToFrame(this.displayTime(), State.fps, State.dropFrame);
     const imgOut = geo ? Math.min(geo.out ?? 10, 36000) : 10;
     const imgIn = geo?.in ?? 0;
     const geoNumber=(value,fallback)=>Number.isFinite(Number(value))?Number(value):fallback;
@@ -3886,13 +3941,7 @@ const Media = {
       Seq.restoreMetadata(c,{...c,...geo,in:c.in,out:c.out,offset:c.offset});
     }
     if (!geo || geo.vtrack == null) {
-      if (!geo && State.clips.length > 1) { // Wait, c is already added to State.clips by Seq.add!
-        c.vtrack = State.videoTracks.length;
-      } else if (State.clips.length === 1) { // Only this newly added clip exists
-        c.vtrack = 0;
-      } else {
-        c.vtrack = pickImageTrack(c); // fallback
-      }
+      c.vtrack = State.clips.length === 1 ? 0 : (geo ? pickImageTrack(c) : State.videoTracks.length);
       ensureVideoTrackCount(c.vtrack + 1);
     }
     Seq.sort(); Seq.recomputeDuration();
@@ -3953,17 +4002,11 @@ const Media = {
     const owns=()=>this._ownsAssetOperation(assetOperation);
     if(!owns()) return null;
     const url = URL.createObjectURL(f); this.objectURLs.push(url);
-    const imgOffset = this.displayTime();
+    const imgOffset = snapTimeToFrame(this.displayTime(), State.fps, State.dropFrame);
     const nat = await probeImageSize(url);
     if(!owns()){ this._releaseObjectURL(url); return null; }
     const c = Seq.add({ type: 'image', name: f.name, web: { url }, dur: 36000, fps: State.fps || 25, scale: 1, posX: 0.5, posY: 0.5, natW:nat.w, natH:nat.h, offset: imgOffset, out: 10 });
-    if (State.clips.length > 1) { // c is already added by Seq.add!
-      c.vtrack = State.videoTracks.length;
-    } else if (State.clips.length === 1) {
-      c.vtrack = 0;
-    } else {
-      c.vtrack = pickImageTrack(c);
-    }
+    c.vtrack = State.clips.length > 1 ? State.videoTracks.length : 0;
     ensureVideoTrackCount(c.vtrack + 1);
     Seq.sort(); Seq.recomputeDuration();
     emit('media:timeline');
@@ -4022,8 +4065,9 @@ const Media = {
     if (State.clips.length > 0) {
       overrides.vtrack = State.videoTracks.length;
       ensureVideoTrackCount(overrides.vtrack + 1);
-      overrides.offset = this.displayTime();
+      overrides.offset = snapTimeToFrame(this.displayTime(), State.fps, State.dropFrame);
     }
+    this._noVideoTimeline = false;
     const c = Seq.add({ name: f.name, web: { url }, dur, audioSourceId: makeAudioSourceId(), ...overrides });
     c.audioSrc = 'clip:' + c.id;
     this._ensureWebClipAudio(c,f);
@@ -4310,7 +4354,7 @@ const Media = {
     this._cancelReverseStartup();
     // FPS-SYNC（I3/I4）：播放器回報真正停止時只提交時鐘，不再反向控制播放器；
     // 但靜止權威位置仍必須經唯一格網吸附，不能留下 ended 的任意來源秒數。
-    const virtual=this.audioOnlyTimeline()||(!this.mpvMode&&!video.hasAttribute('src'));
+    const virtual=this._virtualTimeline();
     const clip=this.seqOn()?this._activeClip():null;
     this._transport.pause({
       sourceTime:this.vTime(),clip,virtual,playbackRate:video.playbackRate||1,
@@ -4589,26 +4633,21 @@ const Media = {
       // 重新呈現也可能改變音訊載體，配線與活動證據由同一 owner 提交。
       if(!this._playback.prepareClip(hit,requested,()=>ownsTarget()&&this.playing&&Seq.clipAt(requested)===hit,{force:true})) return;
     }
-    // 影片片段已全部移除時仍可把外部音訊當成一條完整時間軸播放；保留黑畫面。
-    if(this.audioOnlyTimeline()){
-      const t=Math.min(requested,Math.max(0,State.duration));
+    // 無視訊序列時（含刪除最後視訊段後僅剩外音／靜態圖片／純字幕），一律走虛擬時鐘並保留黑畫面。
+    if(this._virtualTimeline()){
+      const dur=Number(State.duration)||0;
+      const t=dur>0?Math.min(requested,dur):requested;
       this._transport.startVirtual(t,{playbackRate:video.playbackRate||1});
       this.ensureCtx();
       getPlayerAdapter().pause().catch(()=>{});
-      if(!this.mpvMode) video.style.visibility='hidden';
+      if(!this.mpvMode&&video.hasAttribute('src')) video.style.visibility='hidden';
       this._lastSeekTime=null;
       this._playback.startFollowers(t,t,{owns:ownsTarget,buffers:false});
       return;
     }
     this.ensureCtx();
-    if(!this.mpvMode&&!video.hasAttribute('src')){
-      this._transport.startVirtual(requested,{playbackRate:video.playbackRate||1});
-      this._playback.startFollowers(requested,requested,{owns:ownsTarget});
-    }else{
-      return void this._startPresenterPlayback({started:(sourceTime,timelineTime,prepared)=>
-        this._playback.startFollowers(sourceTime,timelineTime,{...prepared,owns:ownsTarget})});
-    }
-    this._lastSeekTime=null;
+    return void this._startPresenterPlayback({started:(sourceTime,timelineTime,prepared)=>
+      this._playback.startFollowers(sourceTime,timelineTime,{...prepared,owns:ownsTarget})});
   },
   play(){
     this._previewFailure=false;
@@ -4702,7 +4741,7 @@ const Media = {
       video.dispatchEvent(new Event('pause'));
       return;
     }
-    const virtual=this.audioOnlyTimeline()||(!this.mpvMode&&!video.hasAttribute('src'));
+    const virtual=this._virtualTimeline();
     const _c=this.seqOn()?this._activeClip():null;
     const paused=this._transport.pause({
       sourceTime:this.vTime(),clip:_c,virtual,playbackRate:video.playbackRate||1,
@@ -4713,7 +4752,7 @@ const Media = {
       this.stopElementSources();
       this.playing=false; $('playBtn').textContent='▶'; video.dispatchEvent(new Event('pause')); return;
     }
-    if(this.audioOnlyTimeline()){
+    if(virtual){
       this.stopBufferSources(); this.stopElementSources();
       getPlayerAdapter().pause().catch(()=>{});
       this.playing=false; $('playBtn').textContent='▶'; video.dispatchEvent(new Event('pause')); return;
@@ -4721,11 +4760,6 @@ const Media = {
     const _ps=this._transport.sourceTime(paused,_c); // 播放器（來源）時間
     getPlayerAdapter().pause().catch(()=>{});
     if(this.mpvMode) this._mpvTime = _ps;
-
-    if(!this.mpvMode && !video.hasAttribute('src')){
-      this.stopBufferSources(); this.stopElementSources();
-      this.playing=false; $('playBtn').textContent='▶'; return;
-    }
 
     if(seekOnPause) this._seekMpv(_ps).catch(()=>{});
     this.stopBufferSources(); this.stopElementSources(); this.playing=false; $('playBtn').textContent='▶';
@@ -5279,7 +5313,7 @@ const Media = {
     try{ video.playbackRate=htmlRate; }
     catch(error){ if(error?.name!=='NotSupportedError') throw error; }
     if('preservesPitch' in video) video.preservesPitch=htmlRate>=0.25&&htmlRate<=4;
-    getPlayerAdapter().rate(rate).catch(()=>{});
+    if(!this._virtualTimeline()) getPlayerAdapter().rate(rate).catch(()=>{});
     for(const tr of this.tracks){
       if(tr.kind==='element'&&tr.el){
         const source=tr.source||'video';
@@ -5294,7 +5328,7 @@ const Media = {
     const resumeRecovery=!!(this._reverseStartup?.retried&&this._reverseStartup.owns());
     this._cancelReverseStartup();
     this._transport.reanchorGap({playbackRate:video.playbackRate||1});
-    if(this._transport.virtualStartedAt!==null && (this.audioOnlyTimeline() || !video.hasAttribute('src'))){
+    if(this._transport.virtualStartedAt!==null && this._virtualTimeline()){
       this._transport.reanchorVirtual({playbackRate:video.playbackRate||1});
     }
     this._transportRate=r;
@@ -5303,7 +5337,7 @@ const Media = {
       this._presentationSession?.setPlaybackIntent(false);
       this.play();
     }
-    if(!this.mpvMode && this.playing&&this.tracks.some(t=>t.kind==='buffer')){ this.stopBufferSources(); this.startBufferSources(this.vTime()); }
+    if(!this.mpvMode && !this._virtualTimeline() && this.playing&&this.tracks.some(t=>t.kind==='buffer')){ this.stopBufferSources(); this.startBufferSources(this.vTime()); }
   },
   reverseShuttleProxyReady(){
     if(!this.mpvMode||!this._reverseProxyPath||!this._reverseProxySourcePath) return false;
@@ -5496,7 +5530,6 @@ const Media = {
     this._cancelDeferredInitialAudioIngest();
     this._intakeSession.invalidate();
     this._sourceWavePreparations.clear();
-    this._deferredPrimaryProxy=null;
     this._deferredPrimaryProxyPromise=null;
     this.pendingChannels=[];
     if(this._ingestDoneHandler){
@@ -5562,6 +5595,7 @@ const Media = {
     this._reverseProxyPath=null;
     this._reverseProxySourcePath=null;
     this._reverseProxyActive=false;
+    this._noVideoTimeline=false;
     this._mpvSourceTransition?.reset();
     this._deferredPrimaryProxy=null;
     this._deferredPrimaryProxyPromise=null;
@@ -5674,6 +5708,10 @@ on('media:sequenceRestored',()=>{
 on('audio:busChanged',()=>{
   try{ Media.applyGains(); notifyAudioTracks(); emit('media:timeline'); }
   catch(error){ console.warn('bus changed:',error); }
+});
+on('media:videoTrackVisibilityChanged',()=>{
+  try{ Media.syncVideoTrackVisibility(); }
+  catch(error){ console.warn('video track visibility:',error); }
 });
 /* 序列切換安全網：rafLoop 於背景分頁/最小化時完全暫停（rAF 凍結），但音訊元素照播——
    若無此網，跨段切換與間隙進出會凍結、音畫脫節。interval 在背景仍以 ~1s 節流執行，

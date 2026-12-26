@@ -32,7 +32,7 @@ function capabilities(overrides = {}) {
     const call = { executable, args, options, child }; calls.push(call);
     queueMicrotask(() => {
       if (overrides.respond) return overrides.respond(call);
-      child.stdout.emit('data', Buffer.from('dvdauthor mkisofs tsMuxeR version\nframe=3\nout_time_us=100000\nprogress=end\n'));
+      child.stdout.emit('data', Buffer.from('dvdauthor mkisofs tsMuxeR drawtext version\nframe=3\nout_time_us=100000\nprogress=end\n'));
       child.emit('close', 0, null);
     });
     return child;

@@ -231,20 +231,20 @@ export class MediaPlaybackRuntime {
     const owns = media.capturePlaybackTargetOwnership();
     const current = () => owns() && media.playing && !media._seqSwitching && media.presenterClockMoving();
     const time = media.tlTime();
-    if (media.audioOnlyTimeline()) {
+    if (!media.seqOn()) {
       this.#syncExternal(time);
       if (!current()) return;
-      if (time >= Math.max(0, State.duration) - 0.02) {
+      if (State.duration > 0 && time >= State.duration - 0.02) {
         media.pause();
         if (owns()) media.seek(State.duration);
       }
       return;
     }
-    if (!media.seqOn()) return;
     if (!media.inGap() && !media._activeClip() && !Seq.clipAt(time)) this.#enterGap(time, current);
     if (!current()) return;
     const clips = State.clips.filter(clip => clip.type !== 'image'), only = clips[0];
     if (clips.length === 1 && only && !media.inGap() && only.offset === 0 && only.in === 0
+      && State.videoTracks?.[only.vtrack || 0]?.visible !== false
       && !only.reverse && !(Number(only.speed) > 0 && Number(only.speed) !== 1)
       && Math.abs(only.out - only.dur) <= Number.EPSILON * Math.max(1, Math.abs(only.dur)) * 4
       && media.activeClipId === only.id) {
@@ -256,16 +256,21 @@ export class MediaPlaybackRuntime {
       if (!current()) return;
       const next = Seq.clipAt(time);
       if (next) { media._ensureClip(next, Seq.toSource(time, next), true); return; }
-      if (!Seq.nextAfter(time) && time >= Math.max(0, State.duration) - 0.02) media.pause();
+      const hasVisibleNext = State.clips.some(c => !Seq.isStill(c) && State.videoTracks?.[c.vtrack || 0]?.visible !== false && c.offset > time + 1e-6);
+      if (!hasVisibleNext && time >= Math.max(0, State.duration) - 0.02) media.pause();
       return;
     }
     const clip = media._activeClip();
-    if (!clip) {
+    const clipTrackHidden = !!clip && State.videoTracks?.[clip.vtrack || 0]?.visible === false;
+    if (!clip || clipTrackHidden) {
       this.#syncExternal(time);
       if (!current()) return;
       const next = Seq.clipAt(time);
       if (next) media._ensureClip(next, Seq.toSource(time, next), true);
-      else this.#enterGap(time, current);
+      else {
+        this.#enterGap(time, current);
+        if (clipTrackHidden && current()) this.startFollowers(time, time, { owns: current, buffers: false });
+      }
       return;
     }
     const end = Seq.clipEnd(clip);

@@ -11,7 +11,7 @@ import { getExactFps } from './time.js';
 import { CUE_STYLE_KEYS, effStyle, styleSnapshot } from './substyle.js';
 import { ProjectMediaRestoration } from './project-media-restore.js';
 
-const TRACK_KEYS = ['name', 'visible', 'locked', 'posPct', ...CUE_STYLE_KEYS];
+const TRACK_KEYS = ['name', 'visible', 'locked', 'posPct', 'language', 'audioLanguage', 'group', 'height', ...CUE_STYLE_KEYS];
 
 function copyStyle(style) {
   const out = {};
@@ -50,7 +50,15 @@ function standardPlan(parsed, fps) {
     if (Object.keys(style).length) out.style = style;
     return out;
   }) : [];
-  return { usedMetadata: false, usedFrameTiming: false, usedLegacyTiming: useLegacyTiming, trackPatch: null, cues };
+  const metadataIssues = Array.isArray(parsed?.subtoolMetadataIssues) ? parsed.subtoolMetadataIssues : [];
+  return {
+    usedMetadata: false,
+    usedFrameTiming: false,
+    usedLegacyTiming: useLegacyTiming,
+    trackPatch: null,
+    cues,
+    ...(metadataIssues.length ? { subtoolMetadataIssues: metadataIssues } : {}),
+  };
 }
 
 function canUseFrameTiming(metadata, targetFps) {

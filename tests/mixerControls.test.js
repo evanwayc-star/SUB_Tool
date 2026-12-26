@@ -253,7 +253,7 @@ describe('混音器完整控制與持久狀態', () => {
     expect(bus(0).volume).toBe(1); History.undo(); expect(gainDb(bus(0).volume)).toBeCloseTo(-5.5, 1);
   });
 
-  it('推子預覽 Escape 取消且不留 History；inline Escape 不提交', () => {
+  it('推子預覽 Escape 取消且不留 History；inline Escape 不提交，0 dB 雙擊不卡死', () => {
     const fader = strip(0).querySelector('.mx-fader');
     fader.value = '40'; fader.dispatchEvent(new Event('input'));
     fader.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
@@ -262,6 +262,11 @@ describe('混音器完整控制與持久狀態', () => {
     const input = strip(0).querySelector('input[type=text]'); input.value = '-12';
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(bus(0).volume).toBe(1); expect(History.stack).toHaveLength(1);
+    press(0, '.mx-fader-val');
+    strip(0).querySelector('.mx-fader-val').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(strip(0).querySelector('.mx-fader-inline-input')).toBeNull();
+    expect(strip(0).querySelector('.mx-fader-val').hidden).toBe(false);
+    expect(strip(0).querySelector('.mx-fader-val').textContent).toBe('0.0 dB');
   });
 
   it('削波保持直到點擊清除，不被另一個 bus 的控制重繪清除', () => {
