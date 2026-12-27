@@ -403,9 +403,10 @@ function buildShowcaseSeedExpression() {
 async function captureDocumentationWorkspace(
   outputPath,
   inspect,
-  { beforeSeed, showcase = false, audioRoutingPath = null, queuePath = null } = {},
+  { beforeSeed, showcase = false, mixerPath = null, audioRoutingPath = null, queuePath = null } = {},
 ) {
   outputPath = path.resolve(outputPath);
+  if (mixerPath) mixerPath = path.resolve(mixerPath);
   if (audioRoutingPath) audioRoutingPath = path.resolve(audioRoutingPath);
   if (queuePath) queuePath = path.resolve(queuePath);
   if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) {
@@ -497,6 +498,57 @@ async function captureDocumentationWorkspace(
     fs.writeFileSync(outputPath, Buffer.from(screenshot.data, 'base64'));
 
     const captured = { workspace: outputPath, ...(seeded.version ? { version: seeded.version } : {}) };
+
+    if (mixerPath) {
+      fs.mkdirSync(path.dirname(mixerPath), { recursive: true });
+      const mixerRect = await client.evaluate(`(async () => {
+        const { Media } = window.SUB;
+        const prevTracks = Array.isArray(Media.tracks) ? [...Media.tracks] : [];
+        const demoPeaks = [0.34, 0.31, 0.62, 0.08, 0.14, 0.13, 0.42, 0.40];
+        Media.tracks = demoPeaks.map((peak, idx) => ({
+          audioSourceId: 'docs-src-1',
+          sourceStream: idx,
+          sourceChannel: 0,
+          meterPeak: peak,
+          muted: false,
+        }));
+        const btn = document.querySelector('[data-act="mixer"]');
+        const panel = document.getElementById('mixerPanel');
+        if (btn && panel && !panel.classList.contains('show')) btn.click();
+        await new Promise(r => setTimeout(r, 180));
+        window.dispatchEvent(new Event('resize'));
+        await new Promise(r => setTimeout(r, 180));
+        if (!panel || !panel.classList.contains('show')) {
+          Media.tracks = prevTracks;
+          return null;
+        }
+        const r = panel.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      })()`);
+      assert.ok(mixerRect && mixerRect.width > 300 && mixerRect.height > 200, '音量表面板未開啟');
+      const pad = 12;
+      const x = Math.max(0, Math.floor(mixerRect.x - pad));
+      const y = Math.max(0, Math.floor(mixerRect.y - pad));
+      const mixerShot = await client.send('Page.captureScreenshot', {
+        format: 'png',
+        clip: {
+          x,
+          y,
+          width: Math.min(viewport.width - x, Math.ceil(mixerRect.width + pad * 2)),
+          height: Math.min(viewport.height - y, Math.ceil(mixerRect.height + pad * 2)),
+          scale: 1,
+        },
+      });
+      fs.writeFileSync(mixerPath, Buffer.from(mixerShot.data, 'base64'));
+      captured.mixer = mixerPath;
+      await client.evaluate(`(async () => {
+        window.SUB.Media.tracks = [];
+        const btn = document.querySelector('[data-act="mixer"]');
+        const panel = document.getElementById('mixerPanel');
+        if (btn && panel && panel.classList.contains('show')) btn.click();
+        await new Promise(r => setTimeout(r, 120));
+      })()`);
+    }
 
     if (audioRoutingPath) {
       fs.mkdirSync(path.dirname(audioRoutingPath), { recursive: true });
@@ -610,6 +662,7 @@ if (require.main === module) {
   const opts = {
     showcase: true,
     ...(captureAll ? {
+      mixerPath: path.join(docsImages, 'mixer-panel.png'),
       audioRoutingPath: path.join(docsImages, 'audio-routing.png'),
       queuePath: path.join(docsImages, 'readme-export-queue.png'),
     } : {}),
