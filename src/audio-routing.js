@@ -290,7 +290,7 @@ function routeIndexForCoord(routes, coord) {
   return routes.findIndex(r => r.sourceStream === coord?.sourceStream && r.sourceChannel === coord?.sourceChannel);
 }
 
-function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, { hasOtherRoutedSources = false, sourceName = '' } = {}) {
+function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, { hasOtherRoutedSources = false, sourceName = '', autoSyncOnSave = false } = {}) {
   if (!routes.length) return '';
   const groups = inferSourceGroupsFromMap(sourceMap, { sourceName });
   const totalCh = routes.length;
@@ -314,7 +314,7 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, { hasOt
 
   const batchBarHtml = groups.length
     ? `<div class="audio-sg-batch-bar">
-        <span class="audio-sg-batch-summary">已勾選配置 <b>${enabledGroups.length}</b> / ${groups.length} 組（${enabledChCount} 軌）${hasSkippedGroups ? ' · 未勾選群組維持不輸出，日後可隨時開啟' : ''}</span>
+        <span class="audio-sg-batch-summary">已勾選 <b>${enabledGroups.length}</b>/${groups.length} 組（${enabledChCount} 軌）${autoSyncOnSave ? ' · 儲存時自動建軌配線' : (hasSkippedGroups ? ' · 未勾選暫不配置' : '')}</span>
         <span class="spacer"></span>
         ${hasFmAndNonFm ? '<button type="button" id="audioSgSelectFmOnly" class="mini" title="僅勾選主混音 FM 群組，其餘 ME／輔助群組先保持不配置">僅勾選 FM</button>' : ''}
         ${groups.length > 1 ? '<button type="button" id="audioSgSelectAll" class="mini" title="勾選全部素材群組">全選</button><button type="button" id="audioSgSelectNone" class="mini" title="全部先暫不配置">全不選</button>' : ''}
@@ -338,7 +338,9 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, { hasOt
       ? '暫不配置（不輸出）'
       : currentMapped.length === width && width > 0
         ? `目前：${currentMapped[0]}${width > 1 ? `–${currentMapped.at(-1)}` : ''}`
-        : currentMapped.length ? '部分已配線' : '選擇對應專案音軌…';
+        : currentMapped.length
+          ? '部分已配線'
+          : (autoSyncOnSave && isEnabled ? `儲存時自動建軌（${width} 軌）` : '選擇對應專案音軌…');
 
     const opts = [`<option value="">${escapeHTML(currentLabel)}</option>`];
     const matchingGroups = (projectStreams || []).filter(g => Array.isArray(g.busIds) && g.busIds.length === width);
@@ -498,29 +500,49 @@ function readSourceGroupsFromDialog(routes, existingGroups) {
   return out;
 }
 
-function routeTableHtml(routes, buses, sourceMap = null, sourceName = ''){
+function routeTableHtml(routes, buses, sourceMap = null, sourceName = '', { autoSyncOnSave = false, step2Open = true, showSkippedStep2 = false } = {}){
   if(!routes.length){
     return `<div class="audio-route-empty">來源音訊分析中…</div>`;
   }
+  let routedCount = 0;
+  let pendingAutoCount = 0;
+  let skippedCount = 0;
   const rows=routes.map((route, routeIdx)=>{
     const busIds=Array.isArray(route.busIds)?route.busIds.map(String):[];
     const selected=busIds[0]||'';
     const isMulti=busIds.length>1;
     const grpInfo=sourceMap ? sourceChannelGroupLabel(sourceMap, route.sourceStream, route.sourceChannel, { sourceName }) : null;
-    const opts=['<option value="">— 不輸出 —</option>',...buses.map((bus,index)=>{
+    const isRouted=route.enabled!==false&&busIds.length>0;
+    const isSkipped=Boolean(grpInfo && !grpInfo.enabled && !isRouted);
+    const isPendingAuto=Boolean(!isRouted && !isSkipped && autoSyncOnSave && grpInfo && grpInfo.enabled);
+    if(isRouted) routedCount++;
+    else if(isPendingAuto) pendingAutoCount++;
+    else if(isSkipped) skippedCount++;
+
+    const emptyOptLabel = isPendingAuto
+      ? '— 儲存時自動配軌 —'
+      : isSkipped
+        ? '— 暫不配置（不輸出） —'
+        : '— 不輸出 —';
+    const opts=[`<option value="">${emptyOptLabel}</option>`,...buses.map((bus,index)=>{
       const isSelected=String(bus.id)===String(selected);
       const disabled=bus.locked&&!isSelected?'disabled':'';
       return `<option value="${escapeHTML(bus.id)}" ${isSelected?'selected':''} ${disabled}>${escapeHTML(busName(bus,index))}${bus.locked?'（鎖定）':''}</option>`;
     })].join('');
-    const stateText=route.enabled!==false&&busIds.length
+    const stateText=isRouted
       ? (isMulti ? `已複製 (${busIds.map(id=>busShortLabel(buses,id)).join('+')})` : '已配線')
-      : (grpInfo && !grpInfo.enabled ? '暫不配置' : '未配線');
+      : isPendingAuto
+        ? '待自動建軌'
+        : isSkipped
+          ? '暫不配置'
+          : '未配線';
     const chips=buses.map((bus,index)=>{
       const checked=busIds.includes(String(bus.id));
       const disabled=bus.locked&&!checked?'disabled':'';
       return `<label class="audio-multi-chip${checked?' on':''}"><input type="checkbox" class="audio-multi-bus-chk" value="${escapeHTML(bus.id)}"${checked?' checked':''}${disabled}>A${index+1}</label>`;
     }).join('');
-    return `<tr data-stream="${route.sourceStream}" data-channel="${route.sourceChannel}"${grpInfo && !grpInfo.enabled ? ' class="is-skipped"' : ''}>
+    const hideRow = isSkipped && !showSkippedStep2;
+    return `<tr data-stream="${route.sourceStream}" data-channel="${route.sourceChannel}"${isSkipped ? ' class="is-skipped"' : ''}${hideRow ? ' hidden' : ''}>
       <td>
         <span class="audio-route-ch-num">#${routeIdx + 1}</span>
         ${escapeHTML(displaySource(route))}
@@ -533,13 +555,27 @@ function routeTableHtml(routes, buses, sourceMap = null, sourceName = ''){
         </div>
         <div class="audio-route-multi-drawer"${isMulti?'':' hidden'}>${chips}</div>
       </td>
-      <td class="audio-route-state">${escapeHTML(stateText)}</td>
+      <td class="audio-route-state${isPendingAuto ? ' is-auto' : ''}">${escapeHTML(stateText)}</td>
     </tr>`;
   }).join('');
-  return `<div class="audio-route-step2-head">步驟 2 · 逐聲道細部對應（可微調單一聲道或 1 對多複製）</div>
-  <div class="audio-route-table-wrap"><table class="audio-route-table">
-    <thead><tr><th scope="col">來源聲道 / 素材編組</th><th scope="col">專案音訊軌</th><th scope="col">狀態</th></tr></thead><tbody>${rows}</tbody>
-  </table></div>`;
+  const statParts=[];
+  if(routedCount) statParts.push(`已配線 ${routedCount} 軌`);
+  if(pendingAutoCount) statParts.push(`儲存時自動建軌 ${pendingAutoCount} 軌`);
+  if(skippedCount) statParts.push(`暫不配置 ${skippedCount} 軌`);
+  const statsText=statParts.length ? statParts.join(' · ') : `共 ${routes.length} 聲道`;
+  const skipToggleHtml=skippedCount
+    ? `<label class="audio-step2-skip-toggle"><input type="checkbox" id="audioStep2ShowSkipped"${showSkippedStep2 ? ' checked' : ''}> 顯示暫不配置聲道（${skippedCount} 軌）</label>`
+    : '';
+  return `<details class="audio-route-step2-details" id="audioRouteStep2Details"${step2Open ? ' open' : ''}>
+    <summary class="audio-route-step2-summary">
+      <span>步驟 2 · 逐聲道細部對應（微調單聲道或 1 對多複製時再展開）</span>
+      <span class="audio-step2-stats">${escapeHTML(statsText)}</span>
+    </summary>
+    ${skipToggleHtml}
+    <div class="audio-route-table-wrap"><table class="audio-route-table">
+      <thead><tr><th scope="col">來源聲道 / 素材編組</th><th scope="col">專案音訊軌</th><th scope="col">狀態</th></tr></thead><tbody>${rows}</tbody>
+    </table></div>
+  </details>`;
 }
 function syncRouteDraftFromDialog(editor,sourceId){
   const changes=[];
@@ -552,7 +588,7 @@ function syncRouteDraftFromDialog(editor,sourceId){
   });
   if(changes.length) editor.setRoutes(sourceId,changes);
 }
-function openForRoutingSource(source, editor=null){
+function openForRoutingSource(source, editor=null, uiState=null){
   if(!source){ showToast('找不到這個音訊來源'); return; }
   const sourceId=clipSourceId(source);
   if(!sourceId){ showToast('此來源沒有可配線的音訊識別'); return; }
@@ -562,6 +598,7 @@ function openForRoutingSource(source, editor=null){
     editor=projectEditor({label:'設定素材音訊配置與配線：'+(source.name||'音訊來源')});
   }
   if(!editor.isActive()) return;
+  const state = uiState || { clearedRoutes: false, manualStep2Edit: false, step2Open: null, showSkippedStep2: false };
   const p=editor.current();
   const sourceMap=p.sourceMaps[sourceId];
   const routes=sourceMap?.channels||[];
@@ -573,10 +610,20 @@ function openForRoutingSource(source, editor=null){
     `<button class="audio-count-preset" type="button" data-count="${n}">${n}</button>`
   ).join('');
   const sourceName=source.name||'';
+  const inferredGroups=inferSourceGroupsFromMap(sourceMap,{sourceName});
+  const enabledGroups=inferredGroups.filter(g=>g.enabled!==false);
+  const hasUnroutedEnabledGroups=enabledGroups.some(g=>
+    (g.channels||[]).every(ch=>{
+      const r=routes.find(item=>item.sourceStream===ch.sourceStream && item.sourceChannel===ch.sourceChannel);
+      return !r || r.enabled===false || !r.busIds?.length;
+    })
+  );
+  const autoSyncOnSave=Boolean(hasUnroutedEnabledGroups && !state.clearedRoutes && !state.manualStep2Edit);
+  const step2Open=state.step2Open!=null ? state.step2Open : (inferredGroups.length===0);
   const modalSession=openRoutingModal(editor,'素材音訊配置與配線',
     `<div class="audio-route-dialog">
-      <div class="audio-route-source"><b>${escapeHTML(sourceName||'未命名音訊來源')}</b><span>先定義本素材的聲道編組（如 2.0FM、5.1FM），只勾選目前要配置的組別再套用或追加至專案音軌，未勾選組別可待日後再設定。變更可即時試聽，按「儲存配線」正式寫入、按「取消」完整還原。</span></div>
-      ${sourceGroupConfigHtml(sourceMap, routes, p.buses, p.exportLayout?.streams, { hasOtherRoutedSources, sourceName })}
+      <div class="audio-route-source"><b>${escapeHTML(sourceName||'未命名音訊來源')}</b><span>勾選目前要配置的聲道編組並確認語言，直接按「儲存配線」即自動建立專案音軌並完成配線；未勾選的組別保持暫不配置，日後可隨時再啟用。</span></div>
+      ${sourceGroupConfigHtml(sourceMap, routes, p.buses, p.exportLayout?.streams, { hasOtherRoutedSources, sourceName, autoSyncOnSave })}
       <div class="audio-bus-count"><label>專案音訊軌數
         <input id="audioBusCount" type="number" min="0" max="${MAX_AUDIO_BUSES}" required value="${count}">
       </label><button id="audioBusCountApply" type="button">套用</button>
@@ -584,16 +631,49 @@ function openForRoutingSource(source, editor=null){
       </div>
       <div class="audio-route-actions"><button id="audioRouteAuto" type="button">自動順序對應</button><button id="audioRouteClear" type="button">清除這個來源的配線</button><button id="audioRouteOutput" type="button">主專案音軌設定…</button></div>
       <div class="audio-dialog-error" id="audioRouteError" role="alert" hidden></div>
-      ${routeTableHtml(routes,p.buses,sourceMap,sourceName)}
+      ${routeTableHtml(routes,p.buses,sourceMap,sourceName,{autoSyncOnSave,step2Open,showSkippedStep2:state.showSkippedStep2})}
     </div>`,
     [{label:'儲存配線',primary:true,enterDefault:true,act:()=>{
       syncRouteDraftFromDialog(editor,sourceId);
-      return saveRouting(editor,modalSession,document.getElementById('audioBusCount'));
-    }},{label:'取消',act:()=>closeModal()}],{width:'960px',rerender:()=>openForRoutingSource(source,editor)});
+      const countInput=document.getElementById('audioBusCount');
+      const countManuallyEdited=Boolean(countInput && countInput.dataset.userEdited==='1');
+      if(!state.clearedRoutes && !state.manualStep2Edit && !countManuallyEdited){
+        const curP=editor.current();
+        const curMap=curP.sourceMaps?.[sourceId];
+        const curRoutes=curMap?.channels||[];
+        const curGroups=inferSourceGroupsFromMap(curMap,{sourceName});
+        const curEnabled=curGroups.filter(g=>g.enabled!==false);
+        const needAutoSync=curEnabled.some(g=>
+          (g.channels||[]).every(ch=>{
+            const r=curRoutes.find(item=>item.sourceStream===ch.sourceStream && item.sourceChannel===ch.sourceChannel);
+            return !r || r.enabled===false || !r.busIds?.length;
+          })
+        );
+        if(needAutoSync){
+          const otherRouted=Object.entries(curP.sourceMaps||{}).some(([key,map])=>
+            key!==sourceId && (map?.channels||[]).some(r=>r.enabled!==false && Array.isArray(r.busIds) && r.busIds.length>0)
+          );
+          const res=editor.syncSourceGroupsToProject(sourceId,{mode:otherRouted?'append':'replace',sourceName});
+          if(res && !res.ok){
+            showAudioDialogError(res.error);
+            showToast(res.error,'error');
+            return;
+          }
+          if(countInput) countInput.value=String(editor.current().buses.length);
+        }
+      }
+      return saveRouting(editor,modalSession,countInput);
+    }},{label:'取消',act:()=>closeModal()}],{width:'960px',rerender:()=>openForRoutingSource(source,editor,state)});
   setTimeout(()=>{
     if(!modalSession.isCurrent()||!editor.isActive()) return;
-    const rerender=()=>openForRoutingSource(source,editor);
+    const rerender=()=>openForRoutingSource(source,editor,state);
     const sync=()=>syncRouteDraftFromDialog(editor,sourceId);
+    const step2Details=document.getElementById('audioRouteStep2Details');
+    step2Details?.addEventListener('toggle',()=>{ state.step2Open=step2Details.open; });
+    document.getElementById('audioStep2ShowSkipped')?.addEventListener('change',e=>{
+      state.showSkippedStep2=Boolean(e.target.checked);
+      rerender();
+    });
     const currentInferredGroups=()=>{
       const curMap=editor.current().sourceMaps?.[sourceId];
       return inferSourceGroupsFromMap(curMap,{sourceName});
@@ -609,6 +689,8 @@ function openForRoutingSource(source, editor=null){
       return nextGroups;
     };
     const countInput=document.getElementById('audioBusCount');
+    countInput?.addEventListener('input',()=>{ countInput.dataset.userEdited='1'; });
+    countInput?.addEventListener('change',()=>{ countInput.dataset.userEdited='1'; });
     const applyCount=async value=>{
       sync();
       if(await setEditorBusCount(editor,value,modalSession)) rerender();
@@ -641,6 +723,7 @@ function openForRoutingSource(source, editor=null){
 
     // 步驟 1：批次勾選（僅勾選 FM／全選／全不選）與批次語言
     const applyBatchEnable=predicate=>{
+      state.clearedRoutes=false;
       const curGroups=commitSourceGroupsFromDom({rebuild:false});
       if(!curGroups.length) return;
       const clearCoords=[];
@@ -708,6 +791,7 @@ function openForRoutingSource(source, editor=null){
     // 編輯素材群組欄位（含「配置」核取方塊：取消勾選時自動解除該組配線，保留分組定義）
     document.querySelectorAll('.audio-sg-enable').forEach(chk=>{
       chk.addEventListener('change',()=>{
+        if(chk.checked) state.clearedRoutes=false;
         const tr=chk.closest('tr');
         const idx=Number(tr?.dataset.sgIndex);
         const nextGroups=commitSourceGroupsFromDom({rebuild:false});
@@ -855,6 +939,7 @@ function openForRoutingSource(source, editor=null){
 
     // 步驟 2：逐聲道 1 對 1 下拉
     document.querySelectorAll('.audio-route-target').forEach(select=>select.addEventListener('change',()=>{
+      state.manualStep2Edit=true;
       select.dataset.dirty='1';
       sync();
       const tr=select.closest('tr');
@@ -878,6 +963,7 @@ function openForRoutingSource(source, editor=null){
     });
     document.querySelectorAll('.audio-multi-bus-chk').forEach(chk=>{
       chk.addEventListener('change',()=>{
+        state.manualStep2Edit=true;
         const tr=chk.closest('tr');
         const checked=[...tr.querySelectorAll('.audio-multi-bus-chk:checked')].map(el=>el.value);
         tr.querySelectorAll('.audio-multi-bus-chk').forEach(el=>el.closest('.audio-multi-chip')?.classList.toggle('on',el.checked));
@@ -899,12 +985,15 @@ function openForRoutingSource(source, editor=null){
     });
 
     document.getElementById('audioRouteAuto')?.addEventListener('click',()=>{
+      state.clearedRoutes=false;
+      state.manualStep2Edit=true;
       const available=editor.current().buses.filter(bus=>!bus.locked);
       document.querySelectorAll('.audio-route-target').forEach((select,index)=>{ select.value=available[index]?.id||''; select.dataset.dirty='1'; });
       sync();
       rerender();
     });
     document.getElementById('audioRouteClear')?.addEventListener('click',()=>{
+      state.clearedRoutes=true;
       document.querySelectorAll('.audio-route-target').forEach(select=>{ select.value=''; select.dataset.dirty='1'; });
       sync();
       rerender();
@@ -1147,13 +1236,20 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
   const streamLabel=wavDelivery?'WAV 聲道群組':'輸出音軌';
   const showLangSections=!mp3Delivery && shouldGroupAudioByLanguage(streams);
   const langBuckets=showLangSections ? groupAudioItemsByLanguage(streams) : [];
-  const projectLangSummaryHtml=showLangSections
+  const hasMultiSourceLangCandidates=!delivery && Object.values(p.sourceMaps||{}).some(map=>
+    Array.isArray(map?.groups) && map.groups.some(g=>g && g.enabled!==false && g.language)
+  );
+  const showLangBar=showLangSections || hasMultiSourceLangCandidates;
+  const projectLangSummaryHtml=showLangBar
     ? `<div class="audio-project-lang-bar">
         <span class="audio-lang-filter-label">發音語言分組：</span>
-        <div class="audio-project-lang-pills">${langBuckets.map(b=>
-          `<span class="audio-project-lang-pill" style="--lang-color:${b.color}"><span class="audio-lang-dot" style="background:${b.color}" aria-hidden="true"></span>${escapeHTML(b.label)} <b>${b.items.length}組 · ${b.channelCount}軌</b></span>`
-        ).join('')}</div>
-        ${!delivery ? '<button type="button" id="audioOutputGroupByLang" class="mini" title="將相同發音語言的音軌群組集中排列在一起">依語言分組排列</button>' : ''}
+        <div class="audio-project-lang-pills">${showLangSections
+          ? langBuckets.map(b=>
+              `<span class="audio-project-lang-pill" style="--lang-color:${b.color}"><span class="audio-lang-dot" style="background:${b.color}" aria-hidden="true"></span>${escapeHTML(b.label)} <b>${b.items.length}組 · ${b.channelCount}軌</b></span>`
+            ).join('')
+          : '<span class="audio-project-lang-pill">偵測到多語素材，可一鍵依發音語言分類建立與排列專案音軌</span>'
+        }</div>
+        ${!delivery ? `<button type="button" id="audioOutputGroupByLang" class="mini" title="依發音語言拆分共用音軌、補齊語言標記並集中排列">${showLangSections ? '依發音語言分類排列' : '依發音語言分類配置'}</button>` : ''}
       </div>`
     : '';
   let rows='';
@@ -1298,11 +1394,12 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
     document.getElementById('audioOutputGroupByLang')?.addEventListener('click',()=>{
       const current=editor.current();
       editor.setStreams(outputStreamsFromDialog(current.buses,current.exportLayout.streams));
-      if(editor.groupStreamsByLanguage?.()){
-        showToast('已依發音語言分組排列專案音軌');
+      const changed = editor.organizeProjectByLanguage ? editor.organizeProjectByLanguage() : editor.groupStreamsByLanguage?.();
+      if(changed){
+        showToast('已依發音語言分類配置並排列專案音軌');
         openOutputSettingsEditor(editor,onBack,{deliveryFormat,delivery});
       }else{
-        showToast('目前專案音軌已依發音語言排列完成');
+        showToast('目前專案音軌已依發音語言分類完成');
       }
     });
     document.querySelectorAll('.audio-lang-filter-btn').forEach(btn=>{

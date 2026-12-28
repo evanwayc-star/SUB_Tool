@@ -911,6 +911,17 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .audio-sg-multi-hint{font-size:11.5px;color:#fde68a;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.28);border-radius:5px;padding:2px 8px}
 #audioAppendSourceGroupsToProject.is-recommended{background:rgba(56,189,248,.16);border-color:rgba(56,189,248,.55);color:#bae6fd;font-weight:650}
 #audioAppendSourceGroupsToProject.is-recommended:hover:not(:disabled){background:rgba(56,189,248,.28);color:#fff}
+.audio-route-step2-details{border:1px solid rgba(96,165,250,.28);border-radius:8px;background:rgba(15,23,42,.38);overflow:hidden}
+.audio-route-step2-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 11px;font-size:12px;font-weight:700;color:#bfdbfe;cursor:pointer;user-select:none;list-style:none}
+.audio-route-step2-summary::-webkit-details-marker{display:none}
+.audio-route-step2-summary::before{content:"▸";display:inline-block;margin-right:6px;color:#93c5fd;transition:transform .14s ease}
+.audio-route-step2-details[open]>.audio-route-step2-summary::before{transform:rotate(90deg)}
+.audio-route-step2-summary:hover{background:rgba(37,99,235,.16);color:#fff}
+.audio-step2-stats{margin-left:auto;font-size:11px;font-weight:600;color:#fde68a;font-variant-numeric:tabular-nums;white-space:nowrap}
+.audio-step2-skip-toggle{display:inline-flex;align-items:center;gap:6px;padding:5px 11px;font-size:11.5px;color:#cbd5e1;cursor:pointer;user-select:none}
+.audio-step2-skip-toggle input{width:14px;height:14px;accent-color:#60a5fa;cursor:pointer}
+.audio-route-state.is-auto{color:#93c5fd;font-weight:600}
+.audio-route-table tr[hidden]{display:none}
 .audio-route-step2-head{font-size:11.5px;font-weight:650;color:var(--text-dim);margin:4px 0 6px}
 .audio-route-ch-num{display:inline-block;min-width:24px;color:#93c5fd;font-family:"JetBrains Mono",monospace;font-size:11.5px}
 .audio-route-ch-grp-tag{display:inline-block;margin-left:6px;padding:1px 6px;border-radius:999px;font-size:11px;font-weight:650;background:rgba(245,158,11,.14);border:1px solid rgba(245,158,11,.36);color:#fde68a}

@@ -275,130 +275,236 @@ function summarizeSourceLaneRouting(lane, sourceMap, buses){
   return busRange ? { text: busRange, unrouted: false, title: `已配置至專案音軌 ${busRange}` } : null;
 }
 
-function appendSourceLaneRows(rows, lane, startIndex, startY, { allowSourceGroupSplit=true, allLaneNames=[], inLangGroup=false, langKey='' }={}){
-  let y0=startY;
-  let nextIndex=startIndex;
-  const sourceMap=State.audioProject?.sourceMaps?.[lane.sourceId]||null;
-  const buses=Array.isArray(State.audioProject?.buses)?State.audioProject.buses:[];
-  const sourceName=lane.source?.name || lane.label || '';
-  // 時間軸只依使用者已儲存的素材分組或多串流母帶自動拆軌；未確認的檔名規格留待點「配置」後由使用者決定勾選。
-  const allSourceGroups=allowSourceGroupSplit && sourceMap ? inferSourceGroupsFromMap(sourceMap, { sourceName, allowFilename: false }) : [];
-  const sourceGroups=allSourceGroups.filter(sg => sg.enabled !== false);
-
-  if(sourceGroups.length>=2){
-    const routes=Array.isArray(sourceMap?.channels)?sourceMap.channels:[];
-    const useLangHeaders=shouldGroupAudioByLanguage(sourceGroups);
-    const buckets=useLangHeaders
-      ? groupAudioItemsByLanguage(sourceGroups)
-      : [{ key:'', items:sourceGroups }];
-
-    for(const bucket of buckets){
-      let collapsed=false;
-      if(useLangHeaders){
-        collapsed=!!State.audioLanguageCollapsed?.[bucket.key];
-        rows.push({
-          kind:'audio-lang-group',
-          scope:'source',
-          langKey:bucket.key,
-          language:bucket.language,
-          label:bucket.label,
-          shortLabel:bucket.shortLabel,
-          color:bucket.color,
-          isMe:bucket.isMe,
-          groupCount:bucket.items.length,
-          channelCount:bucket.channelCount,
-          groupIds:bucket.items.map(sg=>String(sg.id)),
-          sourceGroups:bucket.items,
-          sourceId:lane.sourceId,
-          source:lane.source,
-          collapsed,
-          y0,
-          h:AUDIO_LANG_HEAD_H,
-        });
-        y0+=AUDIO_LANG_HEAD_H;
-      }
-      if(collapsed) continue;
-
-      for(const sg of bucket.items){
-        const laneId=`${lane.laneId}:sg:${sg.id}`;
-        const sgChannels=(sg.channels||[]).map(ch=>({
-          sourceStream:Math.max(0,Math.floor(Number(ch.sourceStream)||0)),
-          sourceChannel:Math.max(0,Math.floor(Number(ch.sourceChannel)||0)),
-        }));
-        const expandable=sgChannels.length>1;
-        const expanded=expandable && _expandedAudioLanes.has(laneId);
-        const customH=_groupTrackHeights.get(laneId);
-        const h=L.sourceAudioRowH({height:customH ?? lane.source?.height});
-        const groupName=formatAudioGroupName(sg);
-        const langInfo=audioLanguageInfo(sg.language||'');
-        const { chRange, busRange, mappedBusIds }=sourceGroupRangeInfo(sg, sourceMap, buses);
-        const groupEntries=lane.entries.map(entry=>({...entry,groupChannels:sgChannels}));
-        const rowIndex=nextIndex++;
-        rows.push({
-          ...lane,
-          kind:'source-group',
-          inLangGroup:useLangHeaders,
-          langKey:bucket.key||'',
-          laneId,
-          groupId:String(sg.id),
-          sourceGroup:sg,
-          groupName,
+function collectSourceLaneTopItems(lanes, allLaneNames, { startDisplayIndex = 0 } = {}){
+  const items=[];
+  let laneIdx=startDisplayIndex;
+  for(const lane of lanes){
+    const displayIndex=laneIdx++;
+    const sourceMap=State.audioProject?.sourceMaps?.[lane.sourceId]||null;
+    const sourceName=lane.source?.name || lane.label || '';
+    // 時間軸只依使用者已儲存的素材分組或多串流母帶拆軌；未確認的檔名規格留待點「配置」後由使用者決定勾選。
+    const allSourceGroups=sourceMap ? inferSourceGroupsFromMap(sourceMap, { sourceName, allowFilename: false }) : [];
+    const enabledSourceGroups=allSourceGroups.filter(sg => sg.enabled !== false);
+    if(enabledSourceGroups.length>=2){
+      for(const sg of enabledSourceGroups){
+        items.push({
+          itemKind:'source-group',
+          language:sg.language||'',
           role:sg.role||'mono',
           layout:sg.layout||'mono',
-          language:sg.language||'',
-          langColor:langInfo.color||'#38bdf8',
-          rangeText:busRange||chRange,
-          chRange,
-          busRange,
-          busIds:mappedBusIds,
-          groupChannels:sgChannels,
-          entries:groupEntries,
-          label:groupName,
-          index:rowIndex,
-          y0,
-          h,
-          channelCount:sgChannels.length,
-          expandable,
-          expanded,
+          channelCount:Array.isArray(sg.channels)&&sg.channels.length ? sg.channels.length : 1,
+          sg,
+          lane,
+          sourceMap,
+          sourceName,
+          allLaneNames,
         });
-        y0+=h;
-        if(expanded){
-          const speakers=uiChannelLabels(sg.layout||'mono', sg.channelOrder, {short:true});
-          sgChannels.forEach((ch,chIdx)=>{
-            const routeIdx=routes.findIndex(r=>Number(r.sourceStream)===ch.sourceStream && Number(r.sourceChannel)===ch.sourceChannel);
-            const route=routeIdx>=0?routes[routeIdx]:null;
-            const flatCh=routeIdx>=0?routeIdx+1:(ch.sourceStream>0&&ch.sourceChannel===0?ch.sourceStream+1:ch.sourceChannel+1);
-            const spk=speakers[chIdx]||`Ch ${chIdx+1}`;
-            rows.push({
-              ...lane,
-              kind:'channel',
-              parentKind:'source-group',
-              parentIndex:rowIndex,
-              sourceStream:ch.sourceStream,
-              sourceChannel:ch.sourceChannel,
-              channelKey:`${ch.sourceStream}:${ch.sourceChannel}`,
-              channelLabel:`Ch ${flatCh} · ${spk}`,
-              route,
-              y0,
-              h:CHANNEL_SUBROW_HEIGHT,
-            });
-            y0+=CHANNEL_SUBROW_HEIGHT;
-          });
-        }
       }
+    }else{
+      const chCount=Array.isArray(sourceMap?.channels)&&sourceMap.channels.length
+        ? sourceMap.channels.length
+        : Math.max(1, sourceChannelDescriptorsForLane(lane).length);
+      items.push({
+        itemKind:'source',
+        language:inferFlatSourceLaneLanguage(lane, sourceMap),
+        role:enabledSourceGroups[0]?.role||'',
+        layout:enabledSourceGroups[0]?.layout||'mono',
+        channelCount:chCount,
+        lane,
+        sourceMap,
+        sourceName,
+        allLaneNames,
+        displayIndex,
+      });
     }
-    return { y0, nextIndex };
+  }
+  return items;
+}
+
+function appendTopAudioItemRows(rows, item, startY, { buses, inLangGroup=false, langKey='', monitor=null, monGroupSet=null, primaryGroupCount=0, rowIndex=0 }={}){
+  let y0=startY;
+  if(item.itemKind==='project-group'){
+    const { group, groupEntries } = item;
+    const groupBusIds=(Array.isArray(group.busIds)?group.busIds:[]).map(String);
+    const laneId=`group:${group.id}`;
+    const speakers=uiChannelLabels(group.layout||'mono', group.channelOrder, {short:true});
+    const expandable=groupBusIds.length>1;
+    const expanded=expandable && _expandedAudioLanes.has(laneId);
+    const primarySource=groupEntries[0]?.source||null;
+    const primarySourceId=primarySource?clipAudioSourceId(primarySource):'';
+    const customH=_groupTrackHeights.get(laneId);
+    const h=L.sourceAudioRowH({height:customH ?? group.height});
+    const rangeText=busRangeLabel(buses, groupBusIds);
+    const groupName=formatAudioGroupName(group);
+    const langInfo=audioLanguageInfo(group.language||'');
+    const isMonitored=monitor ? (monitor.mode==='all' || monGroupSet.has(String(group.id))) : true;
+    const monitoredGroupCount=monitor ? (monitor.mode==='all' ? primaryGroupCount : monGroupSet.size) : primaryGroupCount;
+
+    rows.push({
+      kind:'group',
+      inLangGroup,
+      langKey,
+      laneId,
+      groupId:String(group.id),
+      group,
+      groupIndex:rowIndex,
+      groupName,
+      role:group.role||'mono',
+      layout:group.layout||'mono',
+      language:group.language||'',
+      langColor:langInfo.color||'#38bdf8',
+      rangeText,
+      busIds:groupBusIds,
+      isMonitored,
+      monitorMode:monitor?.mode||'all',
+      monitoredGroupCount,
+      sourceId:primarySourceId,
+      source:primarySource,
+      external:!!groupEntries[0]?.external,
+      label:groupName,
+      entries:groupEntries,
+      channelCount:groupBusIds.length,
+      expandable,
+      expanded,
+      index:rowIndex,
+      y0,
+      h,
+    });
+    y0+=h;
+
+    if(expanded){
+      groupBusIds.forEach((bid,chIdx)=>{
+        const bIdx=busIndexInProject(buses, bid);
+        const bus=bIdx>=0?buses[bIdx]:null;
+        const aLabel=bIdx>=0?`A${bIdx+1}`:bid;
+        const spk=speakers[chIdx]||`Ch${chIdx+1}`;
+        const subEntries=groupEntries.map(ge=>{
+          const chMatches=ge.groupChannels.filter(ch=>ch.busIds.includes(bid));
+          return chMatches.length?{...ge,channelMatches:chMatches}:null;
+        }).filter(Boolean);
+        const firstMatch=subEntries[0]?.channelMatches?.[0]||null;
+        const firstSource=subEntries[0]?.source||primarySource;
+        const firstSourceId=firstSource?clipAudioSourceId(firstSource):primarySourceId;
+        const matchInfo=firstMatch?describeSourceChannelMatch(firstSourceId,firstMatch):null;
+        const srcSummary=subEntries.length
+          ? (firstMatch
+            ? (subEntries[0].channelMatches.length>1
+              ? `來源 ${subEntries[0].channelMatches.length} 聲道`
+              : matchInfo.badge)
+            : '已接線')
+          : '未接來源';
+        const srcTooltip=subEntries.length
+          ? (firstMatch
+            ? (subEntries[0].channelMatches.length>1
+              ? `共混入母素材 ${subEntries[0].channelMatches.length} 條聲道，點擊開啟素材音訊配線`
+              : matchInfo.tooltip)
+            : '點擊開啟素材音訊配線')
+          : '尚未接上母素材聲道，點擊開啟設定';
+        rows.push({
+          kind:'channel',
+          parentKind:'group',
+          parentGroupId:String(group.id),
+          parentIndex:rowIndex,
+          parentMonitored:isMonitored,
+          busId:bid,
+          bus,
+          sourceId:firstSourceId,
+          source:firstSource,
+          sourceStream:firstMatch?.sourceStream ?? 0,
+          sourceChannel:firstMatch?.sourceChannel ?? chIdx,
+          channelKey:`bus:${bid}`,
+          channelLabel:`${aLabel} · ${spk}`,
+          sourceSummary:srcSummary,
+          sourceTooltip:srcTooltip,
+          entries:subEntries,
+          y0,
+          h:CHANNEL_SUBROW_HEIGHT,
+        });
+        y0+=CHANNEL_SUBROW_HEIGHT;
+      });
+    }
+    return y0;
   }
 
+  if(item.itemKind==='source-group'){
+    const { sg, lane, sourceMap } = item;
+    const routes=Array.isArray(sourceMap?.channels)?sourceMap.channels:[];
+    const laneId=`${lane.laneId}:sg:${sg.id}`;
+    const sgChannels=(sg.channels||[]).map(ch=>({
+      sourceStream:Math.max(0,Math.floor(Number(ch.sourceStream)||0)),
+      sourceChannel:Math.max(0,Math.floor(Number(ch.sourceChannel)||0)),
+    }));
+    const expandable=sgChannels.length>1;
+    const expanded=expandable && _expandedAudioLanes.has(laneId);
+    const customH=_groupTrackHeights.get(laneId);
+    const h=L.sourceAudioRowH({height:customH ?? lane.source?.height});
+    const groupName=formatAudioGroupName(sg);
+    const langInfo=audioLanguageInfo(sg.language||'');
+    const { chRange, busRange, mappedBusIds }=sourceGroupRangeInfo(sg, sourceMap, buses);
+    const groupEntries=lane.entries.map(entry=>({...entry,groupChannels:sgChannels}));
+    rows.push({
+      ...lane,
+      kind:'source-group',
+      inLangGroup,
+      langKey,
+      laneId,
+      groupId:String(sg.id),
+      sourceGroup:sg,
+      groupName,
+      role:sg.role||'mono',
+      layout:sg.layout||'mono',
+      language:sg.language||'',
+      langColor:langInfo.color||'#38bdf8',
+      rangeText:busRange||chRange,
+      chRange,
+      busRange,
+      busIds:mappedBusIds,
+      groupChannels:sgChannels,
+      entries:groupEntries,
+      label:groupName,
+      index:rowIndex,
+      y0,
+      h,
+      channelCount:sgChannels.length,
+      expandable,
+      expanded,
+    });
+    y0+=h;
+    if(expanded){
+      const speakers=uiChannelLabels(sg.layout||'mono', sg.channelOrder, {short:true});
+      sgChannels.forEach((ch,chIdx)=>{
+        const routeIdx=routes.findIndex(r=>Number(r.sourceStream)===ch.sourceStream && Number(r.sourceChannel)===ch.sourceChannel);
+        const route=routeIdx>=0?routes[routeIdx]:null;
+        const flatCh=routeIdx>=0?routeIdx+1:(ch.sourceStream>0&&ch.sourceChannel===0?ch.sourceStream+1:ch.sourceChannel+1);
+        const spk=speakers[chIdx]||`Ch ${chIdx+1}`;
+        rows.push({
+          ...lane,
+          kind:'channel',
+          parentKind:'source-group',
+          parentIndex:rowIndex,
+          sourceStream:ch.sourceStream,
+          sourceChannel:ch.sourceChannel,
+          channelKey:`${ch.sourceStream}:${ch.sourceChannel}`,
+          channelLabel:`Ch ${flatCh} · ${spk}`,
+          route,
+          y0,
+          h:CHANNEL_SUBROW_HEIGHT,
+        });
+        y0+=CHANNEL_SUBROW_HEIGHT;
+      });
+    }
+    return y0;
+  }
+
+  const { lane, sourceMap, sourceName, allLaneNames, displayIndex } = item;
   const channels=sourceChannelDescriptorsForLane(lane);
   const expandable=channels.length>1;
   const expanded=expandable && _expandedAudioLanes.has(lane.laneId);
   const h=L.sourceAudioRowH(lane.source);
-  const rowIndex=Number.isInteger(lane.displayIndex) ? lane.displayIndex : nextIndex;
-  nextIndex++;
   const displayLabel=formatDistinctiveSourceName(lane.label, allLaneNames, { maxLen: 26 });
   const routeStatus=summarizeSourceLaneRouting(lane, sourceMap, buses);
-  rows.push({...lane,displayLabel,routeStatus,inLangGroup,langKey,kind:'source',index:rowIndex,y0,h,channelCount:channels.length,expandable,expanded});
+  const shownIdx=Number.isInteger(displayIndex) ? displayIndex : rowIndex;
+  rows.push({...lane,displayLabel,routeStatus,inLangGroup,langKey,kind:'source',index:shownIdx,y0,h,channelCount:channels.length,expandable,expanded});
   y0+=h;
   if(expanded){
     const multiStream=channels.some(ch=>ch.sourceStream!==0);
@@ -411,7 +517,7 @@ function appendSourceLaneRows(rows, lane, startIndex, startY, { allowSourceGroup
         ...lane,
         kind:'channel',
         parentKind:'source',
-        parentIndex:rowIndex,
+        parentIndex:shownIdx,
         sourceStream:ch.sourceStream,
         sourceChannel:ch.sourceChannel,
         channelKey:`${ch.sourceStream}:${ch.sourceChannel}`,
@@ -423,7 +529,7 @@ function appendSourceLaneRows(rows, lane, startIndex, startY, { allowSourceGroup
       y0+=CHANNEL_SUBROW_HEIGHT;
     }
   }
-  return { y0, nextIndex };
+  return y0;
 }
 
 function sourceChannelDescriptorsForLane(lane){
@@ -665,15 +771,14 @@ function audioRowLayout(){
     primaryGroups.length>=2 &&
     hasStructuredAudioGroups(primaryGroups);
 
+  const monitor=useProjectGroupTracks ? normalizeMonitorState(project?.monitor, primaryGroups) : null;
+  const monGroupSet=useProjectGroupTracks ? new Set(monitor.mode==='group'?monitor.groupIds:[]) : null;
+  const allLaneNames=lanes.map(l=>l.label);
+  const topItems=[];
+
   if(useProjectGroupTracks){
     const matchedEntrySet=new Set();
-    const monitor=normalizeMonitorState(project?.monitor, primaryGroups);
-    const monGroupSet=new Set(monitor.mode==='group'?monitor.groupIds:[]);
-    const useLangHeaders=shouldGroupAudioByLanguage(primaryGroups);
-
-    // 先為全部專案群組配對素材（即使該語言分組摺疊，也不讓所屬素材誤掉進未配置區）
-    const groupEntriesMap=new Map();
-    primaryGroups.forEach(group=>{
+    primaryGroups.forEach((group, idx)=>{
       const groupBusIds=(Array.isArray(group.busIds)?group.busIds:[]).map(String);
       const busIdSet=new Set(groupBusIds);
       const groupEntries=[];
@@ -686,218 +791,85 @@ function audioRowLayout(){
           groupChannels:matched,
         });
       }
-      groupEntriesMap.set(group, groupEntries);
+      topItems.push({
+        itemKind:'project-group',
+        language:group.language||'',
+        role:group.role||'mono',
+        layout:group.layout||'mono',
+        busIds:groupBusIds,
+        channelCount:groupBusIds.length,
+        group,
+        groupEntries,
+        primaryIndex:idx,
+      });
     });
-
-    const buckets=useLangHeaders
-      ? groupAudioItemsByLanguage(primaryGroups)
-      : [{ key:'', items:primaryGroups }];
-
-    let gIdx=0;
-    for(const bucket of buckets){
-      let collapsed=false;
-      if(useLangHeaders){
-        collapsed=!!State.audioLanguageCollapsed?.[bucket.key];
-        const bucketGroupIds=bucket.items.map(g=>String(g.id));
-        const bucketMonitored=monitor.mode==='all' || bucketGroupIds.some(id=>monGroupSet.has(id));
-        const bucketMuted=bucket.items.length>0 && bucket.items.every(g=>!!g.muted);
-        rows.push({
-          kind:'audio-lang-group',
-          scope:'project',
-          langKey:bucket.key,
-          language:bucket.language,
-          label:bucket.label,
-          shortLabel:bucket.shortLabel,
-          color:bucket.color,
-          isMe:bucket.isMe,
-          groupCount:bucket.items.length,
-          channelCount:bucket.channelCount,
-          groupIds:bucketGroupIds,
-          groups:bucket.items,
-          monitored:bucketMonitored,
-          muted:bucketMuted,
-          collapsed,
-          y0,
-          h:AUDIO_LANG_HEAD_H,
-        });
-        y0+=AUDIO_LANG_HEAD_H;
-      }
-
-      for(const group of bucket.items){
-        const currentIdx=gIdx++;
-        if(collapsed) continue;
-        const groupBusIds=(Array.isArray(group.busIds)?group.busIds:[]).map(String);
-        const groupEntries=groupEntriesMap.get(group)||[];
-        const laneId=`group:${group.id}`;
-        const speakers=uiChannelLabels(group.layout||'mono', group.channelOrder, {short:true});
-        const expandable=groupBusIds.length>1;
-        const expanded=expandable && _expandedAudioLanes.has(laneId);
-        const primarySource=groupEntries[0]?.source||null;
-        const primarySourceId=primarySource?clipAudioSourceId(primarySource):'';
-        const customH=_groupTrackHeights.get(laneId);
-        const h=L.sourceAudioRowH({height:customH ?? group.height});
-        const rangeText=busRangeLabel(buses, groupBusIds);
-        const groupName=formatAudioGroupName(group);
-        const langInfo=audioLanguageInfo(group.language||'');
-        const isMonitored=monitor.mode==='all' || monGroupSet.has(String(group.id));
-        const monitoredGroupCount=monitor.mode==='all' ? primaryGroups.length : monGroupSet.size;
-
-        rows.push({
-          kind:'group',
-          inLangGroup:useLangHeaders,
-          langKey:bucket.key||'',
-          laneId,
-          groupId:String(group.id),
-          group,
-          groupIndex:currentIdx,
-          groupName,
-          role:group.role||'mono',
-          layout:group.layout||'mono',
-          language:group.language||'',
-          langColor:langInfo.color||'#38bdf8',
-          rangeText,
-          busIds:groupBusIds,
-          isMonitored,
-          monitorMode:monitor.mode,
-          monitoredGroupCount,
-          sourceId:primarySourceId,
-          source:primarySource,
-          external:!!groupEntries[0]?.external,
-          label:groupName,
-          entries:groupEntries,
-          channelCount:groupBusIds.length,
-          expandable,
-          expanded,
-          index:currentIdx,
-          y0,
-          h,
-        });
-        y0+=h;
-
-        if(expanded){
-          groupBusIds.forEach((bid,chIdx)=>{
-            const bIdx=busIndexInProject(buses, bid);
-            const bus=bIdx>=0?buses[bIdx]:null;
-            const aLabel=bIdx>=0?`A${bIdx+1}`:bid;
-            const spk=speakers[chIdx]||`Ch${chIdx+1}`;
-            const subEntries=groupEntries.map(ge=>{
-              const chMatches=ge.groupChannels.filter(ch=>ch.busIds.includes(bid));
-              return chMatches.length?{...ge,channelMatches:chMatches}:null;
-            }).filter(Boolean);
-            const firstMatch=subEntries[0]?.channelMatches?.[0]||null;
-            const firstSource=subEntries[0]?.source||primarySource;
-            const firstSourceId=firstSource?clipAudioSourceId(firstSource):primarySourceId;
-            const matchInfo=firstMatch?describeSourceChannelMatch(firstSourceId,firstMatch):null;
-            const srcSummary=subEntries.length
-              ? (firstMatch
-                ? (subEntries[0].channelMatches.length>1
-                  ? `來源 ${subEntries[0].channelMatches.length} 聲道`
-                  : matchInfo.badge)
-                : '已接線')
-              : '未接來源';
-            const srcTooltip=subEntries.length
-              ? (firstMatch
-                ? (subEntries[0].channelMatches.length>1
-                  ? `共混入母素材 ${subEntries[0].channelMatches.length} 條聲道，點擊開啟素材音訊配線`
-                  : matchInfo.tooltip)
-                : '點擊開啟素材音訊配線')
-              : '尚未接上母素材聲道，點擊開啟設定';
-            rows.push({
-              kind:'channel',
-              parentKind:'group',
-              parentGroupId:String(group.id),
-              parentIndex:currentIdx,
-              parentMonitored:isMonitored,
-              busId:bid,
-              bus,
-              sourceId:firstSourceId,
-              source:firstSource,
-              sourceStream:firstMatch?.sourceStream ?? 0,
-              sourceChannel:firstMatch?.sourceChannel ?? chIdx,
-              channelKey:`bus:${bid}`,
-              channelLabel:`${aLabel} · ${spk}`,
-              sourceSummary:srcSummary,
-              sourceTooltip:srcTooltip,
-              entries:subEntries,
-              y0,
-              h:CHANNEL_SUBROW_HEIGHT,
-            });
-            y0+=CHANNEL_SUBROW_HEIGHT;
-          });
-        }
-      }
-    }
 
     const unmappedLanes=lanes
       .map(lane=>({...lane,entries:lane.entries.filter(e=>!matchedEntrySet.has(e))}))
       .filter(lane=>lane.entries.length>0);
-    const allUnmappedNames=unmappedLanes.map(l=>l.label);
-    let nextIdx=primaryGroups.length;
-    for(const lane of unmappedLanes){
-      const res=appendSourceLaneRows(rows, lane, nextIdx, y0, { allowSourceGroupSplit:true, allLaneNames:allUnmappedNames });
-      y0=res.y0;
-      nextIdx=res.nextIndex;
+    if(unmappedLanes.length){
+      topItems.push(...collectSourceLaneTopItems(unmappedLanes, allLaneNames, { startDisplayIndex: 0 }));
     }
   }else{
-    const allLaneNames=lanes.map(l=>l.label);
-    const annotatedLanes=lanes.map((lane, idx)=>{
-      const sm=State.audioProject?.sourceMaps?.[lane.sourceId]||null;
-      const enabledGroups=sm ? inferSourceGroupsFromMap(sm, { allowFilename: false }).filter(sg=>sg.enabled!==false) : [];
-      const chCount=Array.isArray(sm?.channels) && sm.channels.length ? sm.channels.length : 1;
-      return {
-        lane,
-        displayIndex: idx,
-        splitsInternally: enabledGroups.length >= 2,
-        language: inferFlatSourceLaneLanguage(lane, sm),
-        role: enabledGroups[0]?.role || '',
-        channelCount: chCount,
-      };
-    });
-    const allFlat = annotatedLanes.length >= 2 && annotatedLanes.every(item => !item.splitsInternally);
-    const langBuckets = allFlat && shouldGroupAudioByLanguage(annotatedLanes)
-      ? groupAudioItemsByLanguage(annotatedLanes)
-      : null;
-    if(langBuckets && langBuckets.length >= 2){
-      let nextIdx=0;
-      for(const bucket of langBuckets){
-        const collapsed=!!State.audioLanguageCollapsed?.[bucket.key];
-        rows.push({
-          kind:'audio-lang-group',
-          scope:'source-lanes',
-          langKey:bucket.key,
-          language:bucket.language,
-          label:bucket.label,
-          shortLabel:bucket.shortLabel,
-          color:bucket.color,
-          isMe:bucket.isMe,
-          groupCount:bucket.items.length,
-          channelCount:bucket.channelCount,
-          collapsed,
-          y0,
-          h:AUDIO_LANG_HEAD_H,
-        });
-        y0+=AUDIO_LANG_HEAD_H;
-        if(collapsed) continue;
-        for(const item of bucket.items){
-          const res=appendSourceLaneRows(rows, {...item.lane, displayIndex: item.displayIndex}, nextIdx, y0, {
-            allowSourceGroupSplit:false,
-            allLaneNames,
-            inLangGroup:true,
-            langKey:bucket.key,
-          });
-          y0=res.y0;
-          nextIdx=res.nextIndex;
-        }
-      }
-    }else{
-      let nextIdx=0;
-      for(const lane of lanes){
-        const res=appendSourceLaneRows(rows, lane, nextIdx, y0, { allowSourceGroupSplit:true, allLaneNames });
-        y0=res.y0;
-        nextIdx=res.nextIndex;
-      }
+    topItems.push(...collectSourceLaneTopItems(lanes, allLaneNames, { startDisplayIndex: 0 }));
+  }
+
+  // 統一跨所有專案群組、素材編組與獨立音檔依發音語言分組（英語／國語／粵語／國際音等）
+  const hasStructured=topItems.some(it=>it.itemKind!=='source');
+  const langBuckets=shouldGroupAudioByLanguage(topItems) ? groupAudioItemsByLanguage(topItems) : null;
+  const useLangHeaders=Boolean(langBuckets && (hasStructured || langBuckets.length>=2));
+  const buckets=useLangHeaders ? langBuckets : [{ key:'', items:topItems }];
+
+  let rowIdx=0;
+  for(const bucket of buckets){
+    let collapsed=false;
+    if(useLangHeaders){
+      collapsed=!!State.audioLanguageCollapsed?.[bucket.key];
+      const projectBucketGroups=bucket.items.filter(it=>it.itemKind==='project-group').map(it=>it.group);
+      const hasProjectGroups=projectBucketGroups.length>0;
+      const bucketGroupIds=projectBucketGroups.map(g=>String(g.id));
+      const bucketMonitored=hasProjectGroups && monitor
+        ? (monitor.mode==='all' || bucketGroupIds.some(id=>monGroupSet.has(id)))
+        : false;
+      const bucketMuted=hasProjectGroups && projectBucketGroups.every(g=>!!g.muted);
+      const allFlatInBucket=bucket.items.every(it=>it.itemKind==='source');
+      rows.push({
+        kind:'audio-lang-group',
+        scope:hasProjectGroups ? 'project' : (allFlatInBucket ? 'source-lanes' : 'source'),
+        langKey:bucket.key,
+        language:bucket.language,
+        label:bucket.label,
+        shortLabel:bucket.shortLabel,
+        color:bucket.color,
+        isMe:bucket.isMe,
+        groupCount:bucket.items.length,
+        channelCount:bucket.channelCount,
+        groupIds:bucketGroupIds,
+        groups:projectBucketGroups,
+        monitored:bucketMonitored,
+        muted:bucketMuted,
+        collapsed,
+        y0,
+        h:AUDIO_LANG_HEAD_H,
+      });
+      y0+=AUDIO_LANG_HEAD_H;
+    }
+
+    for(const item of bucket.items){
+      const currentIdx=rowIdx++;
+      if(collapsed) continue;
+      y0=appendTopAudioItemRows(rows, item, y0, {
+        buses,
+        inLangGroup:useLangHeaders,
+        langKey:bucket.key||'',
+        monitor,
+        monGroupSet,
+        primaryGroupCount:primaryGroups.length,
+        rowIndex:currentIdx,
+      });
     }
   }
+
   const preview=getProvisionalSourceWaveform();
   if(preview) rows.push({provisional:true,preview,y0,h:PROVISIONAL_WAVE_HEIGHT,index:rows.length});
   return rows;

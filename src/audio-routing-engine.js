@@ -754,6 +754,89 @@ export class AudioRoutingModel {
         return true;
       },
 
+      /**
+       * 依發音語言自動分類配置整個專案：
+       * 1. 將已儲存素材編組中「已勾選但尚未配線」的組別補建專案音軌並接線；
+       * 2. 將共用同一專案音軌的不同來源（例如英語與國語共用 A1–A2）拆分為各自獨立音軌並補上語言標記；
+       * 3. 為僅由單一有語言來源餵入的未標記專案音軌補上語言；
+       * 4. 最後依發音語言集中排列全部專案音軌群組。
+       */
+      organizeProjectByLanguage() {
+        let changed = false;
+
+        // 1. 補齊已明確儲存編組、有勾選但尚未配線的來源
+        for (const [sourceId, map] of Object.entries(p.sourceMaps || {})) {
+          if (!Array.isArray(map?.groups) || !map.groups.length) continue;
+          const savedGroups = inferSourceGroupsFromMap(map, { allowFilename: false });
+          const enabled = savedGroups.filter(g => g.enabled !== false);
+          if (!enabled.length) continue;
+          const routes = Array.isArray(map.channels) ? map.channels : [];
+          const hasUnroutedEnabled = enabled.some(g =>
+            (g.channels || []).every(ch => {
+              const r = routes.find(item => item.sourceStream === ch.sourceStream && item.sourceChannel === ch.sourceChannel);
+              return !r || r.enabled === false || !r.busIds?.length;
+            })
+          );
+          if (!hasUnroutedEnabled) continue;
+          const res = this.syncSourceGroupsToProject(sourceId, { mode: 'append' });
+          if (res?.ok && res.count > 0) changed = true;
+        }
+
+        // 2. 拆分共用同一組專案音軌的多支來源（特別是不同發音語言疊在同一組 A 軌）
+        const busUsage = new Map();
+        for (const [sourceId, map] of Object.entries(p.sourceMaps || {})) {
+          const used = [];
+          const seen = new Set();
+          for (const r of map?.channels || []) {
+            if (!r || r.enabled === false || !Array.isArray(r.busIds)) continue;
+            for (const bid of r.busIds) {
+              const k = String(bid);
+              if (!seen.has(k)) { seen.add(k); used.push(k); }
+            }
+          }
+          if (!used.length) continue;
+          const key = [...used].sort().join(',');
+          if (!busUsage.has(key)) busUsage.set(key, []);
+          busUsage.get(key).push(sourceId);
+        }
+        for (const sourceIds of busUsage.values()) {
+          if (sourceIds.length < 2) continue;
+          for (let i = 1; i < sourceIds.length; i++) {
+            const res = this.syncSourceGroupsToProject(sourceIds[i], { mode: 'append', forceNew: true });
+            if (res?.ok && res.count > 0) changed = true;
+          }
+        }
+
+        // 3. 若某專案群組尚未標記語言且僅有單一來源餵入，補上其發音語言與名稱
+        for (const stream of p.exportLayout?.streams || []) {
+          if (stream.language || !Array.isArray(stream.busIds) || !stream.busIds.length) continue;
+          const streamBusSet = new Set(stream.busIds.map(String));
+          const feeders = [];
+          for (const [sourceId, map] of Object.entries(p.sourceMaps || {})) {
+            const feeds = (map?.channels || []).some(r =>
+              r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.some(bid => streamBusSet.has(String(bid)))
+            );
+            if (feeds) feeders.push({ sourceId, map });
+          }
+          if (feeders.length !== 1) continue;
+          const feederGroups = inferSourceGroupsFromMap(feeders[0].map, { allowFilename: false });
+          const matched = feederGroups.find(og => og.enabled !== false && og.language && layoutWidth(og.layout) === stream.busIds.length);
+          if (matched) {
+            stream.language = matched.language;
+            if (matched.role) stream.role = matched.role;
+            stream.name = matched.name || defaultAudioGroupName(matched);
+            changed = true;
+          }
+        }
+
+        // 4. 依發音語言分組排列全部專案群組
+        if (this.groupStreamsByLanguage()) changed = true;
+        if (changed && p.monitor) {
+          p.monitor = normalizeMonitorState(p.monitor, p.exportLayout?.streams || []);
+        }
+        return changed;
+      },
+
       moveStream(indexOrId, delta) {
         const list = p.exportLayout?.streams;
         if (!Array.isArray(list)) return false;
@@ -1029,6 +1112,7 @@ function createRoutingEdit(initialValue, makeAdapter, {
     setSourceGroups: (sourceId, groups) => change('setSourceGroups', sourceId, groups),
     syncSourceGroupsToProject: (sourceId, opts) => change('syncSourceGroupsToProject', sourceId, opts),
     groupStreamsByLanguage: () => change('groupStreamsByLanguage'),
+    organizeProjectByLanguage: () => change('organizeProjectByLanguage'),
     output() {
       if (!live() || child) return null;
       const parentState = { live, accept, publish, dismiss };

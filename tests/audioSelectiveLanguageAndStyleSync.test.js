@@ -453,6 +453,132 @@ describe('依發音語言分組（時間軸／音量表／專案音軌設定）�
       extSpy.mockRestore();
     }
   });
+
+  it('使用者在步驟 1 勾選 20FM + 51FM 後直接按「儲存配線」（免另點同步鈕）即自動建立專案音軌，且步驟 2 預設摺疊不滿頁顯示不輸出；混有多組與單組外掛音檔時時間軸跨來源統一依英語／國語分組', () => {
+    const n1 = 'The Land of Sometimes_FTR_24fps_20FM+20ME+51FM+51ME.mov';
+    const n2 = 'The Land of Sometimes_FTR_24fps_20FM.wav';
+    const n3 = 'The Land of Sometimes_FTR_24fps_20FM_國語.wav';
+    State.clips = [{
+      id: 'clip-land',
+      name: n1,
+      path: `C:/${n1}`,
+      audioSourceId: 'asset-mov',
+      audioSrc: 'video',
+      primary: true,
+      dur: 20, in: 0, out: 20, offset: 0, vtrack: 0,
+    }];
+    const extEng = {
+      id: 'ext-eng',
+      kind: 'external-audio',
+      name: n2,
+      audioSourceId: 'asset-eng',
+      audioSrc: 'external:ext-eng',
+      offset: 0, in: 0, out: 20, duration: 20, enabled: false,
+    };
+    const extCmn = {
+      id: 'ext-cmn',
+      kind: 'external-audio',
+      name: n3,
+      audioSourceId: 'asset-cmn',
+      audioSrc: 'external:ext-cmn',
+      offset: 0, in: 0, out: 20, duration: 20, enabled: true,
+    };
+    const extSpy = vi.spyOn(Media.externalAudio, 'list').mockReturnValue([extEng, extCmn]);
+    try {
+      State.audioProject = normalizeAudioProject({
+        mode: 'manual',
+        buses: [
+          { id: 'ab1', name: 'A1', muted: false, solo: false, volume: 1 },
+          { id: 'ab2', name: 'A2', muted: false, solo: false, volume: 1 },
+        ],
+        sourceMaps: {
+          'asset-mov': {
+            channels: Array.from({ length: 16 }, (_, ch) => ({
+              sourceStream: 0, sourceChannel: ch, enabled: false, gain: 1, busIds: [],
+            })),
+            streams: [{ sourceStream: 0, channels: 16, lang: 'eng' }],
+            groups: [
+              { id: 'sg-1', role: '2.0FM', layout: 'stereo', language: 'eng', name: '2.0FM-英語', channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }] },
+              { id: 'sg-2', role: '2.0ME', layout: 'stereo', language: 'zxx', enabled: false, name: '2.0ME', channels: [{ sourceStream: 0, sourceChannel: 2 }, { sourceStream: 0, sourceChannel: 3 }] },
+              { id: 'sg-3', role: '5.1FM', layout: '5.1', language: 'eng', name: '5.1FM-英語', channels: [4, 5, 6, 7, 8, 9].map(c => ({ sourceStream: 0, sourceChannel: c })) },
+              { id: 'sg-4', role: '5.1ME', layout: '5.1', language: 'zxx', enabled: false, name: '5.1ME', channels: [10, 11, 12, 13, 14, 15].map(c => ({ sourceStream: 0, sourceChannel: c })) },
+            ],
+          },
+          'asset-eng': {
+            channels: [
+              { sourceStream: 0, sourceChannel: 0, enabled: true, gain: 1, busIds: ['ab1'] },
+              { sourceStream: 0, sourceChannel: 1, enabled: true, gain: 1, busIds: ['ab2'] },
+            ],
+            groups: [{ id: 'sg-1', role: '2.0FM', layout: 'stereo', language: 'eng', name: '2.0FM-英語', channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }] }],
+          },
+          'asset-cmn': {
+            channels: [
+              { sourceStream: 0, sourceChannel: 0, enabled: true, gain: 1, busIds: ['ab1'] },
+              { sourceStream: 0, sourceChannel: 1, enabled: true, gain: 1, busIds: ['ab2'] },
+            ],
+            groups: [{ id: 'sg-1', role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語', channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }] }],
+          },
+        },
+        exportLayout: {
+          streams: [{ id: 'delivery-2-fm-1', layout: 'stereo', name: '2.0-FM', busIds: ['ab1', 'ab2'] }],
+        },
+      });
+
+      // 1. 混有「2 組 source-group (英語)」＋「單組英語 WAV」＋「單組國語 WAV」時，時間軸統一分成「英語 (3 項)」與「國語 (1 項)」，絕無孤立外漏軌
+      Timeline.drawTimeline();
+      const children = [...document.querySelectorAll('#tlGutterAtracks > *')];
+      const outline = children.map(el => {
+        if (el.classList.contains('tl-audlang-head')) return `HEAD:${el.querySelector('.tl-audlang-name').textContent}`;
+        if (el.classList.contains('agtrack-group')) return `GRP:${el.querySelector('.aggrp-name').textContent}`;
+        return `SRC:${el.querySelector('.aname')?.textContent}`;
+      });
+      expect(outline).toEqual([
+        'HEAD:英語',
+        'GRP:2.0FM-英語',
+        'GRP:5.1FM-英語',
+        'SRC:…20FM.wav',
+        'HEAD:國語',
+        'SRC:…20FM_國語.wav',
+      ]);
+
+      // 2. 開啟素材配置視窗：步驟 2 預設摺疊、已勾選未配軌顯示「儲存時自動配軌」而非「不輸出」、暫不配置列隱藏；直接按「儲存配線」自動追加 8 軌完成配線
+      AudioRouting.openForClip('clip-land');
+      vi.runAllTimers();
+      const details = document.getElementById('audioRouteStep2Details');
+      expect(details.open).toBe(false);
+      expect(document.querySelectorAll('.audio-route-table tbody tr.is-skipped[hidden]')).toHaveLength(8);
+      const firstEmptyOpt = document.querySelector('.audio-route-table tbody tr[data-channel="0"] .audio-route-target option[value=""]');
+      expect(firstEmptyOpt.textContent).toContain('儲存時自動配軌');
+
+      modalBtn('儲存配線').click();
+      vi.runAllTimers();
+
+      // 原本 2 軌 + 自動追加 2.0FM(2) + 5.1FM(6) = 10 軌，且 2.0ME / 5.1ME 維持暫不配置（無 busIds）
+      expect(State.audioProject.buses).toHaveLength(10);
+      expect(State.audioProject.sourceMaps['asset-mov'].channels[0].busIds).toHaveLength(1);
+      expect(State.audioProject.sourceMaps['asset-mov'].channels[2].busIds).toEqual([]);
+      expect(State.audioProject.sourceMaps['asset-mov'].channels[4].busIds).toHaveLength(1);
+      expect(State.audioProject.sourceMaps['asset-mov'].channels[10].busIds).toEqual([]);
+
+      // 3. 開啟主專案音軌設定並點「依發音語言分類配置」：自動拆開共軌的英語／國語並把所有專案軌依語言集中排列
+      AudioRouting.openOutputSettings();
+      vi.runAllTimers();
+      document.getElementById('audioOutputGroupByLang').click();
+      vi.runAllTimers();
+      modalBtn('儲存輸出設定').click();
+      vi.runAllTimers();
+
+      expect(State.audioProject.buses).toHaveLength(12);
+      expect(State.audioProject.exportLayout.streams.map(s => [s.name, s.language])).toEqual([
+        ['2.0FM-英語', 'eng'],
+        ['2.0FM-英語', 'eng'],
+        ['5.1FM-英語', 'eng'],
+        ['2.0FM-國語', 'cmn'],
+      ]);
+    } finally {
+      extSpy.mockRestore();
+    }
+  });
 });
 
 describe('字幕列表修改樣式即時同步時間軸區塊', () => {
