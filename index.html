@@ -487,20 +487,13 @@
       <div class="cp-row cp-issue" id="cpOverlap"><span class="cp-label">時間碼重疊</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpOverlap" title="全選所有時間碼重疊字幕" disabled>全選</button><span class="cp-nums"></span>
       </div>
-      <div class="cp-row cp-issue cp-shotchange-row" id="cpShotChange"><span class="cp-label">切鏡跨鏡</span><button
-          class="mini cp-act" data-act="align-shot-changes"
-          title="一鍵將目前軌道跨鏡字幕安全對齊至切鏡邊界（可按 Ctrl+Z 復原）">對齊</button><span class="cp-shotchange-rules"
-          title="設定切鏡防跨鏡檢查與自動對齊的影格規則"><label>±<input id="cpShotDangerInput" type="number" min="1" max="12" value="4"
-              aria-label="切鏡跨鏡偵測範圍格數">格</label><label>前收<input id="cpShotOutGapInput" type="number" min="0" max="6"
-              value="2" aria-label="切鏡前保留格數"></label><label>後進<input id="cpShotInGapInput" type="number" min="0" max="6"
-              value="0" aria-label="切鏡後保留格數"></label></span><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpMulti"><span class="cp-label">字幕 3 行以上</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpMulti" title="全選所有 3 行以上字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpTrim"><span class="cp-label">頭尾為空白</span><button class="mini cp-act"
           data-act="trim-track" title="自動刪除該軌道所有頭尾空白">Trim</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpDoubleSpace" title="檢查雙重空白符號：半形×2、全形×2、半形+全形、全形+半形"><span class="cp-label">雙重空白符號</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpDoubleSpace" title="全選所有雙重空白符號字幕" disabled>全選</button><span class="cp-nums"></span></div>
-      <div class="cp-row cp-issue" id="cpBracketSymbol" title="檢查括號符號：( ) （ ） &quot; ＂"><span class="cp-label">括號符號</span><button type="button"
+      <div class="cp-row" id="cpBracketSymbol" title="檢查括號符號：( ) （ ） &quot; ＂"><span class="cp-label">括號符號</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpBracketSymbol" title="全選所有括號符號字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpBracketSpace" title="檢查括號+空白：半形／全形括號及雙引號前後相鄰空白"><span class="cp-label">括號+空白</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpBracketSpace" title="全選所有括號+空白字幕" disabled>全選</button><span class="cp-nums"></span></div>
@@ -511,7 +504,7 @@
           id="cpContainsInput" type="text" value="" placeholder="以 || 分隔多個關鍵字" aria-label="檢查包含的文字"
           title="以 || 分隔多個關鍵字（OR 搜尋，不分大小寫，保留頭尾空白）"><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpContains" title="全選所有包含指定文字的字幕" disabled>全選</button><span class="cp-nums"></span></div>
-      <div class="cp-row cp-issue" id="cpDictionary"><span class="cp-label">含<button type="button" class="cp-edit-dictionary"
+      <div class="cp-row" id="cpDictionary"><span class="cp-label">含<button type="button" class="cp-edit-dictionary"
           data-act="edit-subtitle-dictionary" aria-label="編輯字庫" aria-haspopup="dialog">字庫</button>文字</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpDictionary" title="全選所有含字庫文字的字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-sep" role="separator"></div>

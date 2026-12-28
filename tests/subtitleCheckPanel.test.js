@@ -430,3 +430,84 @@ it('檢查項目均提供全選按鈕（含雙重空白符號、括號符號、�
     document.body.innerHTML = origBody;
   }
 });
+
+it('檢查按鈕角標僅統計指定 8 項，排除括號符號與含字庫文字（標題皆不套紅色），且已取消切鏡跨鏡項目', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(ROOT, 'src', 'styles.css'), 'utf8');
+  const parsed = new DOMParser().parseFromString(html, 'text/html');
+  const realPanel = parsed.getElementById('checkPanel');
+
+  // 1. 切鏡跨鏡已從檢查面板移除
+  expect(realPanel.querySelector('#cpShotChange')).toBeNull();
+  expect(realPanel.querySelector('[data-act="align-shot-changes"]')).toBeNull();
+
+  // 2. 括號符號與含字庫文字不帶 cp-issue，且 CSS 不把兩者標題著成紅／粉紅色
+  expect(realPanel.querySelector('#cpBracketSymbol')?.classList.contains('cp-issue')).toBe(false);
+  expect(realPanel.querySelector('#cpDictionary')?.classList.contains('cp-issue')).toBe(false);
+  expect(css).not.toMatch(/#cpDictionary[^{]*\.cp-label/);
+  expect(css).not.toMatch(/#cpBracketSymbol[^{]*\.cp-label/);
+
+  const origBody = document.body.innerHTML;
+  document.body.innerHTML = `<div id="sublist"></div><span id="subCount"></span><span id="stSel"></span><select id="subStyleFilter"><option value="">所有樣式</option></select><span id="checkPanelBadge" hidden></span>${realPanel.outerHTML}`;
+  const panel = document.getElementById('checkPanel');
+  const badge = document.getElementById('checkPanelBadge');
+  try {
+    // 僅命中「括號符號」、「含字庫文字」、空白句、2 行句、連續相同與 SRT 標籤時，角標必須維持隱藏（0）
+    Object.assign(state.State, {
+      fps: 24,
+      listTrack: 0,
+      tracks: [{ name: 'CH', visible: true, locked: false }],
+      cues: [
+        { id: 'n1', text: '單純(括號)和「"引號"」', start: 0, end: 1, track: 0, timed: true },
+        { id: 'n2', text: '包含简体字', start: 1, end: 2, track: 0, timed: true },
+        { id: 'n3', text: '<b>兩行\n正常字幕</b>', start: 2, end: 3, track: 0, timed: true },
+        { id: 'n4', text: '', start: 3, end: 4, track: 0, timed: true },
+        { id: 'n5', text: '連續相同句', start: 4, end: 5, track: 0, timed: true },
+        { id: 'n6', text: '連續相同句', start: 5, end: 6, track: 0, timed: true },
+      ],
+    });
+    for (const open of [true, false]) {
+      panel.classList.toggle('show', open);
+      renderCheckPanel();
+      expect(badge.hidden).toBe(true);
+      expect(badge.textContent).toBe('0');
+    }
+
+    // 逐一加入 8 項必計項目：無時間碼、時間碼重疊（兩句）、3 行以上、頭尾空白、雙重空白符號、括號+空白、超字數、包含文字
+    state.State.cues = [
+      { id: 'i1', text: '無時間碼句', start: 0, end: 0, track: 0, timed: false },         // 1. 無時間碼
+      { id: 'i2', text: '重疊甲', start: 1, end: 3, track: 0, timed: true },              // 2. 重疊
+      { id: 'i3', text: '重疊乙', start: 2, end: 4, track: 0, timed: true },              // 2. 重疊
+      { id: 'i4', text: '一\n二\n三', start: 5, end: 6, track: 0, timed: true },          // 3. 字幕 3 行以上
+      { id: 'i5', text: ' 頭尾空白', start: 6, end: 7, track: 0, timed: true },           // 4. 頭尾為空白
+      { id: 'i6', text: '中間  雙空白', start: 7, end: 8, track: 0, timed: true },        // 5. 雙重空白符號
+      { id: 'i7', text: '前空白 (括號', start: 8, end: 9, track: 0, timed: true },        // 6. 括號+空白
+      { id: 'i8', text: '這一句字數超過五個字', start: 9, end: 10, track: 0, timed: true }, // 7. 超過設定字數
+      { id: 'i9', text: '命中自訂關鍵字', start: 10, end: 11, track: 0, timed: true },    // 8. 包含文字
+      { id: 'x1', text: '僅(括號)', start: 11, end: 12, track: 0, timed: true },          // 排除：括號符號（短於字數上限）
+      { id: 'x2', text: '仅含简字', start: 12, end: 13, track: 0, timed: true },          // 排除：含字庫文字（短於字數上限）
+    ];
+    panel.querySelector('#cpLenInput').value = '8';
+    panel.querySelector('#cpContainsInput').value = '關鍵字';
+
+    for (const open of [true, false]) {
+      panel.classList.toggle('show', open);
+      renderCheckPanel();
+      expect(badge.hidden).toBe(false);
+      // i1..i9 共 9 句（i2/i3 同為重疊各計 1 句），x1/x2 不計入
+      expect(badge.textContent).toBe('9');
+    }
+
+    // 清空包含文字與字數上限後，i8、i9 退出角標，僅剩 i1..i7 共 7 句
+    panel.querySelector('#cpLenInput').value = '';
+    panel.querySelector('#cpContainsInput').value = '';
+    for (const open of [true, false]) {
+      panel.classList.toggle('show', open);
+      renderCheckPanel();
+      expect(badge.hidden).toBe(false);
+      expect(badge.textContent).toBe('7');
+    }
+  } finally {
+    document.body.innerHTML = origBody;
+  }
+});

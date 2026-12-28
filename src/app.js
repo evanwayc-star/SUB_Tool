@@ -556,33 +556,6 @@ function initUI(){
   // 字幕檢查：包含文字輸入
   $('cpContainsInput').addEventListener('input',renderCheckPanel);
   $('cpContainsInput').addEventListener('keydown',handleCheckInputKeydown);
-  // 字幕檢查：切鏡防跨鏡規則輸入
-  for (const [id, key, min, max] of [
-    ['cpShotDangerInput', 'sceneCutQcDangerFrames', 1, 12],
-    ['cpShotOutGapInput', 'sceneCutQcOutGapFrames', 0, 6],
-    ['cpShotInGapInput', 'sceneCutQcInGapFrames', 0, 6],
-  ]) {
-    const el = $(id);
-    if (!el) continue;
-    el.value = String(State[key]);
-    const syncRule = () => {
-      const raw = el.value.trim();
-      const parsed = raw === '' ? min : Math.floor(Number(raw));
-      if (!Number.isFinite(parsed)) return;
-      const clamped = Math.max(min, Math.min(max, parsed));
-      if (State[key] !== clamped) {
-        State[key] = clamped;
-        void saveConfig();
-      }
-      renderCheckPanel();
-    };
-    el.addEventListener('input', syncRule);
-    el.addEventListener('change', () => {
-      syncRule();
-      el.value = String(State[key]);
-    });
-    el.addEventListener('keydown', handleCheckInputKeydown);
-  }
   // 搜尋浮動視窗
   const searchInput=$('searchInput');
   searchInput.addEventListener('input',event=>{if(!event.isComposing)searchUpdate(searchInput.value);});

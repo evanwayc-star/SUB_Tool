@@ -38,7 +38,6 @@ import {
   BRACKET_SYMBOL_PATTERNS,
   BRACKET_SPACE_PATTERNS,
 } from './subtitle-audit.js';
-import { getActiveTimelineSceneCutTimes, hasDetectedSceneCuts, auditShotChanges, normalizeShotChangeQcRules } from './scene-cuts.js';
 
 // Domain imports
 import { 
@@ -380,24 +379,18 @@ function renderCheckPanel(){
     doubleSpaceNums = [], bracketSymbolNums = [], bracketSpaceNums = [],
     overLenNums, containsNums, dictionaryIssues, noTimeNums, consecutiveIdenticalRanges=[],
   } = report;
-  const hasCuts = hasDetectedSceneCuts();
-  const cutTimes = hasCuts ? getActiveTimelineSceneCutTimes() : [];
-  const shotChangeIssues = cutTimes.length ? auditShotChanges({ cues: list, cutTimes, fps: State.fps }) : [];
-  if(!panelOpen){
-    if(checkBadge){
-      const dictNums=dictionaryIssues.map(item=>item.num);
-      const issueSet=new Set([
-        ...noTimeNums,...overlapNums,...multiNums,...trimNums,
-        ...doubleSpaceNums,...bracketSymbolNums,...bracketSpaceNums,
-        ...(_checkLenLimit?overLenNums:[]),...dictNums,
-        ...shotChangeIssues.map(item=>item.num),
-      ]);
-      const issueTotal=issueSet.size;
-      checkBadge.hidden=issueTotal===0;
-      checkBadge.textContent=issueTotal>99?'99+':String(issueTotal);
-    }
-    return;
+  if(checkBadge){
+    const issueSet=new Set([
+      ...noTimeNums,...overlapNums,...multiNums,...trimNums,
+      ...doubleSpaceNums,...bracketSpaceNums,
+      ...(_checkLenLimit?overLenNums:[]),
+      ...(_checkContains.length?containsNums:[]),
+    ]);
+    const issueTotal=issueSet.size;
+    checkBadge.hidden=issueTotal===0;
+    checkBadge.textContent=issueTotal>99?'99+':String(issueTotal);
   }
+  if(!panelOpen) return;
   panel.classList.toggle('empty-track', list.length === 0);
   const summary=$('checkSummary');
   if(summary){
@@ -446,32 +439,6 @@ function renderCheckPanel(){
   setCheckResult('cpOverLen',_checkLenLimit?mkNums(overLenNums):'未設定');
   setCheckResult('cpContains',_checkContains.length?mkNums(containsNums):'未設定');
   setCheckResult('cpDictionary',`<span class="cp-dictionary-count">${dictionaryIssues.length} 句</span>${dictionaryNumbers ? ' '+dictionaryNumbers : ''}`);
-  const qcRules = normalizeShotChangeQcRules();
-  const dangerInput = $('cpShotDangerInput');
-  const outGapInput = $('cpShotOutGapInput');
-  const inGapInput = $('cpShotInGapInput');
-  if (dangerInput && document.activeElement !== dangerInput && dangerInput.value !== String(qcRules.dangerFrames)) {
-    dangerInput.value = String(qcRules.dangerFrames);
-  }
-  if (outGapInput && document.activeElement !== outGapInput && outGapInput.value !== String(qcRules.outGapFrames)) {
-    outGapInput.value = String(qcRules.outGapFrames);
-  }
-  if (inGapInput && document.activeElement !== inGapInput && inGapInput.value !== String(qcRules.inGapFrames)) {
-    inGapInput.value = String(qcRules.inGapFrames);
-  }
-  if (!hasCuts) {
-    setCheckResult('cpShotChange', '尚未偵測 <button type="button" class="mini cp-act" data-act="scene-cuts" title="開啟切鏡面板進行偵測">去偵測</button>');
-  } else if (!cutTimes.length) {
-    setCheckResult('cpShotChange', '目前靈敏度無切鏡點');
-  } else if (!shotChangeIssues.length) {
-    setCheckResult('cpShotChange', '無');
-  } else {
-    const shotBtns = shotChangeIssues.map(({ num, detail }) => {
-      const safeDetail = escapeHTML(detail);
-      return `<button type="button" class="cp-num" data-idx="${num}" title="${safeDetail}" aria-label="前往第 ${num} 句字幕，${safeDetail}">${num}</button>`;
-    }).join(' ');
-    setCheckResult('cpShotChange', shotBtns);
-  }
   const limitChanged=previousLimit!==_checkLenLimit;
   const containsChanged=previousContains.length!==_checkContains.length || previousContains.some((word,i)=>word!==_checkContains[i]);
   if(limitChanged||containsChanged){
@@ -493,8 +460,6 @@ function renderCheckPanel(){
   const locked=!!State.tracks[State.listTrack]?.locked;
   const trimButton=panel.querySelector('[data-act="trim-track"]');
   if(trimButton)trimButton.disabled=locked||!trimNums.length;
-  const alignShotButton=panel.querySelector('[data-act="align-shot-changes"]');
-  if(alignShotButton)alignShotButton.disabled=locked||!shotChangeIssues.length;
   const dictionaryNums=dictionaryIssues.map(item=>item.num);
   const consecutiveIdenticalAllNums=[...new Set(report.consecutiveIdenticalNums||[])];
   const selectAllGroups={
@@ -516,17 +481,6 @@ function renderCheckPanel(){
     cpSrtFont:{label:'顏色 <font>',nums:fontNums},
     cpSrtPos:{label:'定位 {\\an}',nums:posNums},
   };
-  if(checkBadge){
-    const issueSet=new Set([
-      ...noTimeNums,...overlapNums,...multiNums,...trimNums,
-      ...doubleSpaceNums,...bracketSymbolNums,...bracketSpaceNums,
-      ...(_checkLenLimit?overLenNums:[]),...dictionaryNums,
-      ...shotChangeIssues.map(item=>item.num),
-    ]);
-    const issueTotal=issueSet.size;
-    checkBadge.hidden=issueTotal===0;
-    checkBadge.textContent=issueTotal>99?'99+':String(issueTotal);
-  }
   for(const [key,group] of Object.entries(selectAllGroups)){
     const btn=panel.querySelector(`.cp-select-all[data-select-check="${key}"]`);
     if(!btn) continue;

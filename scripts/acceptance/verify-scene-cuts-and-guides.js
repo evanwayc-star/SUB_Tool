@@ -242,26 +242,15 @@ if (require.main === module) (async () => {
     const createdCue = await client.evaluate(`({ start: window.SUB.State.cues[0].start, end: window.SUB.State.cues[0].end })`);
     assert.ok(Math.abs(createdCue.start - 1.0) < 0.001, `0.92s 打點應自動貼齊至 1.00s 切鏡格，實際為 ${createdCue.start}`);
 
-    // 4.5. 驗證字幕檢查面板「切鏡跨鏡」檢出與一鍵「對齊」
-    await client.evaluate(`(() => {
-      const cue = window.SUB.State.cues[0];
-      cue.start = 0.2;
-      cue.end = 1.08; // 25fps 下跨過 1.00s 切鏡點 +2 格
-      return true;
-    })()`);
+    // 4.5. 驗證字幕檢查面板已移除「切鏡跨鏡」項目
     await dispatchClick(client, await getRect(client, '#checkPanelBtn'));
     await waitFor(
-      () => client.evaluate(`document.querySelectorAll('#cpShotChange .cp-num').length === 1`),
-      '字幕檢查面板「切鏡跨鏡」檢出第 1 句跨鏡字幕',
+      () => client.evaluate(`document.getElementById('checkPanel')?.classList.contains('show') === true`),
+      '開啟字幕檢查面板',
       5000,
     );
-    await dispatchClick(client, await getRect(client, '[data-act="align-shot-changes"]'));
-    await waitFor(
-      () => client.evaluate(`Math.abs(window.SUB.State.cues[0].end - 0.92) < 0.002 && document.querySelector('#cpShotChange .cp-nums')?.textContent?.trim() === '無'`),
-      '一鍵切鏡對齊後出點收至切鏡前 2 格（0.92s）且跨鏡清單歸零',
-      5000,
-    );
-    const alignedCueEnd = await client.evaluate(`window.SUB.State.cues[0].end`);
+    const hasShotChangeRow = await client.evaluate(`Boolean(document.getElementById('cpShotChange'))`);
+    assert.equal(hasShotChangeRow, false, '字幕檢查面板不應再包含「切鏡跨鏡」項目');
     await dispatchClick(client, await getRect(client, '[data-act="close-check"]'));
 
     // 5. 驗證切鏡結果寫入 .subtool 專案檔，清除母素材快取後重開專案可直接還原切鏡，無須再次辨識
@@ -298,7 +287,7 @@ if (require.main === module) (async () => {
       persistedCutRecords: savedJson.sceneCuts.length,
       jumps: [firstJump, secondJump],
       snappedCueStart: createdCue.start,
-      alignedCueEnd,
+      hasShotChangeRow,
     }, null, 2));
   } finally {
     try { await client?.close(); } catch (_) {}

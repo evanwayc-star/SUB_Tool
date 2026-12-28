@@ -22,7 +22,6 @@ import { openSubtitleDictionaryDialog } from './subtitle-dictionary-dialog.js';
 import {
   addCueRelative,
   trimTrackSpaces,
-  alignTrackShotChanges,
   removeSrtTags,
   toggleSubMode,
   toggleAutoSelect,
@@ -193,7 +192,6 @@ function createCommands() {
     'add-cue-below': () => addCueRelative(1),
     'del-cue': () => deleteSelected(),
     'trim-track': () => trimTrackSpaces(),
-    'align-shot-changes': () => alignTrackShotChanges(),
     'copy-style': copySelectedStyle,
     'paste-style': pasteStyleToSelected,
     'remove-srt-tags': removeSrtTags,
