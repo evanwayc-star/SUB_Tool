@@ -408,6 +408,33 @@ export function resizeProjectAudioBuses(projectDraft, rawCount) {
   return { changed: true, project };
 }
 
+export function hasProtectedOtherAudioSources(project, sourceId) {
+  if (!project || !sourceId) return false;
+  const otherUsedBusIds = new Set();
+  for (const [otherId, otherMap] of Object.entries(project.sourceMaps || {})) {
+    if (otherId === sourceId) continue;
+    for (const r of otherMap?.channels || []) {
+      if (r?.enabled === false) continue;
+      for (const bid of r?.busIds || []) otherUsedBusIds.add(String(bid));
+    }
+  }
+  if (!otherUsedBusIds.size) return false;
+  const selfUsedBusIds = new Set();
+  for (const r of project.sourceMaps?.[sourceId]?.channels || []) {
+    if (r?.enabled === false) continue;
+    for (const bid of r?.busIds || []) selfUsedBusIds.add(String(bid));
+  }
+  const streams = Array.isArray(project.exportLayout?.streams) ? project.exportLayout.streams : [];
+  return streams.some(s => {
+    if (!Array.isArray(s?.busIds) || !s.busIds.length) return false;
+    if (!s.busIds.some(b => otherUsedBusIds.has(String(b)))) return false;
+    const touchesSelf = s.busIds.some(b => selfUsedBusIds.has(String(b)));
+    if (!touchesSelf) return true;
+    if (project.mode === 'manual') return true;
+    return s.layout !== 'mono' || Boolean(s.name) || Boolean(s.role) || Boolean(s.language);
+  });
+}
+
 export class AudioRoutingModel {
   static editProject(project, effects = {}) {
     return createRoutingEdit(project, value => AudioRoutingModel.createProjectAdapter(value), effects);
@@ -487,11 +514,12 @@ export class AudioRoutingModel {
        * 將素材本身的分組配置（例：1–6 為 5.1FM-國語、7–8 為 2.0FM-國語）同步建立為專案音軌群組並完成配線。
        * 只處理已勾選配置（`enabled !== false`）的素材群組；未勾選群組（如暫不配置的 2.0ME／5.1ME）
        * 仍保留在 `sourceMap.groups` 中供日後隨時啟用，聲道保持未配線。
-       * mode === 'replace'：重建專案輸出編組並依序對應至 A1…An（不足軌自動擴充至 64 軌內）。
-       * mode === 'append'：保留專案既有群組，優先使用空閒 A 軌或於後方擴充新 A 軌並接線，
+       * mode === 'source-scoped'：僅更新／新增／移除「本素材獨佔」的專案音軌群組與配線，完整保留其他獨立音檔的專案群組、A 軌與配線。
+       * mode === 'replace'：若專案已有其他獨立音檔擁有專案群組，自動降級為 source-scoped 以防覆蓋其他音檔；僅單一來源時重建專案輸出編組並依序對應至 A1…An。
+       * mode === 'append'：保留專案既有群組，優先使用空閒（且未被其他來源佔用）的 A 軌或於後方擴充新 A 軌並接線，
        *                    並略過已完整配至既有專案群組的編組以避免重複建立。
        */
-      syncSourceGroupsToProject(sourceId, { mode = 'replace', groupIndex = null, sourceName = '', forceNew = false } = {}) {
+      syncSourceGroupsToProject(sourceId, { mode = 'replace', groupIndex = null, sourceName = '', forceNew = false, allowEmpty = false, ownedBusIds = null } = {}) {
         const map = p.sourceMaps?.[sourceId];
         if (!map) return { ok: false, error: '找不到此音訊來源' };
         let allGroups = inferSourceGroupsFromMap(map, { sourceName });
@@ -517,7 +545,7 @@ export class AudioRoutingModel {
             }
           }
         }
-        if (!allGroups.length) return { ok: false, error: '請先設定至少一組素材音訊編組' };
+        if (!allGroups.length && !allowEmpty) return { ok: false, error: '請先設定至少一組素材音訊編組' };
 
         const singleMode = Number.isInteger(groupIndex);
         let groups;
@@ -531,7 +559,7 @@ export class AudioRoutingModel {
           groups = [picked];
         } else {
           groups = allGroups.filter(g => g.enabled !== false);
-          if (!groups.length) return { ok: false, error: '請至少勾選一組要配置的素材編組' };
+          if (!groups.length && !allowEmpty) return { ok: false, error: '請至少勾選一組要配置的素材編組' };
         }
 
         const invalid = groups.find(g => (g.channels?.length || 0) !== layoutWidth(g.layout));
@@ -542,6 +570,224 @@ export class AudioRoutingModel {
         if (!map.groups && allGroups.length) {
           const normalized = normalizeSourceGroups(allGroups, map.channels || []);
           if (normalized?.length) map.groups = normalized;
+        }
+
+        const otherUsedBusIds = new Set();
+        for (const [otherId, otherMap] of Object.entries(p.sourceMaps || {})) {
+          if (otherId === sourceId) continue;
+          for (const r of otherMap?.channels || []) {
+            if (r?.enabled === false) continue;
+            for (const bid of r?.busIds || []) otherUsedBusIds.add(String(bid));
+          }
+        }
+        const selfUsedBusIds = new Set(Array.isArray(ownedBusIds) ? ownedBusIds.map(String) : []);
+        for (const r of map.channels || []) {
+          if (r?.enabled === false) continue;
+          for (const bid of r?.busIds || []) selfUsedBusIds.add(String(bid));
+        }
+
+        const existingStreams = Array.isArray(p.exportLayout?.streams) ? p.exportLayout.streams : [];
+        const streamTouchesOther = s => Array.isArray(s?.busIds) && s.busIds.some(b => otherUsedBusIds.has(String(b)));
+        const isSelfExclusiveStream = s =>
+          Array.isArray(s?.busIds) && s.busIds.length > 0 && !streamTouchesOther(s) && s.busIds.every(b => selfUsedBusIds.has(String(b)));
+        const hasOtherOwnedStreams = hasProtectedOtherAudioSources(p, sourceId);
+
+        const useSourceScoped = !singleMode && (mode === 'source-scoped' || (mode === 'replace' && hasOtherOwnedStreams));
+        if (useSourceScoped) {
+          const busById = new Map(p.buses.map(b => [String(b.id), b]));
+          const routeByKey = new Map((map.channels || []).map(r => [`${r.sourceStream}:${r.sourceChannel}`, r]));
+          const selfExclusivePrimary = existingStreams.filter(s => isSelfExclusiveStream(s) && !s.derivedFrom);
+          const selfExclusiveDerived = existingStreams.filter(s => isSelfExclusiveStream(s) && !!s.derivedFrom);
+          const preservedStreams = existingStreams.filter(s => !isSelfExclusiveStream(s));
+
+          const applyGroupMeta = (baseStream, g) => {
+            const next = {
+              ...baseStream,
+              layout: g.layout,
+              name: g.name || defaultAudioGroupName(g),
+            };
+            if (g.role) next.role = g.role; else delete next.role;
+            if (g.language) next.language = g.language; else delete next.language;
+            if (g.channelOrder === 'sideFirst') next.channelOrder = 'sideFirst'; else delete next.channelOrder;
+            if (g.disposition) next.disposition = g.disposition; else delete next.disposition;
+            return next;
+          };
+
+          const matchedStreamById = new Map();
+          const matchedGroupIdx = new Set();
+          const routeByGroupIdx = new Map();
+
+          // Pass 1：優先就地更新已完整配線至本素材獨佔群組的專案音軌，保留其 ID、busIds 與混音狀態
+          groups.forEach((g, gIdx) => {
+            const width = layoutWidth(g.layout);
+            const mapped = (g.channels || []).map(ch => {
+              const r = routeByKey.get(`${ch.sourceStream}:${ch.sourceChannel}`);
+              return r && r.enabled !== false && r.busIds?.length === 1 ? String(r.busIds[0]) : '';
+            });
+            if (mapped.length !== width || mapped.some(id => !id)) return;
+            const hit = selfExclusivePrimary.find(s =>
+              !matchedStreamById.has(String(s.id))
+              && Array.isArray(s.busIds) && s.busIds.length === width
+              && s.busIds.every((id, i) => String(id) === mapped[i])
+            );
+            if (!hit) return;
+            matchedStreamById.set(String(hit.id), applyGroupMeta(hit, g));
+            matchedGroupIdx.add(gIdx);
+            routeByGroupIdx.set(gIdx, hit.busIds.map(String));
+          });
+
+          // Pass 2：若本素材改了起始聲道但寬度相同，就地重用未鎖定的本素材獨佔群組避免軌道跳位
+          groups.forEach((g, gIdx) => {
+            if (matchedGroupIdx.has(gIdx)) return;
+            const width = layoutWidth(g.layout);
+            const hit = selfExclusivePrimary.find(s =>
+              !matchedStreamById.has(String(s.id))
+              && Array.isArray(s.busIds) && s.busIds.length === width
+              && s.busIds.every(bid => !busById.get(String(bid))?.locked)
+            );
+            if (!hit) return;
+            matchedStreamById.set(String(hit.id), applyGroupMeta(hit, g));
+            matchedGroupIdx.add(gIdx);
+            routeByGroupIdx.set(gIdx, hit.busIds.map(String));
+          });
+
+          const groupsToCreate = groups
+            .map((g, gIdx) => ({ g, gIdx }))
+            .filter(({ gIdx }) => !matchedGroupIdx.has(gIdx));
+
+          // 唯獨專案沒有其他任何音軌群組且本素材全部取消勾選時，只清空本素材配線並保留原輸出群組避免專案零群組
+          if (preservedStreams.length + matchedStreamById.size + groupsToCreate.length === 0) {
+            const clearAll = (map.channels || []).map(r => ({
+              sourceStream: r.sourceStream,
+              sourceChannel: r.sourceChannel,
+              busId: '',
+            }));
+            if (clearAll.length) this.setRoutes(sourceId, clearAll);
+            return { ok: true, count: 0 };
+          }
+
+          const keptSelfDerivedIds = new Set(
+            selfExclusiveDerived
+              .filter(s => matchedStreamById.has(String(s.derivedFrom)))
+              .map(s => String(s.id))
+          );
+          const obsoleteSelfBusIds = new Set();
+          for (const s of selfExclusivePrimary) {
+            if (!matchedStreamById.has(String(s.id))) {
+              for (const bid of s.busIds || []) obsoleteSelfBusIds.add(String(bid));
+            }
+          }
+
+          const keptStreamList = [];
+          for (const s of existingStreams) {
+            const sid = String(s.id);
+            if (!isSelfExclusiveStream(s)) keptStreamList.push(s);
+            else if (matchedStreamById.has(sid)) keptStreamList.push(matchedStreamById.get(sid));
+            else if (keptSelfDerivedIds.has(sid)) keptStreamList.push(s);
+          }
+
+          const busyBusIds = new Set([
+            ...otherUsedBusIds,
+            ...keptStreamList.flatMap(s => s.busIds || []).map(String),
+          ]);
+          const freeUnlocked = p.buses.filter(bus => !busyBusIds.has(String(bus.id)) && !bus.locked);
+          const createNeeded = groupsToCreate.reduce((sum, item) => sum + layoutWidth(item.g.layout), 0);
+          const extraNeeded = Math.max(0, createNeeded - freeUnlocked.length);
+          if (p.buses.length + extraNeeded > MAX_AUDIO_BUSES) {
+            return { ok: false, error: `配置後總軌數 (${p.buses.length + extraNeeded}) 超過專案上限 ${MAX_AUDIO_BUSES} 軌` };
+          }
+          if (extraNeeded > 0) this.setBusCount(p.buses.length + extraNeeded);
+
+          const pool = p.buses.filter(bus => !busyBusIds.has(String(bus.id)) && !bus.locked).map(bus => bus.id);
+          const usedStreamIds = new Set(keptStreamList.map(s => String(s.id)));
+          let seq = keptStreamList.length + 1;
+          const nextId = () => {
+            let id = `grp-${seq++}`;
+            while (usedStreamIds.has(id)) id = `grp-${seq++}`;
+            usedStreamIds.add(id);
+            return id;
+          };
+
+          const nextStreams = keptStreamList.map(s => ({ ...s, busIds: (s.busIds || []).slice() }));
+          for (const { g, gIdx } of groupsToCreate) {
+            const width = layoutWidth(g.layout);
+            const busIds = pool.splice(0, width);
+            nextStreams.push({
+              id: nextId(),
+              layout: g.layout,
+              busIds,
+              name: g.name || defaultAudioGroupName(g),
+              ...(g.role ? { role: g.role } : {}),
+              ...(g.language ? { language: g.language } : {}),
+              ...(g.channelOrder === 'sideFirst' ? { channelOrder: 'sideFirst' } : {}),
+              ...(g.disposition ? { disposition: g.disposition } : {}),
+            });
+            routeByGroupIdx.set(gIdx, busIds);
+          }
+
+          const routeChanges = [];
+          const routedKeys = new Set();
+          groups.forEach((g, gIdx) => {
+            const busIds = routeByGroupIdx.get(gIdx) || [];
+            (g.channels || []).forEach((ch, chIdx) => {
+              routedKeys.add(`${ch.sourceStream}:${ch.sourceChannel}`);
+              routeChanges.push({
+                sourceStream: ch.sourceStream,
+                sourceChannel: ch.sourceChannel,
+                busId: busIds[chIdx] || '',
+              });
+            });
+          });
+          for (const r of map.channels || []) {
+            const key = `${r.sourceStream}:${r.sourceChannel}`;
+            if (!routedKeys.has(key)) {
+              routeChanges.push({ sourceStream: r.sourceStream, sourceChannel: r.sourceChannel, busId: '' });
+            }
+          }
+
+          p.mode = 'manual';
+          p.exportLayout = { streams: nextStreams };
+          this.setRoutes(sourceId, routeChanges);
+
+          // 回收「僅屬於本素材已移除群組」且未被任何其他群組／來源引用之未鎖定 A 軌，以及尾部多餘空軌，
+          // 避免混音器殘留無用「未編組音軌」，同時絕不影響其他獨立音檔的 busId 與設定。
+          const stillUsedBusIds = new Set([
+            ...otherUsedBusIds,
+            ...nextStreams.flatMap(s => s.busIds || []).map(String),
+          ]);
+          for (const r of map.channels || []) {
+            if (r?.enabled === false) continue;
+            for (const bid of r?.busIds || []) stillUsedBusIds.add(String(bid));
+          }
+          const removableIds = new Set();
+          for (const bus of p.buses) {
+            const bid = String(bus.id);
+            if (!bus.locked && obsoleteSelfBusIds.has(bid) && !stillUsedBusIds.has(bid)) {
+              removableIds.add(bid);
+            }
+          }
+          if (removableIds.size && p.buses.length - removableIds.size >= 1) {
+            const prevIdxById = new Map(p.buses.map((b, i) => [String(b.id), i]));
+            p.buses = p.buses.filter(b => !removableIds.has(String(b.id)));
+            p.buses.forEach((b, newIdx) => {
+              const prevIdx = prevIdxById.get(String(b.id));
+              if (prevIdx === newIdx) return;
+              if (b.name === `音訊軌 ${prevIdx + 1}`) b.name = `音訊軌 ${newIdx + 1}`;
+              else if (b.name === `A${prevIdx + 1}`) b.name = `A${newIdx + 1}`;
+            });
+          }
+          let minKeep = p.buses.length;
+          for (let i = p.buses.length - 1; i >= 1; i--) {
+            const bus = p.buses[i];
+            if (bus?.locked === true || stillUsedBusIds.has(String(bus?.id))) break;
+            minKeep = i;
+          }
+          if (p.buses.length > minKeep) {
+            p.buses = p.buses.slice(0, minKeep);
+          }
+
+          if (p.monitor) p.monitor = normalizeMonitorState(p.monitor, p.exportLayout.streams);
+          return { ok: true, count: groups.length };
         }
 
         const totalNeeded = groups.reduce((sum, g) => sum + layoutWidth(g.layout), 0);
@@ -593,14 +839,6 @@ export class AudioRoutingModel {
           // 若後方仍有未鎖定且未被其他來源使用的多餘空 A 軌，一併收斂至實際配置軌數，
           // 避免「16 軌素材僅配 2.0FM + 5.1FM（8 軌）」後殘留 8 條無用空軌。
           if (p.buses.length > totalNeeded) {
-            const otherUsedBusIds = new Set();
-            for (const [otherId, otherMap] of Object.entries(p.sourceMaps || {})) {
-              if (otherId === sourceId) continue;
-              for (const r of otherMap?.channels || []) {
-                if (r?.enabled === false) continue;
-                for (const bid of r?.busIds || []) otherUsedBusIds.add(String(bid));
-              }
-            }
             let minKeep = totalNeeded;
             for (let i = p.buses.length - 1; i >= totalNeeded; i--) {
               const bus = p.buses[i];
@@ -620,7 +858,6 @@ export class AudioRoutingModel {
           return { ok: true, count: nextStreams.length };
         }
 
-        const existingStreams = Array.isArray(p.exportLayout?.streams) ? p.exportLayout.streams : [];
         const routeByKey = new Map((map.channels || []).map(r => [`${r.sourceStream}:${r.sourceChannel}`, r]));
 
         // 追加模式下，先清除明確取消勾選的素材群組配線
@@ -665,7 +902,10 @@ export class AudioRoutingModel {
         );
 
         const appendNeeded = groupsToAppend.reduce((sum, g) => sum + layoutWidth(g.layout), 0);
-        const assignedIds = new Set(existingStreams.flatMap(s => s.busIds || []).map(String));
+        const assignedIds = new Set([
+          ...existingStreams.flatMap(s => s.busIds || []).map(String),
+          ...otherUsedBusIds,
+        ]);
         const freeBuses = p.buses.filter(bus => !assignedIds.has(String(bus.id)) && !bus.locked);
         const extraNeeded = Math.max(0, appendNeeded - freeBuses.length);
         if (p.buses.length + extraNeeded > MAX_AUDIO_BUSES) {

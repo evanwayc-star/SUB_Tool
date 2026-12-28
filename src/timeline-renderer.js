@@ -226,6 +226,26 @@ function entryChannelsForBusSet(entry, busIdSet){
   return matched;
 }
 
+function hasOverlappingDistinctSources(groupEntries){
+  if(!Array.isArray(groupEntries) || groupEntries.length < 2) return false;
+  for(let i=0; i<groupEntries.length; i++){
+    const a=groupEntries[i];
+    const aId=clipAudioSourceId(a?.source);
+    if(!aId) continue;
+    const aStart=Number(a.start)||0;
+    const aEnd=Number(a.end)||aStart;
+    for(let j=i+1; j<groupEntries.length; j++){
+      const b=groupEntries[j];
+      const bId=clipAudioSourceId(b?.source);
+      if(!bId || bId===aId) continue;
+      const bStart=Number(b.start)||0;
+      const bEnd=Number(b.end)||bStart;
+      if(aStart < bEnd - 0.001 && bStart < aEnd - 0.001) return true;
+    }
+  }
+  return false;
+}
+
 function groupLayoutShortTag(layout, count){
   if(layout==='5.1'||layout==='stereoFrom51') return '5.1';
   if(layout==='7.1'||layout==='stereoFrom71'||layout==='surround51From71') return '7.1';
@@ -332,6 +352,10 @@ function appendTopAudioItemRows(rows, item, startY, { buses, inLangGroup=false, 
     const expanded=expandable && _expandedAudioLanes.has(laneId);
     const primarySource=groupEntries[0]?.source||null;
     const primarySourceId=primarySource?clipAudioSourceId(primarySource):'';
+    const sourceFullName=primarySource?.name||'';
+    const sourceShortName=(item.laneCount>=2 && sourceFullName)
+      ? formatDistinctiveSourceName(sourceFullName, item.allLaneNames||[], { maxLen: 26 })
+      : '';
     const customH=_groupTrackHeights.get(laneId);
     const h=L.sourceAudioRowH({height:customH ?? group.height});
     const rangeText=busRangeLabel(buses, groupBusIds);
@@ -360,6 +384,8 @@ function appendTopAudioItemRows(rows, item, startY, { buses, inLangGroup=false, 
       monitoredGroupCount,
       sourceId:primarySourceId,
       source:primarySource,
+      sourceShortName,
+      sourceFullName,
       external:!!groupEntries[0]?.external,
       label:groupName,
       entries:groupEntries,
@@ -778,31 +804,69 @@ function audioRowLayout(){
 
   if(useProjectGroupTracks){
     const matchedEntrySet=new Set();
-    primaryGroups.forEach((group, idx)=>{
+    const collectedGroups=primaryGroups.map((group, idx)=>{
       const groupBusIds=(Array.isArray(group.busIds)?group.busIds:[]).map(String);
       const busIdSet=new Set(groupBusIds);
       const groupEntries=[];
+      const rawEntries=[];
       for(const entry of entries){
         const matched=entryChannelsForBusSet(entry, busIdSet);
         if(!matched.length) continue;
-        matchedEntrySet.add(entry);
+        rawEntries.push(entry);
         groupEntries.push({
           ...entry,
           groupChannels:matched,
         });
       }
+      return {
+        group,
+        idx,
+        groupBusIds,
+        groupEntries,
+        rawEntries,
+        overlaps:hasOverlappingDistinctSources(groupEntries),
+      };
+    });
+
+    // Pass 1：先處理無重疊衝突的專案群組（單一獨立檔案或非重疊時間序列片段）
+    for(const item of collectedGroups){
+      if(item.overlaps) continue;
+      for(const rawEntry of item.rawEntries) matchedEntrySet.add(rawEntry);
       topItems.push({
         itemKind:'project-group',
-        language:group.language||'',
-        role:group.role||'mono',
-        layout:group.layout||'mono',
-        busIds:groupBusIds,
-        channelCount:groupBusIds.length,
-        group,
-        groupEntries,
-        primaryIndex:idx,
+        language:item.group.language||'',
+        role:item.group.role||'mono',
+        layout:item.group.layout||'mono',
+        busIds:item.groupBusIds,
+        channelCount:item.groupBusIds.length,
+        group:item.group,
+        groupEntries:item.groupEntries,
+        primaryIndex:item.idx,
+        allLaneNames,
+        laneCount:lanes.length,
       });
-    });
+    }
+
+    // Pass 2：若多個獨立音檔於同一時段共用同一專案群組（例：英語 WAV + 國語 WAV 共用 A1–A2），
+    // 不得將它們壓成單一群組列導致後面的獨立檔案消失；讓未配對檔案於下方保留為各自獨立軌。
+    for(const item of collectedGroups){
+      if(!item.overlaps) continue;
+      const hasUnmatchedEntry=item.rawEntries.some(e=>!matchedEntrySet.has(e));
+      if(hasUnmatchedEntry) continue;
+      topItems.push({
+        itemKind:'project-group',
+        language:item.group.language||'',
+        role:item.group.role||'mono',
+        layout:item.group.layout||'mono',
+        busIds:item.groupBusIds,
+        channelCount:item.groupBusIds.length,
+        group:item.group,
+        groupEntries:item.groupEntries,
+        primaryIndex:item.idx,
+        allLaneNames,
+        laneCount:lanes.length,
+      });
+    }
 
     const unmappedLanes=lanes
       .map(lane=>({...lane,entries:lane.entries.filter(e=>!matchedEntrySet.has(e))}))
@@ -2155,7 +2219,7 @@ function renderAudioTrackRows(){
     const {sourceId,h}=row;
     const rowEl=document.createElement('div');
     const rowBuses=isGroupRow ? (row.busIds||[]).map(id=>(State.audioProject?.buses||[]).find(b=>String(b.id)===String(id))).filter(Boolean) : [];
-    const groupRowMuted=isGroupRow && (!!row.group?.muted || (rowBuses.length>0 && rowBuses.every(b=>!!b.muted)));
+    const groupRowMuted=isGroupRow && (!!row.group?.muted || (rowBuses.length>0 && rowBuses.every(b=>!!b.muted)) || (row.external && row.source?.enabled===false));
     const groupDimmed=row.kind==='group' && !row.isMonitored && !row.group?.solo;
     const isProjectGroupRow=row.kind==='group';
     const rowToneClass=isProjectGroupRow?' is-project-group':(isGroupRow?' is-source-group':' is-source-audio');
@@ -2629,7 +2693,7 @@ function renderAtrackGutter(){
         ? (row.groupChannels||[]).map(ch=>Media.tracks.find(t=>t.audioSourceId===row.sourceId&&t.sourceStream===ch.sourceStream&&t.sourceChannel===ch.sourceChannel)).filter(Boolean)
         : [];
       const isMuted=isProjectGroup
-        ? (!!row.group?.muted || (mappedBuses.length>0 && mappedBuses.every(b=>!!b.muted)))
+        ? (!!row.group?.muted || (mappedBuses.length>0 && mappedBuses.every(b=>!!b.muted)) || (row.external && row.source?.enabled===false))
         : (mappedBuses.length ? mappedBuses.every(b=>!!b.muted) : (matchingRuntimeTracks.length>0 && matchingRuntimeTracks.every(t=>!!t.muted)));
       const isSolo=isProjectGroup
         ? (!!row.group?.solo || mappedBuses.some(b=>!!b.solo))
@@ -2660,8 +2724,11 @@ function renderAtrackGutter(){
         : `<span class="aggrp-src-dot" aria-hidden="true"></span>`;
       const layoutTag=groupLayoutShortTag(row.layout, row.channelCount);
       const subMeta=isProjectGroup
-        ? (row.entries.length ? layoutTag : '未配素材')
+        ? (row.entries.length ? (row.sourceShortName ? `${layoutTag} · ${row.sourceShortName}` : layoutTag) : '未配素材')
         : (row.busRange ? `${row.chRange}→${row.busRange}` : layoutTag);
+      const subMetaTitle=isProjectGroup && row.sourceFullName
+        ? `${layoutTag} · 來源：${row.sourceFullName}`
+        : subMeta;
       const rangeBadge=isProjectGroup ? (row.rangeText || layoutTag) : (row.chRange || row.rangeText || layoutTag);
 
       const showGroupSolo = !isProjectGroup || (isMonitored && (row.monitorMode==='all' || row.monitoredGroupCount>1));
@@ -2673,14 +2740,14 @@ function renderAtrackGutter(){
         `<div class="aggrp-top">`+
           expandBtn+
           monBtn+
-          `<span class="aggrp-name" title="${escapeHTML(row.groupName)}${row.rangeText?` (${escapeHTML(row.rangeText)})`:''}">${escapeHTML(row.groupName)}</span>`+
+          `<span class="aggrp-name" title="${escapeHTML(row.groupName)}${row.rangeText?` (${escapeHTML(row.rangeText)})`:''}${row.sourceFullName?`\n來源：${escapeHTML(row.sourceFullName)}`:''}">${escapeHTML(row.groupName)}</span>`+
           `<button type="button" class="aggrp-btn aggrp-mute${isMuted?' on':''}" aria-pressed="${!!isMuted}" title="${isMuted?'取消靜音':'靜音'} ${escapeHTML(row.groupName)}">M</button>`+
           (showGroupSolo ? `<button type="button" class="aggrp-btn aggrp-solo${isSolo?' on':''}" aria-pressed="${!!isSolo}" title="${isSolo?'取消獨奏':'獨奏'} ${escapeHTML(row.groupName)}">S</button>` : '')+
           (!isProjectGroup && row.source ? `<button type="button" class="alock aggrp-lock${isSourceLocked?' locked':''}" aria-pressed="${isSourceLocked}" title="${isSourceLocked?'解鎖此素材軌':'鎖定此素材軌'}">${isSourceLocked?'🔒':'🔓'}</button>` : '')+
         `</div>`+
         `<div class="aggrp-sub">`+
           `<span class="aggrp-range" title="對應音軌範圍">${escapeHTML(rangeBadge)}</span>`+
-          `<span class="aggrp-meta">${escapeHTML(subMeta)}</span>`+
+          `<span class="aggrp-meta" title="${escapeHTML(subMetaTitle)}">${escapeHTML(subMeta)}</span>`+
           (hasGroupVocal ? `<button type="button" class="audio-vocal-toggle aggrp-vocal-btn"></button>` : '')+
           `<button type="button" class="audio-config-btn ${row.source?'is-source':'is-project'}" title="${row.source?'編輯素材音訊編組與配線':'開啟專案音訊與多語輸出設定'}">配置</button>`+
         `</div>`;
@@ -2731,7 +2798,12 @@ function renderAtrackGutter(){
         const next=!isMuted;
         if(isProjectGroup && row.group){
           row.group.muted=next;
-          if(!next) for(const b of mappedBuses) b.muted=false;
+          if(!next){
+            for(const b of mappedBuses) b.muted=false;
+            if(row.external && row.source?.enabled===false){
+              runExternalAudioAction('toggleExternalAudioEnabled',[row.source.id]);
+            }
+          }
           emit('audio:busChanged',{busId:row.busIds?.[0]||null,field:'muted',value:next});
           recordHistory(`${next?'靜音':'取消靜音'}音訊群組：${row.groupName}`);
         }else if(mappedBuses.length){

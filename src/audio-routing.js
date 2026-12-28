@@ -18,7 +18,7 @@ import { deliveryPresetAudioProblem, normalizeDeliveryPresetAudio } from '../sha
 import { openModal, closeModal, showToast } from './ui.js';
 import { requestConfirmation } from './confirmation-dialog.js';
 import { isTextEntry } from './dom.js';
-import { LAYOUTS, MAX_AUDIO_BUSES, DELIVERY_PRESETS, layoutWidth, AudioRoutingModel, resizeProjectAudioBuses, findLockedBusesInReduction } from './audio-routing-engine.js';
+import { LAYOUTS, MAX_AUDIO_BUSES, DELIVERY_PRESETS, layoutWidth, AudioRoutingModel, hasProtectedOtherAudioSources, resizeProjectAudioBuses, findLockedBusesInReduction } from './audio-routing-engine.js';
 import { renameStreamForDownmix } from './export-job-engine.js';
 import audioGroups from '../shared/audio-groups.cjs';
 
@@ -442,9 +442,16 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, { hasOt
   const appendBtnText = hasSkippedGroups
     ? `追加已勾選至專案後方（${enabledGroups.length} 組 / ${enabledChCount} 軌）`
     : '追加至專案後方';
-  const syncBtnText = hasSkippedGroups
-    ? `套用已勾選至專案（${enabledGroups.length} 組 / ${enabledChCount} 軌）`
-    : '套用至專案音軌（同步建立並配線）';
+  const syncBtnText = hasOtherRoutedSources
+    ? (hasSkippedGroups
+      ? `更新本素材專案軌（${enabledGroups.length} 組 / ${enabledChCount} 軌）`
+      : '更新本素材專案軌（保留其他音檔）')
+    : (hasSkippedGroups
+      ? `套用已勾選至專案（${enabledGroups.length} 組 / ${enabledChCount} 軌）`
+      : '套用至專案音軌（同步建立並配線）');
+  const syncBtnTitle = hasOtherRoutedSources
+    ? '只更新本素材的專案音軌與配線，完整保留其他獨立音檔的設定'
+    : '只依本素材已勾選的編組建立專案音軌群組並完成配線；未勾選的編組保持未配線';
 
   return `<div class="audio-src-config-card">
     <div class="audio-sg-head">步驟 1 · 素材音訊編組配置（可只勾選目前要用的群組，其餘先保留暫不配置）</div>
@@ -458,10 +465,10 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, { hasOt
     </div>
     <div class="audio-sg-sync-bar">
       <button type="button" id="audioSourceGroupAdd" class="mini">＋ 新增素材群組</button>
-      ${hasOtherRoutedSources && enabledGroups.length ? '<span class="audio-sg-multi-hint">專案已有其他音訊來源配線；外掛多語音檔建議選「追加至專案後方」</span>' : ''}
+      ${hasOtherRoutedSources && enabledGroups.length ? '<span class="audio-sg-multi-hint">獨立音檔保護：只會更新本素材的專案音軌，不會動到其他音檔的設定</span>' : ''}
       <span class="spacer"></span>
       <button type="button" id="audioAppendSourceGroupsToProject" class="mini${hasOtherRoutedSources ? ' is-recommended' : ''}" ${enabledGroups.length ? '' : 'disabled'} title="保留專案現有音軌，只將本素材已勾選的編組追加建立在專案後方並接線">${escapeHTML(appendBtnText)}</button>
-      <button type="button" id="audioSyncSourceGroupsToProject" class="mini" ${enabledGroups.length ? '' : 'disabled'} title="只依本素材已勾選的編組建立專案音軌群組並完成配線；未勾選的編組保持未配線">${escapeHTML(syncBtnText)}</button>
+      <button type="button" id="audioSyncSourceGroupsToProject" class="mini" ${enabledGroups.length ? '' : 'disabled'} title="${escapeHTML(syncBtnTitle)}">${escapeHTML(syncBtnText)}</button>
     </div>
   </div>`;
 }
@@ -598,14 +605,24 @@ function openForRoutingSource(source, editor=null, uiState=null){
     editor=projectEditor({label:'設定素材音訊配置與配線：'+(source.name||'音訊來源')});
   }
   if(!editor.isActive()) return;
-  const state = uiState || { clearedRoutes: false, manualStep2Edit: false, step2Open: null, showSkippedStep2: false };
   const p=editor.current();
   const sourceMap=p.sourceMaps[sourceId];
   const routes=sourceMap?.channels||[];
+  const state = uiState || {
+    clearedRoutes: false,
+    manualStep2Edit: false,
+    manualTargetAssigned: false,
+    groupsEdited: false,
+    step2Open: null,
+    showSkippedStep2: false,
+    initialSelfBusIds: new Set(
+      routes
+        .filter(r => r && r.enabled !== false && Array.isArray(r.busIds))
+        .flatMap(r => r.busIds.map(String))
+    ),
+  };
   const count=p.buses.length;
-  const hasOtherRoutedSources=Object.entries(p.sourceMaps||{}).some(([key,map])=>
-    key!==sourceId && (map?.channels||[]).some(r=>r.enabled!==false && Array.isArray(r.busIds) && r.busIds.length>0)
-  );
+  const hasOtherRoutedSources=hasProtectedOtherAudioSources(p, sourceId);
   const countPresetsHtml=PROJECT_BUS_COUNT_PRESETS.map(n=>
     `<button class="audio-count-preset" type="button" data-count="${n}">${n}</button>`
   ).join('');
@@ -637,7 +654,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
       syncRouteDraftFromDialog(editor,sourceId);
       const countInput=document.getElementById('audioBusCount');
       const countManuallyEdited=Boolean(countInput && countInput.dataset.userEdited==='1');
-      if(!state.clearedRoutes && !state.manualStep2Edit && !countManuallyEdited){
+      if(!state.clearedRoutes && !state.manualStep2Edit && !state.manualTargetAssigned && !countManuallyEdited){
         const curP=editor.current();
         const curMap=curP.sourceMaps?.[sourceId];
         const curRoutes=curMap?.channels||[];
@@ -649,17 +666,25 @@ function openForRoutingSource(source, editor=null, uiState=null){
             return !r || r.enabled===false || !r.busIds?.length;
           })
         );
-        if(needAutoSync){
-          const otherRouted=Object.entries(curP.sourceMaps||{}).some(([key,map])=>
-            key!==sourceId && (map?.channels||[]).some(r=>r.enabled!==false && Array.isArray(r.busIds) && r.busIds.length>0)
-          );
-          const res=editor.syncSourceGroupsToProject(sourceId,{mode:otherRouted?'append':'replace',sourceName});
-          if(res && !res.ok){
-            showAudioDialogError(res.error);
-            showToast(res.error,'error');
-            return;
+        if(needAutoSync || state.groupsEdited){
+          const otherProtected=hasProtectedOtherAudioSources(curP, sourceId);
+          const selfRouted=curRoutes.some(r=>r.enabled!==false && Array.isArray(r.busIds) && r.busIds.length>0)
+            || (state.initialSelfBusIds?.size > 0);
+          if(otherProtected || selfRouted || curEnabled.length>0){
+            const syncMode=(otherProtected || selfRouted) ? 'source-scoped' : 'replace';
+            const res=editor.syncSourceGroupsToProject(sourceId,{
+              mode:syncMode,
+              sourceName,
+              allowEmpty:true,
+              ownedBusIds:[...(state.initialSelfBusIds||[])],
+            });
+            if(res && !res.ok){
+              showAudioDialogError(res.error);
+              showToast(res.error,'error');
+              return;
+            }
+            if(countInput) countInput.value=String(editor.current().buses.length);
           }
-          if(countInput) countInput.value=String(editor.current().buses.length);
         }
       }
       return saveRouting(editor,modalSession,countInput);
@@ -715,6 +740,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
         const preset=SOURCE_GROUP_PRESETS.find(item=>item.id===btn.dataset.sgPreset);
         const curRoutes=editor.current().sourceMaps?.[sourceId]?.channels||[];
         if(!preset||!curRoutes.length) return;
+        state.groupsEdited=true;
         const groups=buildSourceGroupsFromPreset(preset,curRoutes);
         editor.setSourceGroups(sourceId,groups);
         rerender();
@@ -724,6 +750,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
     // 步驟 1：批次勾選（僅勾選 FM／全選／全不選）與批次語言
     const applyBatchEnable=predicate=>{
       state.clearedRoutes=false;
+      state.groupsEdited=true;
       const curGroups=commitSourceGroupsFromDom({rebuild:false});
       if(!curGroups.length) return;
       const clearCoords=[];
@@ -748,6 +775,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
       const nextLang=normalizeAudioLanguage(e.target.value||'');
       e.target.value='';
       if(!nextLang) return;
+      state.groupsEdited=true;
       const curGroups=commitSourceGroupsFromDom({rebuild:false});
       if(!curGroups.length) return;
       const next=curGroups.map(g=>{
@@ -767,6 +795,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
       const curMap=cur.sourceMaps?.[sourceId];
       const curRoutes=curMap?.channels||[];
       if(!curRoutes.length) return;
+      state.groupsEdited=true;
       const existing=inferSourceGroupsFromMap(curMap,{sourceName});
       const usedIdx=new Set(existing.flatMap(g=>(g.channels||[]).map(ch=>routeIndexForCoord(curRoutes,ch))).filter(i=>i>=0));
       let startIdx=0;
@@ -792,6 +821,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
     document.querySelectorAll('.audio-sg-enable').forEach(chk=>{
       chk.addEventListener('change',()=>{
         if(chk.checked) state.clearedRoutes=false;
+        state.groupsEdited=true;
         const tr=chk.closest('tr');
         const idx=Number(tr?.dataset.sgIndex);
         const nextGroups=commitSourceGroupsFromDom({rebuild:false});
@@ -803,10 +833,11 @@ function openForRoutingSource(source, editor=null, uiState=null){
       });
     });
     document.querySelectorAll('.audio-sg-start,.audio-sg-layout,.audio-sg-chorder').forEach(sel=>{
-      sel.addEventListener('change',()=>commitSourceGroupsFromDom({rebuild:true}));
+      sel.addEventListener('change',()=>{ state.groupsEdited=true; commitSourceGroupsFromDom({rebuild:true}); });
     });
     document.querySelectorAll('.audio-sg-role').forEach(sel=>{
       sel.addEventListener('change',()=>{
+        state.groupsEdited=true;
         const tr=sel.closest('tr');
         const prev=currentInferredGroups()[Number(tr?.dataset.sgIndex)];
         const nextRole=sel.value;
@@ -825,6 +856,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
     });
     document.querySelectorAll('.audio-sg-lang').forEach(sel=>{
       sel.addEventListener('change',()=>{
+        state.groupsEdited=true;
         const tr=sel.closest('tr');
         const customInput=tr?.querySelector('.audio-sg-lang-custom');
         const isCustom=sel.value==='__custom__';
@@ -853,6 +885,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
     });
     document.querySelectorAll('.audio-sg-lang-custom').forEach(input=>{
       input.addEventListener('input',()=>{
+        state.groupsEdited=true;
         const tr=input.closest('tr');
         const prev=currentInferredGroups()[Number(tr?.dataset.sgIndex)];
         const roleSel=tr?.querySelector('.audio-sg-role');
@@ -870,10 +903,11 @@ function openForRoutingSource(source, editor=null, uiState=null){
       });
     });
     document.querySelectorAll('.audio-sg-name').forEach(input=>{
-      input.addEventListener('input',()=>commitSourceGroupsFromDom({rebuild:false}));
+      input.addEventListener('input',()=>{ state.groupsEdited=true; commitSourceGroupsFromDom({rebuild:false}); });
     });
     document.querySelectorAll('.audio-sg-remove').forEach(btn=>{
       btn.addEventListener('click',()=>{
+        state.groupsEdited=true;
         const tr=btn.closest('tr');
         const idx=Number(tr?.dataset.sgIndex);
         const existing=currentInferredGroups();
@@ -901,12 +935,14 @@ function openForRoutingSource(source, editor=null, uiState=null){
           return;
         }
         if(val==='clear'){
+          state.groupsEdited=true;
           nextGroups[idx]={...grp,enabled:false};
           editor.setSourceGroups(sourceId,nextGroups);
           editor.assignGroupRoute(sourceId,grp.channels,[]);
           rerender();
           return;
         }
+        state.manualTargetAssigned=true;
         if(grp.enabled===false){
           const copy={...grp};
           delete copy.enabled;
@@ -919,19 +955,38 @@ function openForRoutingSource(source, editor=null, uiState=null){
       });
     });
 
-    // 一鍵套用已勾選素材編組至專案音軌（覆蓋建立／追加到後方）
+    // 一鍵套用已勾選素材編組至專案音軌（若專案已有其他音檔則自動保護其他音檔，僅更新本素材）
     document.getElementById('audioSyncSourceGroupsToProject')?.addEventListener('click',()=>{
       commitSourceGroupsFromDom({rebuild:false});
-      const res=editor.syncSourceGroupsToProject(sourceId,{mode:'replace',sourceName});
+      const curP=editor.current();
+      const otherProtected=hasProtectedOtherAudioSources(curP, sourceId);
+      const res=editor.syncSourceGroupsToProject(sourceId,{
+        mode:otherProtected?'source-scoped':'replace',
+        sourceName,
+        ownedBusIds:[...(state.initialSelfBusIds||[])],
+      });
       if(res && !res.ok){ showToast(res.error,'error'); return; }
+      state.groupsEdited=false;
+      state.manualTargetAssigned=false;
+      const updatedRoutes=editor.current().sourceMaps?.[sourceId]?.channels||[];
+      state.initialSelfBusIds=new Set(
+        updatedRoutes.filter(r=>r&&r.enabled!==false&&Array.isArray(r.busIds)).flatMap(r=>r.busIds.map(String))
+      );
       const totalBuses=editor.current().buses.length;
-      showToast(`已依已勾選編組建立 ${res?.count||0} 組專案音軌（共 ${totalBuses} 軌）並完成配線`);
+      showToast(otherProtected
+        ? `已更新本素材 ${res?.count||0} 組專案音軌（共 ${totalBuses} 軌，其他音檔不受影響）`
+        : `已依已勾選編組建立 ${res?.count||0} 組專案音軌（共 ${totalBuses} 軌）並完成配線`);
       rerender();
     });
     document.getElementById('audioAppendSourceGroupsToProject')?.addEventListener('click',()=>{
       commitSourceGroupsFromDom({rebuild:false});
       const res=editor.syncSourceGroupsToProject(sourceId,{mode:'append',sourceName});
       if(res && !res.ok){ showToast(res.error,'error'); return; }
+      state.groupsEdited=false;
+      const updatedRoutes=editor.current().sourceMaps?.[sourceId]?.channels||[];
+      for(const r of updatedRoutes){
+        if(r&&r.enabled!==false&&Array.isArray(r.busIds)) for(const b of r.busIds) state.initialSelfBusIds?.add(String(b));
+      }
       if(res?.alreadyRouted){ showToast('已勾選的素材編組皆已完成專案配線'); rerender(); return; }
       showToast(`已將 ${res?.count||0} 組已勾選編組追加至專案音軌並完成配線`);
       rerender();

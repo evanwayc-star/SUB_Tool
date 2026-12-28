@@ -579,6 +579,279 @@ describe('依發音語言分組（時間軸／音量表／專案音軌設定）�
       extSpy.mockRestore();
     }
   });
+
+  it('獨立音檔隔離保護：同語言多個獨立音檔（如 2.0FM 與 5.1FM 分屬不同檔案）或更動上方 16ch 音軌時，絕不刪除、覆蓋或隱藏下方其他獨立檔案', () => {
+    const n1 = 'The Land of Sometimes_FTR_24fps_20FM+20ME+51FM+51ME.mov';
+    const n2 = 'The Land of Sometimes_FTR_24fps_20FM.wav';
+    const n3 = 'The Land of Sometimes_FTR_24fps_20FM_國語.wav';
+    State.clips = [{
+      id: 'clip-land',
+      name: n1,
+      path: `C:/${n1}`,
+      audioSourceId: 'asset-mov',
+      audioSrc: 'video',
+      primary: true,
+      dur: 20, in: 0, out: 20, offset: 0, vtrack: 0,
+    }];
+    const extEng = {
+      id: 'ext-eng',
+      kind: 'external-audio',
+      name: n2,
+      audioSourceId: 'asset-eng',
+      audioSrc: 'external:ext-eng',
+      offset: 0, in: 0, out: 20, duration: 20, enabled: true,
+    };
+    const extCmn = {
+      id: 'ext-cmn',
+      kind: 'external-audio',
+      name: n3,
+      audioSourceId: 'asset-cmn',
+      audioSrc: 'external:ext-cmn',
+      offset: 0, in: 0, out: 20, duration: 20, enabled: true,
+    };
+    const extSpy = vi.spyOn(Media.externalAudio, 'list').mockReturnValue([extEng, extCmn]);
+    try {
+      State.audioProject = normalizeAudioProject({
+        mode: 'manual',
+        buses: [
+          { id: 'ab1', name: 'A1', muted: false, solo: false, volume: 1 },
+          { id: 'ab2', name: 'A2', muted: false, solo: false, volume: 1 },
+        ],
+        sourceMaps: {
+          'asset-mov': {
+            channels: Array.from({ length: 16 }, (_, ch) => ({
+              sourceStream: 0, sourceChannel: ch, enabled: false, gain: 1, busIds: [],
+            })),
+            streams: [{ sourceStream: 0, channels: 16, lang: 'eng' }],
+          },
+          'asset-eng': {
+            channels: [
+              { sourceStream: 0, sourceChannel: 0, enabled: true, gain: 1, busIds: ['ab1'] },
+              { sourceStream: 0, sourceChannel: 1, enabled: true, gain: 1, busIds: ['ab2'] },
+            ],
+            groups: [{
+              id: 'sg-1', role: '2.0FM', layout: 'stereo', language: 'eng', name: '2.0FM-英語',
+              channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }],
+            }],
+          },
+          'asset-cmn': {
+            channels: [
+              { sourceStream: 0, sourceChannel: 0, enabled: true, gain: 1, busIds: ['ab1'] },
+              { sourceStream: 0, sourceChannel: 1, enabled: true, gain: 1, busIds: ['ab2'] },
+            ],
+            groups: [{
+              id: 'sg-1', role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語',
+              channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }],
+            }],
+          },
+        },
+        exportLayout: {
+          streams: [{ id: 'delivery-2-fm-1', layout: 'stereo', name: '2.0-FM', busIds: ['ab1', 'ab2'] }],
+        },
+      });
+
+      // 1. 更動上方 S1 (16ch MOV)：點「僅勾選 FM」後即使直接點「更新本素材專案軌（#audioSyncSourceGroupsToProject）」並儲存，
+      //    下方兩個獨立 WAV 的 A1–A2 群組與配線必須完整保留，且時間軸上兩個獨立 WAV 都不得消失！
+      AudioRouting.openForClip('clip-land');
+      vi.runAllTimers();
+      expect(document.getElementById('audioSyncSourceGroupsToProject').textContent).toContain('更新本素材專案軌');
+      document.getElementById('audioSgSelectFmOnly').click();
+      vi.runAllTimers();
+      document.getElementById('audioSyncSourceGroupsToProject').click();
+      vi.runAllTimers();
+      modalBtn('儲存配線').click();
+      vi.runAllTimers();
+
+      // S2 / S3 的 A1–A2 配線與原 delivery-2-fm-1 絲毫未動，S1 獲配全新 A3–A10
+      expect(State.audioProject.buses).toHaveLength(10);
+      expect(State.audioProject.sourceMaps['asset-eng'].channels.map(c => c.busIds)).toEqual([['ab1'], ['ab2']]);
+      expect(State.audioProject.sourceMaps['asset-cmn'].channels.map(c => c.busIds)).toEqual([['ab1'], ['ab2']]);
+      expect(State.audioProject.exportLayout.streams.map(s => [s.id, s.name, s.busIds.length])).toEqual([
+        ['delivery-2-fm-1', '2.0-FM', 2],
+        ['grp-2', '2.0FM-英語', 2],
+        ['grp-3', '5.1FM-英語', 6],
+      ]);
+
+      // 時間軸上：S1 的 2.0FM-英語 / 5.1FM-英語（帶來源檔名提示）與獨立的 …20FM.wav（英語）、…20FM_國語.wav（國語）全部可見！
+      Timeline.drawTimeline();
+      const outline1 = [...document.querySelectorAll('#tlGutterAtracks > *')].map(el => {
+        if (el.classList.contains('tl-audlang-head')) return `HEAD:${el.querySelector('.tl-audlang-name').textContent}`;
+        if (el.classList.contains('agtrack-group')) return `GRP:${el.querySelector('.aggrp-name').textContent}|${el.querySelector('.aggrp-meta').textContent}`;
+        return `SRC:${el.querySelector('.aname')?.textContent}`;
+      });
+      expect(outline1).toEqual([
+        'HEAD:英語',
+        'GRP:2.0FM-英語|2.0 · …20FM+20ME+51FM+51ME.mov',
+        'GRP:5.1FM-英語|5.1 · …20FM+20ME+51FM+51ME.mov',
+        'SRC:…20FM.wav',
+        'HEAD:國語',
+        'SRC:…20FM_國語.wav',
+      ]);
+
+      // 2. 再次開啟 S1，取消勾選 S1 的 2.0FM（因為 2.0FM 改由獨立 WAV 提供，S1 僅留 5.1FM）並按「儲存配線」：
+      //    只移除 S1 自己的 2.0FM 專案群組並回收其空軌，絕不影響 S2/S3（A1–A2）！
+      AudioRouting.openForClip('clip-land');
+      vi.runAllTimers();
+      const s1Row0Chk = document.querySelectorAll('.audio-src-grp-table tbody tr[data-sg-index]')[0].querySelector('.audio-sg-enable');
+      s1Row0Chk.checked = false;
+      s1Row0Chk.dispatchEvent(new Event('change'));
+      vi.runAllTimers();
+      modalBtn('儲存配線').click();
+      vi.runAllTimers();
+
+      expect(State.audioProject.buses).toHaveLength(8);
+      expect(State.audioProject.exportLayout.streams.map(s => [s.name, s.busIds.length])).toEqual([
+        ['2.0-FM', 2],
+        ['5.1FM-英語', 6],
+      ]);
+      expect(State.audioProject.sourceMaps['asset-eng'].channels.map(c => c.busIds)).toEqual([['ab1'], ['ab2']]);
+      expect(State.audioProject.sourceMaps['asset-cmn'].channels.map(c => c.busIds)).toEqual([['ab1'], ['ab2']]);
+      expect(State.audioProject.sourceMaps['asset-mov'].channels[0].busIds).toEqual([]);
+      expect(State.audioProject.sourceMaps['asset-mov'].channels[4].busIds).toHaveLength(1);
+    } finally {
+      extSpy.mockRestore();
+    }
+  });
+
+  it('同語言多檔案各自獨立配置（獨立 2.0FM-英語.wav 與獨立 5.1FM-英語.wav）：改名／換語言／取消配置其中一檔，另一檔設定與時間軸完全不動', () => {
+    const f20 = 'Film_20FM_ENG.wav';
+    const f51 = 'Film_51FM_ENG.wav';
+    const fCmn = 'Film_20FM_CMN.wav';
+    const ext20 = {
+      id: 'external:src-20',
+      kind: 'external-audio',
+      name: f20,
+      audioSourceId: 'src-20',
+      audioSrc: 'ext-src-20',
+      offset: 0, in: 0, out: 20, duration: 20, enabled: true,
+    };
+    const ext51 = {
+      id: 'external:src-51',
+      kind: 'external-audio',
+      name: f51,
+      audioSourceId: 'src-51',
+      audioSrc: 'ext-src-51',
+      offset: 0, in: 0, out: 20, duration: 20, enabled: true,
+    };
+    const extCmn = {
+      id: 'external:src-cmn',
+      kind: 'external-audio',
+      name: fCmn,
+      audioSourceId: 'src-cmn',
+      audioSrc: 'ext-src-cmn',
+      offset: 0, in: 0, out: 20, duration: 20, enabled: true,
+    };
+    const extSpy = vi.spyOn(Media.externalAudio, 'list').mockReturnValue([ext20, ext51, extCmn]);
+    const getExtSpy = vi.spyOn(Media, 'getExternalAudioSource').mockImplementation(
+      key => [ext20, ext51, extCmn].find(item => item.id === key || item.audioSourceId === key) || null
+    );
+    try {
+      const buses = Array.from({ length: 10 }, (_, i) => ({
+        id: `b${i + 1}`, name: `音訊軌 ${i + 1}`, muted: false, solo: false, volume: 1,
+      }));
+      State.audioProject = normalizeAudioProject({
+        mode: 'manual',
+        buses,
+        sourceMaps: {
+          'src-20': {
+            channels: [
+              { sourceStream: 0, sourceChannel: 0, enabled: true, gain: 1, busIds: ['b1'] },
+              { sourceStream: 0, sourceChannel: 1, enabled: true, gain: 1, busIds: ['b2'] },
+            ],
+            groups: [{
+              id: 'sg-1', role: '2.0FM', layout: 'stereo', language: 'eng', name: '2.0FM-英語',
+              channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }],
+            }],
+          },
+          'src-51': {
+            channels: [0, 1, 2, 3, 4, 5].map(ch => ({
+              sourceStream: 0, sourceChannel: ch, enabled: true, gain: 1, busIds: [`b${3 + ch}`],
+            })),
+            groups: [{
+              id: 'sg-1', role: '5.1FM', layout: '5.1', language: 'eng', name: '5.1FM-英語',
+              channels: [0, 1, 2, 3, 4, 5].map(ch => ({ sourceStream: 0, sourceChannel: ch })),
+            }],
+          },
+          'src-cmn': {
+            channels: [
+              { sourceStream: 0, sourceChannel: 0, enabled: true, gain: 1, busIds: ['b9'] },
+              { sourceStream: 0, sourceChannel: 1, enabled: true, gain: 1, busIds: ['b10'] },
+            ],
+            groups: [{
+              id: 'sg-1', role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語',
+              channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }],
+            }],
+          },
+        },
+        exportLayout: {
+          streams: [
+            { id: 'grp-20-eng', role: '2.0FM', language: 'eng', layout: 'stereo', name: '2.0FM-英語', busIds: ['b1', 'b2'] },
+            { id: 'grp-51-eng', role: '5.1FM', language: 'eng', layout: '5.1', name: '5.1FM-英語', busIds: ['b3', 'b4', 'b5', 'b6', 'b7', 'b8'] },
+            { id: 'grp-20-cmn', role: '2.0FM', language: 'cmn', layout: 'stereo', name: '2.0FM-國語', busIds: ['b9', 'b10'] },
+          ],
+        },
+      });
+
+      const snapshot51 = structuredClone(State.audioProject.sourceMaps['src-51']);
+      const snapshotCmn = structuredClone(State.audioProject.sourceMaps['src-cmn']);
+
+      // 1. 編輯 Film_20FM_ENG.wav（改名為「2.0FM-英語 (母帶)」）並直接按「儲存配線」：
+      //    就地更新 grp-20-eng，5.1FM-英語 與 2.0FM-國語 絲毫不動！
+      AudioRouting.openForSource('external:src-20');
+      vi.runAllTimers();
+      const nameInput = document.querySelector('.audio-src-grp-table .audio-sg-name');
+      nameInput.value = '2.0FM-英語 (母帶)';
+      nameInput.dispatchEvent(new Event('input'));
+      modalBtn('儲存配線').click();
+      vi.runAllTimers();
+
+      expect(State.audioProject.exportLayout.streams.map(s => [s.id, s.name, s.busIds])).toEqual([
+        ['grp-20-eng', '2.0FM-英語 (母帶)', ['b1', 'b2']],
+        ['grp-51-eng', '5.1FM-英語', ['b3', 'b4', 'b5', 'b6', 'b7', 'b8']],
+        ['grp-20-cmn', '2.0FM-國語', ['b9', 'b10']],
+      ]);
+      expect(State.audioProject.sourceMaps['src-51']).toEqual(snapshot51);
+      expect(State.audioProject.sourceMaps['src-cmn']).toEqual(snapshotCmn);
+
+      // 時間軸 3 條獨立檔案軌道皆顯示對應來源檔名，清楚區分 20FM 與 51FM 是不同檔案
+      Timeline.drawTimeline();
+      const metas = [...document.querySelectorAll('#tlGutterAtracks .agtrack-group .aggrp-meta')].map(el => el.textContent);
+      expect(metas).toEqual([
+        '2.0 · Film_20FM_ENG.wav',
+        '5.1 · Film_51FM_ENG.wav',
+        '2.0 · Film_20FM_CMN.wav',
+      ]);
+
+      // 2. 暫不配置 Film_20FM_ENG.wav 並按「儲存配線」：僅移除 grp-20-eng（與空出的 b1, b2），
+      //    5.1FM-英語（b3..b8）與 2.0FM-國語（b9..b10）完全保留且 Film_20FM_ENG.wav 仍留在時間軸待命！
+      AudioRouting.openForSource('external:src-20');
+      vi.runAllTimers();
+      const chk = document.querySelector('.audio-src-grp-table .audio-sg-enable');
+      chk.checked = false;
+      chk.dispatchEvent(new Event('change'));
+      vi.runAllTimers();
+      modalBtn('儲存配線').click();
+      vi.runAllTimers();
+
+      expect(State.audioProject.exportLayout.streams.map(s => [s.id, s.name, s.busIds])).toEqual([
+        ['grp-51-eng', '5.1FM-英語', ['b3', 'b4', 'b5', 'b6', 'b7', 'b8']],
+        ['grp-20-cmn', '2.0FM-國語', ['b9', 'b10']],
+      ]);
+      expect(State.audioProject.buses).toHaveLength(8);
+      expect(State.audioProject.sourceMaps['src-51']).toEqual(snapshot51);
+      expect(State.audioProject.sourceMaps['src-cmn']).toEqual(snapshotCmn);
+      expect(State.audioProject.sourceMaps['src-20'].channels.every(c => c.busIds.length === 0)).toBe(true);
+
+      // 混音器不會殘留任何無用「未編組音軌」
+      document.getElementById('mixerPanel').classList.add('show');
+      Mixer.renderMixer();
+      expect(document.querySelector('#mixerStrips .mx-group-unassigned')).toBeNull();
+      expect(document.querySelectorAll('#mixerStrips .mx-strip')).toHaveLength(8);
+    } finally {
+      extSpy.mockRestore();
+      getExtSpy.mockRestore();
+    }
+  });
 });
 
 describe('字幕列表修改樣式即時同步時間軸區塊', () => {
