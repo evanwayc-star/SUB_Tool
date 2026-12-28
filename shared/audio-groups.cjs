@@ -38,7 +38,7 @@ const LEGACY_AUDIO_LANGUAGES = Object.freeze([
   Object.freeze({ code: 'spa', label: '西語', shortLabel: '西語', iso639_2: 'spa', color: '#fb923c', aliases: Object.freeze(['西語', '西班牙語', 'spanish', 'spa', 'es']) }),
   Object.freeze({ code: 'tha', label: '泰語', shortLabel: '泰語', iso639_2: 'tha', color: '#34d399', aliases: Object.freeze(['泰語', '泰文', 'thai', 'tha', 'th']) }),
   Object.freeze({ code: 'vie', label: '越語', shortLabel: '越語', iso639_2: 'vie', color: '#2dd4bf', aliases: Object.freeze(['越語', '越南語', 'vietnamese', 'vie', 'vi']) }),
-  Object.freeze({ code: 'zxx', label: '通用 (M&E)', shortLabel: 'ME', iso639_2: 'zxx', color: '#22c55e', aliases: Object.freeze(['通用', 'zxx']) }),
+  Object.freeze({ code: 'zxx', label: 'M&E', shortLabel: 'M&E', iso639_2: 'zxx', color: '#22c55e', aliases: Object.freeze(['m&e', 'me', '通用', 'zxx']) }),
 ]);
 
 const ALL_KNOWN_AUDIO_LANGUAGES = Object.freeze([...AUDIO_LANGUAGES, ...LEGACY_AUDIO_LANGUAGES]);
@@ -988,8 +988,8 @@ function audioLanguageGroupMeta(rawLanguage, role = '') {
     return {
       key: 'lang:zxx',
       language: 'zxx',
-      label: '國際音 (M&E)',
-      shortLabel: '國際音',
+      label: 'M&E',
+      shortLabel: 'M&E',
       color: '#22c55e',
       isMe: true,
       orderRank: 2,
@@ -1052,7 +1052,7 @@ function shouldGroupAudioByLanguage(items) {
   const list = Array.isArray(items) ? items : [];
   if (list.length < 2) return false;
   const buckets = groupAudioItemsByLanguage(list);
-  return buckets.some(b => !!b.language && !b.isMe);
+  return buckets.some(b => !!b.language);
 }
 
 /**

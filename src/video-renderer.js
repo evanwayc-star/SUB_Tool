@@ -1,5 +1,6 @@
 import { $, video, tlScroll, tlLayer } from './dom.js';
-import { State, isSel, setSelection, deselect, IS_DESKTOP, saveConfig, trackVisible, videoTrackVisible } from './state.js';
+import { State, isSel, setSelection, deselect, IS_DESKTOP, saveConfig, videoTrackVisible } from './state.js';
+import { isSubtitleTrackPreviewVisible } from './subtitle-groups.js';
 import { Media } from './media.js';
 
 import { Seq } from './sequence.js';
@@ -399,7 +400,10 @@ export function renderVideoSub(fromPlayback=false,t=Media.displayTime()){
   let html='', sig=subtitleFontRevision+';'+(rect ? rect.w+'x'+rect.h : '')+';';
   try{
     let tks = [];
-    for(let tk=0; tk<State.trackCount; tk++) if(trackVisible(tk)) tks.push(tk);
+    const activeTracks = State.tracks.slice(0, State.trackCount);
+    for(let tk=0; tk<State.trackCount; tk++){
+      if(isSubtitleTrackPreviewVisible(activeTracks, tk, State.timelineLangTab)) tks.push(tk);
+    }
     if(State.presetEdit) tks = [0];
 
     const visibleCues=State.presetEdit ? [] : subtitlePreviewIndex.visibleAtFrame(State.cues,exactFps,currentFrame);

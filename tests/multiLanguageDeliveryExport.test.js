@@ -376,6 +376,8 @@ describe.skipIf(!hasNativeFfmpeg)('真實 FFmpeg 實體成品驗證（衍生降�
       '7.1FM-國語 L', '7.1FM-國語 R', '7.1FM-國語 C', '7.1FM-國語 LFE',
       '7.1FM-國語 Lss', '7.1FM-國語 Rss', '7.1FM-國語 Lrs', '7.1FM-國語 Rrs',
     ]);
+    // QuickTime MOV 封裝器僅接受 ISO-639-2/B 書目碼 chi（若寫入 zho 會被 MOV 靜默丟棄為 undefined）
+    expect(audio.every(s => s.tags?.language === 'chi')).toBe(true);
     // 讀回第 5 條 (Lss，對應輸入 b5 = 550 Hz) 與第 7 條 (Lrs，對應輸入 b7 = 770 Hz) 的實際 PCM 頻率振幅
     const measureFreq = (streamIndex, freqHz) => {
       const pcm = execFileSync(ffmpeg, ['-v', 'error', '-i', outPath, '-map', `0:a:${streamIndex}`, '-f', 'f32le', 'pipe:1'], { windowsHide: true, maxBuffer: 2 * 1024 * 1024 });
@@ -393,5 +395,23 @@ describe.skipIf(!hasNativeFfmpeg)('真實 FFmpeg 實體成品驗證（衍生降�
     expect(measureFreq(4, 770)).toBeLessThan(0.005);
     expect(measureFreq(6, 770)).toBeGreaterThan(0.05);
     expect(measureFreq(6, 550)).toBeLessThan(0.005);
+  });
+
+  it('WAV 依群組拆檔（perGroup）遇到同語言多檔案同名群組（如兩組 2.0FM-英語）自動補 _1、_2 不互蓋', async () => {
+    const { wavPerGroupFileNames } = await import('../src/delivery-list.js');
+    const names = wavPerGroupFileNames('ST_Land_24fps.wav', [
+      { id: 's1', name: '2.0FM-國語', role: '2.0FM', layout: 'stereo' },
+      { id: 's2', name: '2.0FM-英語', role: '2.0FM', layout: 'stereo' },
+      { id: 's3', name: '5.1FM-英語', role: '5.1FM', layout: '5.1' },
+      { id: 's4', name: '2.0FM-英語', role: '2.0FM', layout: 'stereo' },
+      { id: 's5', name: '2.0ME', role: '2.0ME', layout: 'stereo' },
+    ]);
+    expect(names).toEqual([
+      'ST_Land_24fps_20FM國語.wav',
+      'ST_Land_24fps_20FM英語_1.wav',
+      'ST_Land_24fps_51FM英語.wav',
+      'ST_Land_24fps_20FM英語_2.wav',
+      'ST_Land_24fps_20ME.wav',
+    ]);
   });
 });

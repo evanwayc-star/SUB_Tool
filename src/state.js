@@ -549,6 +549,9 @@ const State = {
   videoTracks: [{name:'視訊軌 1',visible:true,locked:false}], // 視訊軌（獨立成列，比照字幕軌 tracks[]；索引越大越上層＝越優先覆蓋）
   vtracksCollapsed: false, // 是否收合視訊軌區塊
   timelineTrackFilter: 'all', // 時間軸軌道檢視篩選：'all' | 'audio' | 'sub'（純檢視切換，不改實際播放與輸出）
+  timelineLangTab: '',    // 時間軸語言工作區分頁：''＝全部｜'cmn'／'eng'／'yue'…（純檢視與監聽對齊，不計 dirty）
+  timelineSequences: [],  // 多版本序列時間軸清單（如主時間軸、修剪版、英語版本等獨立序列）
+  activeSequenceId: 'seq1', // 目前作用中的時間軸版本 ID
   timelineAudioSplitH: null, // 使用者手動拖曳音軌／字幕分界線的高度（px；null 為自動配置）
   subtitleGroupCollapsed: {}, // 字幕語言分組在時間軸是否摺疊：{ 'subgrp:CH_國語': true }
   audioLanguageCollapsed: {}, // 音軌發音語言分組在時間軸／混音器是否摺疊：{ 'lang:eng': true }

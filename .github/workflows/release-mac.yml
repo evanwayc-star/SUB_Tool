@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build-and-upload-mac:
-    name: 建置並發布 macOS Apple Silicon (.dmg / .zip)
+    name: 建置並發布 macOS Apple Silicon (.dmg)
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -52,14 +52,12 @@ jobs:
             exit 0
           fi
 
-          # GitHub 會將檔名空白正規化為 '.'，以精確包含 ${VERSION} 的正則 ^SUB[ .]Tool-${VERSION}-mac-arm64\.(dmg|zip)$ 判斷
+          # GitHub 會將檔名空白正規化為 '.'，以精確包含 ${VERSION} 的正則 ^SUB[ .]Tool-${VERSION}-mac-arm64\.dmg$ 判斷
           DMG_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\\.dmg$"
-          ZIP_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\\.zip$"
           HAS_DMG="$(jq -r --arg re "$DMG_REGEX" '[.assets[].name | test($re)] | any' <<< "$RELEASE_JSON")"
-          HAS_ZIP="$(jq -r --arg re "$ZIP_REGEX" '[.assets[].name | test($re)] | any' <<< "$RELEASE_JSON")"
-          if [[ "$EVENT_NAME" == "release" && "$HAS_DMG" == "true" && "$HAS_ZIP" == "true" ]]; then
+          if [[ "$EVENT_NAME" == "release" && "$HAS_DMG" == "true" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Release $TARGET_TAG 已包含 mac-arm64 .dmg 與 .zip，略過重複建置。"
+            echo "Release $TARGET_TAG 已包含 mac-arm64 .dmg，略過重複建置。"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
@@ -115,7 +113,7 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         run: npm run test:card-vision
 
-      - name: 建置 Apple Silicon Mac 封裝 (.dmg / .zip)
+      - name: 建置 Apple Silicon Mac 封裝 (.dmg)
         if: steps.check.outputs.skip != 'true'
         run: npm run dist:mac:test
 
@@ -123,7 +121,7 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         run: npm run release:verify-mac
 
-      - name: 上傳 .dmg 與 .zip 至同版 GitHub Release（不覆蓋 Windows 安裝檔）
+      - name: 上傳 .dmg 至同版 GitHub Release（不覆蓋 Windows 安裝檔）
         if: steps.check.outputs.skip != 'true'
         shell: bash
         run: |
@@ -132,9 +130,7 @@ jobs:
           ESCAPED_VERSION="${VERSION//./\\.}"
           TAG="${{ steps.check.outputs.tag }}"
           DMG="release/SUB Tool-${VERSION}-mac-arm64.dmg"
-          ZIP="release/SUB Tool-${VERSION}-mac-arm64.zip"
           test -f "$DMG"
-          test -f "$ZIP"
 
           DMG_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\.dmg$"
           ZIP_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\.zip$"
@@ -148,26 +144,22 @@ jobs:
                 gh release delete-asset "$TAG" "$ASSET_NAME" -R "$GITHUB_REPOSITORY" --yes
               fi
             done <<< "$EXISTING_ASSETS"
-            gh release upload "$TAG" "$DMG" "$ZIP" -R "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" "$DMG" -R "$GITHUB_REPOSITORY"
           else
             HAS_DMG="false"
-            HAS_ZIP="false"
             while IFS= read -r ASSET_NAME; do
               [[ -z "$ASSET_NAME" ]] && continue
               if [[ "$ASSET_NAME" =~ $DMG_REGEX ]]; then
                 HAS_DMG="true"
-              elif [[ "$ASSET_NAME" =~ $ZIP_REGEX ]]; then
-                HAS_ZIP="true"
               fi
             done <<< "$EXISTING_ASSETS"
 
             UPLOAD_FILES=()
             [[ "$HAS_DMG" != "true" ]] && UPLOAD_FILES+=("$DMG")
-            [[ "$HAS_ZIP" != "true" ]] && UPLOAD_FILES+=("$ZIP")
             if [[ "${#UPLOAD_FILES[@]}" -gt 0 ]]; then
               gh release upload "$TAG" "${UPLOAD_FILES[@]}" -R "$GITHUB_REPOSITORY"
             else
-              echo "Release $TAG 已存在同版 Mac .dmg 與 .zip，無需重複上傳。"
+              echo "Release $TAG 已存在同版 Mac .dmg，無需重複上傳。"
             fi
           fi
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,url,assets

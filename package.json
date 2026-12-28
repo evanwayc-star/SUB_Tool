@@ -1,6 +1,6 @@
 {
   "name": "sub-tool",
-  "version": "10.3.14",
+  "version": "10.3.15",
   "description": "SUB Tool 上字幕工具",
   "author": "Evan",
   "repository": "evanwayc-star/SUB_Tool",
@@ -212,12 +212,6 @@
       "target": [
         {
           "target": "dmg",
-          "arch": [
-            "arm64"
-          ]
-        },
-        {
-          "target": "zip",
           "arch": [
             "arm64"
           ]

@@ -99,7 +99,6 @@ function verifyMacosBundle(options = {}) {
 
   const appPath = path.join(releaseDir, 'mac-arm64', 'SUB Tool.app');
   const dmgPath = path.join(releaseDir, `SUB Tool-${version}-mac-arm64.dmg`);
-  const zipPath = path.join(releaseDir, `SUB Tool-${version}-mac-arm64.zip`);
   const asarPath = path.join(appPath, 'Contents', 'Resources', 'app.asar');
   const unpackedDir = path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked');
   const cardVisionDir = path.join(appPath, 'Contents', 'Resources', 'card-vision');
@@ -108,7 +107,6 @@ function verifyMacosBundle(options = {}) {
   const failures = [];
   if (!fs.existsSync(appPath)) failures.push(`找不到封裝 App：${appPath}`);
   if (!fs.existsSync(dmgPath)) failures.push(`找不到 DMG：${dmgPath}`);
-  if (!fs.existsSync(zipPath)) failures.push(`找不到 ZIP：${zipPath}`);
 
   let asarVersion = null;
   let distHtmlMatch = false;
@@ -179,20 +177,18 @@ function verifyMacosBundle(options = {}) {
   }
 
   const artifacts = {};
-  for (const [key, filePath] of [['dmg', dmgPath], ['zip', zipPath]]) {
-    if (fs.existsSync(filePath)) {
-      const stat = fs.statSync(filePath);
-      if (stat.size <= 0) failures.push(`${path.basename(filePath)} 檔案大小為 0`);
-      artifacts[key] = {
-        path: filePath,
-        name: path.basename(filePath),
-        size: stat.size,
-        sha256: sha256File(filePath),
-      };
-    }
+  if (fs.existsSync(dmgPath)) {
+    const stat = fs.statSync(dmgPath);
+    if (stat.size <= 0) failures.push(`${path.basename(dmgPath)} 檔案大小為 0`);
+    artifacts.dmg = {
+      path: dmgPath,
+      name: path.basename(dmgPath),
+      size: stat.size,
+      sha256: sha256File(dmgPath),
+    };
   }
 
-  const uploadCommand = `gh release upload "v${version}" "release/SUB Tool-${version}-mac-arm64.dmg" "release/SUB Tool-${version}-mac-arm64.zip"`;
+  const uploadCommand = `gh release upload "v${version}" "release/SUB Tool-${version}-mac-arm64.dmg"`;
 
   return {
     ok: failures.length === 0,

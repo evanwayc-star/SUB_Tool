@@ -34,6 +34,7 @@ import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
 import {
   buildSubtitleGroups,
   findSubtitleGroupByIndices,
+  isSubtitleTrackPreviewVisible,
   resolveSubtitleTrackMeta,
   selectAudioStreamsForLanguage,
   shouldShowTimelineSubtitleGroups,
@@ -1422,14 +1423,15 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       if (groups.length < 2) return;
       if (!list.count()) list.add();
       const projectStreams = data.audioProject?.exportLayout?.streams || [];
-      // 若目前只有 1 列未自訂字幕的預設列，直接以該列展開為 N 語列；否則追加在後方
       const replaceSingleDefault = list.count() === 1 && !Array.isArray(list.get(0)?.subtitleSelection) && list.get(0)?.subtitleSelection !== 'none';
       const startOffset = replaceSingleDefault ? 0 : list.count();
+      const templateIdx = replaceSingleDefault ? 0 : list.count() - 1;
+      const copiesToAdd = replaceSingleDefault ? groups.length - 1 : groups.length;
+      for (let c = 0; c < copiesToAdd; c++) {
+        list.duplicateAt(templateIdx);
+      }
       groups.forEach((grp, gIdx) => {
         const targetIdx = startOffset + gIdx;
-        if (gIdx > 0 || !replaceSingleDefault) {
-          list.duplicateAt(replaceSingleDefault ? gIdx - 1 : list.count() - 1);
-        }
         list.setSubtitleSelection(targetIdx, grp.trackIndices);
         let row = list.get(targetIdx);
         if (row && grp.effectiveAudioLanguage) {
@@ -2001,15 +2003,21 @@ export function toASSFromState(cues, options = {}) {
   const canvas = projectCanvasSize();
   const vww = options.vww ?? assPlayResX(canvas.width, canvas.height);
   const vwh = options.vwh ?? ASS_PLAY_RES.y;
+  const activeTracks = State.tracks.slice(0, State.trackCount);
+  const previewTracks = State.timelineLangTab
+    ? State.tracks.map((t, idx) => (t
+      ? { ...t, visible: idx < State.trackCount && isSubtitleTrackPreviewVisible(activeTracks, idx, State.timelineLangTab) }
+      : t))
+    : State.tracks;
   const backgroundLayouts = options.backgroundLayouts ??
-    measureSubtitleBackgroundLayouts(cues, State.tracks, { vww, vwh });
+    measureSubtitleBackgroundLayouts(cues, previewTracks, { vww, vwh });
   return renderASS(cues, {
     ...options,
     vww,
     vwh,
     backgroundLayouts,
     fps: State.fps,
-    tracks: State.tracks,
+    tracks: previewTracks,
     dropFrame: State.dropFrame,
   });
 }

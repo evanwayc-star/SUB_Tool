@@ -487,18 +487,15 @@ describe('Batch A 深度稽核修復回歸測試', () => {
       expect(checkStep.run).toContain('IS_DRAFT');
       expect(checkStep.run).toContain('IS_PRERELEASE');
       expect(checkStep.run).toContain('^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\\\\.dmg$');
-      expect(checkStep.run).toContain('^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\\\\.zip$');
+      expect(checkStep.run).not.toContain('HAS_ZIP');
 
       // 實證該正則同時命中空白與 GitHub 正規化句點，且絕不誤配舊版或其他附件
       const ver = '10.3.9'.replace(/\./g, '\\.');
       const dmgRe = new RegExp(`^SUB[ .]Tool-${ver}-mac-arm64\\.dmg$`);
-      const zipRe = new RegExp(`^SUB[ .]Tool-${ver}-mac-arm64\\.zip$`);
       expect(dmgRe.test('SUB Tool-10.3.9-mac-arm64.dmg')).toBe(true);
       expect(dmgRe.test('SUB.Tool-10.3.9-mac-arm64.dmg')).toBe(true);
       expect(dmgRe.test('SUB.Tool-10.3.8-mac-arm64.dmg')).toBe(false);
       expect(dmgRe.test('SUB.Tool.Setup.10.3.9.exe')).toBe(false);
-      expect(zipRe.test('SUB Tool-10.3.9-mac-arm64.zip')).toBe(true);
-      expect(zipRe.test('SUB.Tool-10.3.9-mac-arm64.zip')).toBe(true);
 
       const verStep = steps.find(s => s.name?.includes('package-lock.json'));
       expect(verStep).toBeTruthy();

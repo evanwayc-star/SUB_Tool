@@ -9,6 +9,7 @@
 import { $, sublist } from './dom.js';
 import { subtitleListViewport } from './subtitle-list-viewport.js';
 import { State, isSel, trackVisible, cueSuffix, cuesHistorySuffix, setSelection, deselect, pruneSelection } from './state.js';
+import { hasActiveSubtitleTrackInWorkspace, visibleSubtitleTrackIndicesInTab } from './subtitle-groups.js';
 import { escapeHTML, escapeHTMLWithSpaces } from './util.js';
 import { getSubtitleDictionaryMatcher } from './subtitle-dictionary-dialog.js';
 import { secToEncore, snapTimeToFrame } from './time.js';
@@ -141,7 +142,21 @@ function styleFilterInfo(c){
   };
 }
 
+function currentWorkspaceSubtitleTracks(){
+  const list=Array.isArray(State.tracks)?State.tracks:[];
+  return State.trackCount>0 ? list.slice(0, State.trackCount) : list;
+}
+
+function hasSubtitleTrackForCurrentTab(track=State.listTrack){
+  const activeTracks=currentWorkspaceSubtitleTracks();
+  if(!State.timelineLangTab && activeTracks.length===0){
+    return State.cues.some(c=>(c.track||0)===track);
+  }
+  return hasActiveSubtitleTrackInWorkspace(activeTracks, track, State.timelineLangTab);
+}
+
 function filteredSubtitleCues(track=State.listTrack){
+  if(!hasSubtitleTrackForCurrentTab(track)) return [];
   const filter=track===State.listTrack ? $('subStyleFilter')?.value||'' : '';
   return State.cues.filter(c=>{
     if((c.track||0)!==track) return false;
@@ -334,7 +349,9 @@ function updateTlSel(){
 
 const IDENTICAL_GROUP_COLORS=['red','green','blue'];
 function refreshIdenticalGroupMarkers(){
-  const cues=State.cues.filter(c=>(c.track||0)===State.listTrack);
+  const cues=hasSubtitleTrackForCurrentTab(State.listTrack)
+    ? State.cues.filter(c=>(c.track||0)===State.listTrack)
+    : [];
   identicalById=new Map();
   consecutiveIdenticalGroups(cues).forEach((group,index)=>{
     for(const number of group)identicalById.set(cues[number-1].id,{number:index+1,color:IDENTICAL_GROUP_COLORS[index%3]});
@@ -361,7 +378,9 @@ function renderCheckPanel(){
   const checkBadge=$('checkPanelBadge');
   const panelOpen=!!(panel && panel.classList.contains('show'));
   if(!panelOpen && !checkBadge) return;
-  const list=State.cues.filter(c=>(c.track||0)===State.listTrack);
+  const list=hasSubtitleTrackForCurrentTab(State.listTrack)
+    ? State.cues.filter(c=>(c.track||0)===State.listTrack)
+    : [];
   const lenEl=$('cpLenInput');
   const previousLimit=_checkLenLimit;
   _checkLenLimit = lenEl ? (parseInt(lenEl.value)||0) : 0;
@@ -580,33 +599,46 @@ function renderSubList(){
   clearPresetNameCache();
   
   const filterEl = $('subStyleFilter');
-  const allList = State.cues.filter(c=>(c.track||0)===State.listTrack);
+  const hasTabTrack = hasSubtitleTrackForCurrentTab(State.listTrack);
+  const allList = hasTabTrack ? State.cues.filter(c=>(c.track||0)===State.listTrack) : [];
   
   if (filterEl) {
     updateStyleFilterOptions(allList);
+    filterEl.disabled = !hasTabTrack;
   }
 
-  const list = filteredSubtitleCues();
+  const list = hasTabTrack ? filteredSubtitleCues() : [];
   trackIndices = new Map(allList.map((cue,i)=>[cue.id,i]));
   rowOverlaps = detectOverlaps(allList.filter(c=>c.timed!==false), 0.001);
   viewport.setCues(list);
   refreshIdenticalGroupMarkers();
   if(!list.includes(expandedStyleCue)) expandedStyleCue=null;
-  $('subCount').textContent=`共 ${list.length} 句` + (allList.length !== list.length ? ` / ${allList.length} 句` : '');
+  $('subCount').textContent = hasTabTrack
+    ? (`共 ${list.length} 句` + (allList.length !== list.length ? ` / ${allList.length} 句` : ''))
+    : '無字幕軌';
   const jumpEl=$('subJumpInput');
   if(jumpEl){
     jumpEl.max=String(Math.max(1,allList.length));
-    jumpEl.disabled=allList.length===0;
-    if(allList.length===0){ jumpEl.value=''; jumpEl.classList.remove('out-of-range'); }
+    jumpEl.disabled=!hasTabTrack || allList.length===0;
+    if(!hasTabTrack || allList.length===0){ jumpEl.value=''; jumpEl.classList.remove('out-of-range'); }
   }
   paintSubtitleWindow(true);
   if(list.length===0){
-    const title=allList.length?'沒有符合樣式的字幕':State.tracks.length?'此字幕軌尚無字幕':'尚無字幕';
-    const nextStep=allList.length
+    const noSubInTab = !hasTabTrack;
+    const title = allList.length
+      ? '沒有符合樣式的字幕'
+      : noSubInTab
+        ? '尚無字幕'
+        : '此字幕軌尚無字幕';
+    const nextStep = allList.length
       ? `改選上方「所有樣式」，即可顯示此軌的 ${allList.length} 句字幕。`
-      : State.tracks[State.listTrack]?.locked
-        ? '此字幕軌已鎖定。請先在時間軸解鎖，再新增字幕。'
-        : '匯入字幕檔，或點上方新增空白按鈕在播放點新增字幕。';
+      : noSubInTab
+        ? (State.timelineLangTab
+          ? '此分頁目前沒有字幕軌；如需上字幕，可點下方時間軸的「＋ 字幕軌」。'
+          : '匯入字幕檔，或點上方新增空白按鈕在播放點新增字幕。')
+        : State.tracks[State.listTrack]?.locked
+          ? '此字幕軌已鎖定。請先在時間軸解鎖，再新增字幕。'
+          : '匯入字幕檔，或點上方新增空白按鈕在播放點新增字幕。';
     sublist.innerHTML=`<div class="empty"><strong>${title}</strong><p>${nextStep}</p></div>`;
   }
   renderCheckPanel();
@@ -1000,6 +1032,71 @@ function refreshSelectionUI(opts={}){
   emit('render:trackStyle'); 
 }
 
+function syncSubListToTime(targetTime, { selectActive = true } = {}) {
+  const t = Number.isFinite(Number(targetTime)) ? Math.max(0, Number(targetTime)) : 0;
+  if (!hasSubtitleTrackForCurrentTab(State.listTrack)) {
+    setSelection({ kind: 'sub', ids: [] });
+    renderSubList();
+    if (sublist) {
+      refreshSelectionUI({ preventScroll: true });
+      sublist.querySelectorAll('.sub-row.active').forEach(r => r.classList.remove('active'));
+      sublist.scrollTop = 0;
+    }
+    return { activeCue: null, nearestCue: null, trackIndex: State.listTrack };
+  }
+  const timed = State.cues
+    .filter(c => (c.track || 0) === State.listTrack && c.timed !== false)
+    .sort((a, b) => (a.start - b.start) || (a.end - b.end));
+  const activeCue = timed.find(c => t >= c.start - 1e-4 && t <= c.end + 1e-4) || null;
+  const nearestCue = activeCue || timed.find(c => c.start >= t) || timed.at(-1) || null;
+  const filter = $('subStyleFilter');
+  if (filter?.value && nearestCue) {
+    filter.value = '';
+  }
+  if (activeCue && selectActive) {
+    setSelection({ kind: 'sub', ids: [activeCue.id], primary: activeCue.id });
+    renderSubList();
+    if (!sublist) return { activeCue, nearestCue, trackIndex: State.listTrack };
+    subtitleRow(activeCue.id);
+    refreshSelectionUI({ revealBlock: 'center' });
+    sublist.querySelectorAll('.sub-row').forEach(r => {
+      r.classList.toggle('active', !State.subMode && r.dataset.id === String(activeCue.id));
+    });
+    return { activeCue, nearestCue, trackIndex: State.listTrack };
+  }
+
+  setSelection({ kind: 'sub', ids: [] });
+  renderSubList();
+  if (!sublist) return { activeCue: null, nearestCue, trackIndex: State.listTrack };
+  refreshSelectionUI({ preventScroll: true });
+  sublist.querySelectorAll('.sub-row.active').forEach(r => r.classList.remove('active'));
+  if (nearestCue) {
+    const revealSeq = ++_selectionRevealSeq;
+    const targetId = String(nearestCue.id);
+    const revealNearest = () => {
+      if (_selectionRevealSeq !== revealSeq) return;
+      const row = subtitleRow(targetId);
+      row?.scrollIntoView?.({ block: 'center' });
+    };
+    revealNearest();
+    let remaining = 6;
+    const reconcile = () => {
+      if (_selectionRevealSeq !== revealSeq) return;
+      const row = sublist.querySelector(`.sub-row[data-id="${targetId}"]`);
+      if (!row) return;
+      const box = row.getBoundingClientRect();
+      const vp = sublist.getBoundingClientRect();
+      const fits = box.top >= vp.top - 1 && (box.height > vp.height || box.bottom <= vp.bottom + 1);
+      if (remaining === 6 || !fits) revealNearest();
+      if (--remaining > 0) requestAnimationFrame(reconcile);
+    };
+    requestAnimationFrame(reconcile);
+  } else {
+    sublist.scrollTop = 0;
+  }
+  return { activeCue: null, nearestCue, trackIndex: State.listTrack };
+}
+
 const _splittingTextEditors=new WeakSet();
 
 const textEditors=new Map();
@@ -1375,7 +1472,7 @@ function applyTrackStylePlan(track, cues, desiredStyle, preserveKeys = []) {
 
 export { 
   subtitleRow, refreshSearchHighlights,
-  renderSubList, renderCheckPanel, renderSubRow, filteredSubtitleCues, selectCue, selectCueSingle, jumpToSubtitleNumber, bindSubtitleJumpInput, commitCueTimeEdit, refreshSelectionUI, updateTlSel, formatSubSelectionText, formatSubSelectionHTML,
+  renderSubList, renderCheckPanel, renderSubRow, filteredSubtitleCues, selectCue, selectCueSingle, syncSubListToTime, jumpToSubtitleNumber, bindSubtitleJumpInput, commitCueTimeEdit, refreshSelectionUI, updateTlSel, formatSubSelectionText, formatSubSelectionHTML,
   addCue, addCueRelative, deleteSelectedWithPrompt as deleteSelected, deleteSelectedWithPrompt, deleteCue, clearSelectedCuesTime, sortCues, shiftTextsDown, shiftTextsUp,
   enterSwapMode, cancelSwapMode, swapAdjacentCues, mergeAdjacentCues, trimTrackSpaces,
   searchUpdate, searchNav, searchReplace, updateSearchCount, searchSelectAll, openInlineTimeEdit, refreshStyleSummaries,

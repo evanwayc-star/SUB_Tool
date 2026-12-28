@@ -163,10 +163,9 @@ describe('Windows 安裝檔設定', () => {
 });
 
 describe('Apple Silicon 安裝檔設定', () => {
-  it('同時產生 arm64 DMG 與 ZIP，供本機安裝驗收', () => {
+  it('僅產生單一 arm64 DMG 安裝映像，與 Windows 單一安裝檔一致', () => {
     expect(packageJson.build.mac.target).toEqual([
       { target: 'dmg', arch: ['arm64'] },
-      { target: 'zip', arch: ['arm64'] },
     ]);
     expect(packageJson.build.mac.category).toBe('public.app-category.video');
   });

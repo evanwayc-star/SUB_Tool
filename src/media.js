@@ -35,7 +35,7 @@ import { createNativeAudioMeterClient } from './native-audio-meter.js';
 import { createPreviewSourceSession, isNetworkPreviewPath } from './preview-source-session.js';
 import { projectCanvasSize } from './project-canvas.js';
 import { intakeCacheLabel, intakeErrorSummary, MediaIntakeJobs } from './media-intake-jobs.js';
-import { MediaAudioRouter, AudioPipeline } from './audio-routing-engine.js';
+import { MediaAudioRouter, AudioPipeline, allocateIndependentExternalAudioTrack } from './audio-routing-engine.js';
 import { destroyScrubber } from './audio-engine.js';
 import { State, DESK, snapFps, newVideoTrack, ensureVideoTrackCount, resetVideoTracks, ensureAudioSourceMap, deselect, saveConfig } from './state.js';
 import { setStatus, setMediaProcessingStatus, showToast, openModal, closeModal, renderCurrentTimecode } from './ui.js';
@@ -1102,11 +1102,15 @@ const Media = {
   /* 外部音檔的持久（本次專案工作階段）來源描述。audioSrc 是播放群組鍵，
      audioSourceId 則永遠不依檔名或 runtime track id 推導，避免同名檔彼此覆蓋路由。 */
   createExternalAudioSource(details={}){
+    const hadExistingSourceMap=Boolean(details.audioSourceId && State.audioProject?.sourceMaps?.[details.audioSourceId]);
     const asset=this.externalAudio.add(details);
     const fallbackCount=Math.max(0,Math.floor(Number(details.fallbackCount)||0));
     // Inherit before sourceRegistered publishes the new asset to routing editors.
     // The intent is runtime-only; the asset's serialized map holds the result.
     AudioPipeline.registerSource(asset,asset.descriptors,fallbackCount,{copyFromSourceId:details._routingSourceId,streams:details.probedStreams});
+    if(details.independentImport && !details._restore && !details._routingSourceId && !hadExistingSourceMap){
+      allocateIndependentExternalAudioTrack(State.audioProject, asset.audioSourceId, { sourceName: asset.name });
+    }
     this.recomputeTimelineDuration();
     return asset;
   },
@@ -1507,7 +1511,8 @@ const Media = {
         // 一旦走過此保底路徑，之後切割／專案重開都不要再讀原始影片容器。
         preferCache:true,
         descriptors,
-        fallbackCount:channels.length
+        fallbackCount:channels.length,
+        independentImport:!restoredSource,
       });
       this.updateExternalAudioSourceDuration(asset,duration);
       const ready=await this._replaceExternalTracksWithCached(asset,channels,descriptors,version,owns);
@@ -1759,6 +1764,7 @@ const Media = {
         ...audioLimiterSnapshot(restoredSource),
         descriptors:restoredSource?.descriptors,
         fallbackCount:chCount,
+        independentImport:!restoredSource,
         file
       });
       asset._objectURL=url;
@@ -1779,7 +1785,7 @@ const Media = {
       } else Wave.prepareLiveSource(asset,sourceDuration);
       if(!Wave.peaks && Seq.primary()) Wave.initLive();
       setStatus('音軌已加入','ok');
-      notifyAudioTracks();
+      notifyAudioTracks(); emit('media:timeline');
       if(this.playing) this.startElementSources(this.vTime());
       if(!(restoredSource?._restore)&&!(restoredSource?._internalSplit)) emit('history:record','加入音訊：'+asset.name);
       return asset;
@@ -1854,7 +1860,8 @@ const Media = {
         ...audioLimiterSnapshot(restoredSource),
         descriptors:probedDescriptors.length?probedDescriptors:restoredSource?.descriptors,
         probedStreams:Array.isArray(info?.audio)&&info.audio.length?info.audio:undefined,
-        fallbackCount:chCount
+        fallbackCount:chCount,
+        independentImport:!restoredSource,
       });
       this.updateExternalAudioSourceDuration(asset,sourceDuration);
       // <audio> 直接播放時通常只提供第一條 stream；先以它快速出聲，背景 cache 完成後
@@ -1873,7 +1880,7 @@ const Media = {
       }
       this.usingWebAudio=true; this.syncMuteState();
       this.recomputeTimelineDuration();
-      notifyAudioTracks();
+      notifyAudioTracks(); emit('media:timeline');
       if(this.playing) this.startElementSources(this.vTime());
       if(!(restoredSource?._restore)&&!(restoredSource?._internalSplit)) emit('history:record','加入音訊：'+asset.name);
       setStatus('音軌已加入','ok');

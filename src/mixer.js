@@ -392,10 +392,33 @@ function renderMonitorBar(){
         const cluster = document.createElement('span');
         cluster.className = 'mx-mon-lang-grp';
         cluster.style.setProperty('--lang-color', bucket.color || '#38bdf8');
-        const tag = document.createElement('span');
+        const tag = document.createElement('button');
+        tag.type = 'button';
         tag.className = 'mx-mon-lang-tag';
         tag.textContent = bucket.shortLabel || bucket.label;
-        tag.title = `發音語言：${bucket.label}`;
+        tag.title = `點選監聽「${bucket.label}」；按住 Ctrl 點選可整類增加／取消疊聽`;
+        tag.onclick = (e) => {
+          const bucketIds = bucket.items.map(g => String(g.id || '')).filter(Boolean);
+          if(!bucketIds.length) return;
+          const cur = ensureProjectMonitor();
+          const busesList = projectBuses();
+          if(e.ctrlKey || e.metaKey){
+            const next = new Set(cur.mode === 'group' ? cur.groupIds : groups.map(g => String(g.id)));
+            const allSelected = bucketIds.every(gid => next.has(gid));
+            if(allSelected && next.size > bucketIds.length){
+              bucketIds.forEach(gid => next.delete(gid));
+            }else{
+              bucketIds.forEach(gid => next.add(gid));
+            }
+            State.audioProject.monitor = normalizeMonitorState({ ...cur, mode: 'group', groupIds: [...next] }, groups);
+            pruneSoloForMonitor(State.audioProject.monitor, groups, busesList);
+            showToast(`疊聽類別：${bucket.label}`);
+            notifyMonitorChange('group', State.audioProject.monitor);
+          }else{
+            const preferred = bucket.items.find(g => !String(g.role || '').endsWith('ME') && g.role !== 'HI' && g.role !== 'VI-N') || bucket.items[0];
+            if(preferred?.id) selectMonitorGroup(String(preferred.id), { toggleLayer: false });
+          }
+        };
         cluster.appendChild(tag);
         seg.appendChild(cluster);
         host = cluster;
@@ -410,7 +433,7 @@ function renderMonitorBar(){
         btn.className = `mini mx-mon-pill${monitor.mode === 'group' && selectedIds.has(id) ? ' active' : ''}${monitor.mode === 'all' ? ' is-all' : ''}${group.muted ? ' is-muted' : ''}`;
         btn.dataset.monitorGroupId = id;
         btn.setAttribute('aria-pressed', String(isSelected));
-        btn.title = `${name}（點選切換監聽；Ctrl+點選可多組疊聽）`;
+        btn.title = `${name}（點選切換監聽；Ctrl+點選可增加多組疊聽）`;
         const dotColor = langInfo?.color || '#f59e0b';
         btn.innerHTML = `<span class="mx-mon-dot" style="background:${dotColor}" aria-hidden="true"></span><span>${escapeHTML(name)}</span>`;
         btn.onclick = (e) => {
@@ -435,6 +458,13 @@ function renderMonitorBar(){
     };
     seg.appendChild(allBtn);
     pillsWrap.appendChild(seg);
+    if(groups.length > 1){
+      const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+      const ctrlTip = document.createElement('span');
+      ctrlTip.className = 'mx-mon-ctrl-tip';
+      ctrlTip.innerHTML = `按住 <kbd>${isMac ? '⌘' : 'Ctrl'}</kbd> 點選可增加監聽類別`;
+      pillsWrap.appendChild(ctrlTip);
+    }
   }else{
     const hint = document.createElement('span');
     hint.className = 'mx-mon-hint';
@@ -920,6 +950,78 @@ function collectMixerSourceAlerts() {
   return { unrouted, stacked };
 }
 
+function unmuteAudioSourceById(sourceId) {
+  const sid = String(sourceId || '').trim();
+  if (!sid) return false;
+  let changed = false;
+  let extChanged = false;
+  const externals = typeof Media?.externalAudio?.list === 'function' ? Media.externalAudio.list() : [];
+  for (const asset of (Array.isArray(externals) ? externals : [])) {
+    if (!asset) continue;
+    const aid = asset.audioSourceId || asset.audioSrc || asset.id;
+    if (aid === sid && asset.enabled === false) {
+      if (typeof Media.externalAudio?.setEnabled === 'function') {
+        Media.externalAudio.setEnabled(asset.id, true);
+      } else {
+        asset.enabled = true;
+      }
+      extChanged = true;
+      changed = true;
+    }
+  }
+  const clips = (Array.isArray(State.clips) ? State.clips : []).filter(c => {
+    if (!c || c.audioDetached || c.type === 'image') return false;
+    const cid = c.audioSourceId || c.audioSrc || (c.primary ? 'video' : ('clip:' + c.id));
+    return cid === sid;
+  });
+  const runtimeSrcIds = new Set(clips.map(c => c.audioSrc || (c.primary ? 'video' : `clip:${c.id}`)).filter(Boolean));
+  for (const clip of clips) {
+    if (clip.muted) { clip.muted = false; changed = true; }
+  }
+  for (const tr of (Array.isArray(Media?.tracks) ? Media.tracks : [])) {
+    if (!tr) continue;
+    if (tr.audioSourceId === sid || runtimeSrcIds.has(tr.source || 'video')) {
+      if (tr.muted) { tr.muted = false; changed = true; }
+    }
+  }
+  if (extChanged) {
+    Media.recomputeTimelineDuration?.();
+    Media.syncMuteState?.();
+    Media.invalidateExternalActivity?.();
+  }
+  return changed;
+}
+
+function isAudioSourceMutedById(sourceId) {
+  const sid = String(sourceId || '').trim();
+  if (!sid) return false;
+  const externals = typeof Media?.externalAudio?.list === 'function' ? Media.externalAudio.list() : [];
+  const extHits = (Array.isArray(externals) ? externals : []).filter(a => a && (a.audioSourceId || a.audioSrc || a.id) === sid);
+  if (extHits.length) return extHits.every(a => a.enabled === false);
+  const clips = (Array.isArray(State.clips) ? State.clips : []).filter(c => {
+    if (!c || c.audioDetached || c.type === 'image') return false;
+    return (c.audioSourceId || c.audioSrc || (c.primary ? 'video' : ('clip:' + c.id))) === sid;
+  });
+  if (!clips.length) return false;
+  if (clips.every(c => c.muted)) return true;
+  const runtimeSrc = clips[0].audioSrc || (clips[0].primary ? 'video' : `clip:${clips[0].id}`);
+  try { return Boolean(runtimeSrc && typeof Media?.sourceMuted === 'function' && Media.sourceMuted(runtimeSrc)); }
+  catch (_) { return false; }
+}
+
+function groupFeederSourceIds(group) {
+  const busSet = new Set((group?.busIds || []).map(String));
+  if (!busSet.size) return [];
+  const feeders = [];
+  for (const [sid, map] of Object.entries(State.audioProject?.sourceMaps || {})) {
+    const feeds = (map?.channels || []).some(r =>
+      r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.some(b => busSet.has(String(b)))
+    );
+    if (feeds) feeders.push(sid);
+  }
+  return feeders;
+}
+
 function separateStackedSourceToNewTracks(item) {
   if (!item?.sourceId || !State.audioProject) return false;
   const adapter = AudioRoutingModel.createProjectAdapter(State.audioProject);
@@ -933,6 +1035,7 @@ function separateStackedSourceToNewTracks(item) {
     return false;
   }
   State.audioProject = adapter.current();
+  unmuteAudioSourceById(item.sourceId);
   Media.applyGains();
   emit('audio:busChanged', { busId: null, field: 'structure', value: State.audioProject.buses.length });
   emit('history:record', `獨立建立專案音軌：${item.displayName || item.name}`);
@@ -1183,6 +1286,11 @@ function renderMixer(){
 
       const head = document.createElement('div');
       head.className = 'mx-group-head';
+      const feederIds = groupFeederSourceIds(group);
+      const allFeedersMuted = feederIds.length > 0 && feederIds.every(isAudioSourceMutedById);
+      const isGroupMuted = !!group.muted || (members.length > 0 && members.every(m => !!m.bus.muted)) || allFeedersMuted;
+      if (allFeedersMuted) section.classList.add('is-muted');
+      const isGroupSolo = !!group.solo || members.some(m => !!m.bus.solo);
       head.innerHTML =
         `<div class="mx-grp-info">` +
           `<button type="button" class="mx-grp-collapse" title="${group.collapsed ? '展開群組逐軌推子' : '摺疊群組'}" aria-expanded="${!group.collapsed}">${group.collapsed ? '▸' : '▾'}</button>` +
@@ -1192,8 +1300,8 @@ function renderMixer(){
         `</div>` +
         `<div class="mx-grp-actions">` +
           `<span class="mx-grp-ms">` +
-            `<button type="button" class="mx-btn mx-grp-mute ${group.muted ? 'on' : ''}" aria-pressed="${!!group.muted}" title="${group.muted ? '取消靜音群組' : '靜音群組'} ${escapeHTML(name)}（同時套用至匯出）">M</button>` +
-            (showGroupSolo ? `<button type="button" class="mx-btn mx-grp-solo ${group.solo ? 'on' : ''}" aria-pressed="${!!group.solo}" title="${group.solo ? '取消獨奏群組' : '獨奏群組'} ${escapeHTML(name)}">S</button>` : '') +
+            `<button type="button" class="mx-btn mx-grp-mute ${isGroupMuted ? 'on' : ''}" aria-pressed="${!!isGroupMuted}" title="${isGroupMuted ? '取消靜音群組' : '靜音群組'} ${escapeHTML(name)}（同時套用至匯出）">M</button>` +
+            (showGroupSolo ? `<button type="button" class="mx-btn mx-grp-solo ${isGroupSolo ? 'on' : ''}" aria-pressed="${!!isGroupSolo}" title="${isGroupSolo ? '取消獨奏群組' : '獨奏群組'} ${escapeHTML(name)}">S</button>` : '') +
           `</span>` +
           `<button type="button" class="mx-grp-vol" aria-label="${escapeHTML(name)} 群組音量 ${gDb}" title="點擊輸入群組目標 dB；滾輪微調 ±0.5 dB；雙擊歸零 (0.0 dB)">${gDb}</button>` +
         `</div>`;
@@ -1210,19 +1318,26 @@ function renderMixer(){
         };
       }
       head.querySelector('.mx-grp-mute').onclick = () => {
-        group.muted = !group.muted;
-        notifyBusChange(null, 'groupMuted', { groupId: gid, muted: group.muted });
-        emit('history:record', `${group.muted ? '靜音群組' : '取消靜音群組'}：${name}`);
-        showToast(group.muted ? `${name} 已靜音` : `${name} 已取消靜音`);
+        const next = !isGroupMuted;
+        group.muted = next;
+        if (!next) {
+          for (const m of members) m.bus.muted = false;
+          for (const sid of feederIds) unmuteAudioSourceById(sid);
+        }
+        notifyBusChange(null, 'groupMuted', { groupId: gid, muted: next });
+        emit('history:record', `${next ? '靜音群組' : '取消靜音群組'}：${name}`);
+        showToast(next ? `${name} 已靜音` : `${name} 已取消靜音`);
         refreshBusViews();
       };
       const grpSoloBtn = head.querySelector('.mx-grp-solo');
       if (grpSoloBtn) {
         grpSoloBtn.onclick = () => {
-          group.solo = !group.solo;
-          notifyBusChange(null, 'groupSolo', { groupId: gid, solo: group.solo });
-          emit('history:record', `${group.solo ? '獨奏群組' : '取消獨奏群組'}：${name}`);
-          showToast(group.solo ? `${name} 已開啟群組獨奏` : `${name} 已取消群組獨奏`);
+          const next = !isGroupSolo;
+          group.solo = next;
+          if (!next) for (const m of members) m.bus.solo = false;
+          notifyBusChange(null, 'groupSolo', { groupId: gid, solo: next });
+          emit('history:record', `${next ? '獨奏群組' : '取消獨奏群組'}：${name}`);
+          showToast(next ? `${name} 已開啟群組獨奏` : `${name} 已取消群組獨奏`);
           refreshBusViews();
         };
       }

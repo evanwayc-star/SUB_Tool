@@ -76,7 +76,6 @@ describe('Apple Silicon Mac 封裝驗收腳本（verify-macos-bundle.js）', () 
     writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version }), 'utf8');
     writeFileSync(path.join(root, 'dist', 'index.html'), '<html>subtool</html>', 'utf8');
     writeFileSync(path.join(releaseDir, `SUB Tool-${version}-mac-arm64.dmg`), 'fake-dmg-bytes');
-    writeFileSync(path.join(releaseDir, `SUB Tool-${version}-mac-arm64.zip`), 'fake-zip-bytes');
     writeFileSync(path.join(appPath, 'Contents', 'Resources', 'app.asar'), 'fake-asar');
     writeFileSync(path.join(appPath, 'Contents', 'MacOS', 'SUB Tool'), 'arm64-app');
     writeFileSync(path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked', 'electron', 'ffmpeg', 'darwin-arm64', 'ffmpeg'), 'arm64-ffmpeg');
@@ -121,8 +120,8 @@ describe('Apple Silicon Mac 封裝驗收腳本（verify-macos-bundle.js）', () 
       expect(result.codesignOk).toBe(true);
       expect(result.distHtmlMatch).toBe(true);
       expect(result.artifacts.dmg.sha256).toMatch(/^[a-f0-9]{64}$/);
-      expect(result.artifacts.zip.sha256).toMatch(/^[a-f0-9]{64}$/);
-      expect(result.uploadCommand).toBe('gh release upload "v10.3.2" "release/SUB Tool-10.3.2-mac-arm64.dmg" "release/SUB Tool-10.3.2-mac-arm64.zip"');
+      expect(result.artifacts.zip).toBeUndefined();
+      expect(result.uploadCommand).toBe('gh release upload "v10.3.2" "release/SUB Tool-10.3.2-mac-arm64.dmg"');
     } finally {
       rmSync(fixture.root, { recursive: true, force: true });
     }

@@ -85,6 +85,10 @@ beforeEach(() => {
     pxPerSec: 60,
     viewStart: 0,
     vtracksCollapsed: false,
+    timelineTrackFilter: 'all',
+    timelineLangTab: '',
+    timelineSequences: [],
+    activeSequenceId: 'seq1',
     audioProject: createBlankProject(2),
   });
   History.reset();
@@ -181,27 +185,29 @@ describe('時間軸依音訊群組分軌渲染與控制（5.1FM + 2.0FM）', () 
     const [g51, g20] = State.audioProject.exportLayout.streams;
     expect(gutters[0].querySelector('.aggrp-mon-dot').classList.contains('on')).toBe(true);
     expect(gutters[1].querySelector('.aggrp-mon-dot').classList.contains('on')).toBe(false);
-    // 單組監聽 5.1FM 時，時間軸群組列頭不顯示 S 按鈕
+    // 時間軸群組列頭僅保留左方藍色監聽開關與右方鎖頭，不放重複的 M/S 按鈕（混音 M/S 交由音量表）
+    expect(document.querySelectorAll('#tlGutterAtracks .aggrp-mute')).toHaveLength(0);
     expect(document.querySelectorAll('#tlGutterAtracks .aggrp-solo')).toHaveLength(0);
+    expect(document.querySelectorAll('#tlGutterAtracks .agtrack-group .aggrp-lock')).toHaveLength(2);
 
     // 點擊第二軌監聽燈 → 切換監聽至 2.0FM-國語
     gutters[1].querySelector('.aggrp-mon-dot').click();
     expect(State.audioProject.monitor.mode).toBe('group');
     expect(State.audioProject.monitor.groupIds).toEqual([g20.id]);
 
-    // Ctrl+點擊第一軌監聽燈 → 疊聽 2.0FM-國語 + 5.1FM-國語（多組同時監聽才顯示群組 S）
+    // Ctrl+點擊第一軌監聽燈 → 疊聽 2.0FM-國語 + 5.1FM-國語
     Timeline.drawTimeline();
     document.querySelectorAll('#tlGutterAtracks .agtrack-group')[0]
       .querySelector('.aggrp-mon-dot')
       .dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
     expect(State.audioProject.monitor.groupIds).toEqual([g20.id, g51.id]);
 
-    // 群組 Mute / Solo
+    // 專案群組軌亦保留鎖頭可鎖定／解鎖來源素材
     Timeline.drawTimeline();
-    document.querySelectorAll('#tlGutterAtracks .agtrack-group')[0].querySelector('.aggrp-mute').click();
-    expect(g51.muted).toBe(true);
-    document.querySelectorAll('#tlGutterAtracks .agtrack-group')[1].querySelector('.aggrp-solo').click();
-    expect(g20.solo).toBe(true);
+    document.querySelectorAll('#tlGutterAtracks .agtrack-group')[0].querySelector('.aggrp-lock').click();
+    expect(State.clips[0].locked).toBe(true);
+    document.querySelectorAll('#tlGutterAtracks .agtrack-group')[0].querySelector('.aggrp-lock').click();
+    expect(State.clips[0].locked).toBe(false);
 
     // 展開第一軌（5.1FM-國語）→ 顯示 A1..A6 專案聲道並可單軌 M/S
     Timeline.drawTimeline();
@@ -235,7 +241,8 @@ describe('時間軸依音訊群組分軌渲染與控制（5.1FM + 2.0FM）', () 
     Timeline.drawTimeline();
     expect(document.querySelectorAll('#tlGutterAtracks .agtrack-group')).toHaveLength(2);
 
-    // 新增第 3 條空專案群組 2.0ME (A9–A10) → 時間軸顯示第 3 條待命音軌列
+    // 新增第 3 條空專案群組 2.0ME (A9–A10)：未配素材的空專案群組留由「專案音軌設定」管理，
+    // 不在時間軸音軌列長出空軌或黃色專案配置鈕，避免與單檔藍色素材配線混淆
     const adapter3 = AudioRoutingModel.createProjectAdapter(State.audioProject);
     adapter3.setBusCount(10);
     const cur = adapter3.current();
@@ -245,15 +252,12 @@ describe('時間軸依音訊群組分軌渲染與控制（5.1FM + 2.0FM）', () 
     ]);
     State.audioProject = adapter3.current();
     Timeline.drawTimeline();
-    const threeGutters = [...document.querySelectorAll('#tlGutterAtracks .agtrack-group')];
-    expect(threeGutters).toHaveLength(3);
-    expect(threeGutters[0].classList.contains('is-project-group')).toBe(true);
-    expect(threeGutters[0].querySelector('.audio-config-btn').classList.contains('is-source')).toBe(true);
-    expect(threeGutters[2].classList.contains('is-project-group')).toBe(true);
-    expect(threeGutters[2].querySelector('.audio-config-btn').classList.contains('is-project')).toBe(true);
-    expect(threeGutters[2].querySelector('.aggrp-name').textContent).toBe('2.0ME');
-    expect(threeGutters[2].querySelector('.aggrp-range').textContent).toBe('A9–A10');
-    expect(document.querySelectorAll('#tlAtracks .audio-group-empty-hint')).toHaveLength(1);
+    const visibleGutters = [...document.querySelectorAll('#tlGutterAtracks .agtrack-group')];
+    expect(visibleGutters).toHaveLength(2);
+    expect(visibleGutters.every(g => g.querySelector('.audio-config-btn').classList.contains('is-source'))).toBe(true);
+    expect(document.querySelectorAll('#tlGutterAtracks .audio-config-btn.is-project')).toHaveLength(0);
+    expect(document.querySelectorAll('#tlAtracks .audio-group-empty-hint')).toHaveLength(0);
+    expect(State.audioProject.exportLayout.streams.map(s => s.name)).toContain('2.0ME');
   });
 
   it('群組專用波形合成為 5.1FM 與 2.0FM 各自產出對應聲道範圍的包絡並維持快取參考穩定', () => {
@@ -327,5 +331,266 @@ describe('時間軸依音訊群組分軌渲染與控制（5.1FM + 2.0FM）', () 
     expect(document.querySelectorAll('#tlGutterAtracks .agtrack-group')).toHaveLength(0);
     expect(document.querySelectorAll('#tlGutterAtracks .agtrack.has-vocal-control')).toHaveLength(1);
     expect(document.querySelectorAll('#tlAtracks .audio-clip-block')).toHaveLength(1);
+  });
+
+  it('多語言時間軸分頁：切換語言同步篩選音軌（保留 M&E）與字幕軌、切換監聽、維持當下播放時間碼並定位字幕列表且不計入 History', async () => {
+    const clip = {
+      id: 'clip-multilang',
+      name: 'Feature_24fps_20FM+20ME+20FM.mov',
+      path: 'C:/Feature_24fps_20FM+20ME+20FM.mov',
+      audioSourceId: 'src-multilang',
+      audioSrc: 'video',
+      dur: 3600,
+      in: 0,
+      out: 3600,
+      offset: 0,
+      vtrack: 0,
+      primary: true,
+    };
+    const channels = Array.from({ length: 6 }, (_, ch) => ({ sourceStream: 0, sourceChannel: ch }));
+    const project = registerAudioSource(createBlankProject(6), 'src-multilang', channels);
+    const bid = idx => project.buses[idx].id;
+    project.exportLayout = {
+      streams: [
+        { id: 'out-eng', name: '2.0FM-英語', role: '2.0FM', language: 'eng', layout: 'stereo', busIds: [bid(0), bid(1)] },
+        { id: 'out-me', name: '2.0ME', role: '2.0ME', language: 'zxx', layout: 'stereo', busIds: [bid(2), bid(3)] },
+        { id: 'out-cmn', name: '2.0FM-國語', role: '2.0FM', language: 'cmn', layout: 'stereo', busIds: [bid(4), bid(5)] },
+      ],
+    };
+    project.monitor = { mode: 'all', groupIds: [], lfeEnabled: true, monoCheck: false, followSubtitleLanguage: true };
+
+    State.fps = 24;
+    State.duration = 3600;
+    State.clips = [clip];
+    State.audioProject = project;
+    // 模擬先前對 CH_國語 按過「只看」，導致 CH_英語 visible 為 false
+    State.tracks = [
+      { name: 'CH_英語-01', visible: false, locked: false },
+      { name: 'CH_英語-02', visible: false, locked: false },
+      { name: 'CH_國語-01', visible: true, locked: false },
+      { name: 'CH_國語-02', visible: true, locked: false },
+    ];
+    State.trackCount = 4;
+    State.listTrack = 2;
+    State.cues = [
+      { id: 'eng-early', track: 0, start: 10, end: 14, timed: true, text: 'Early English' },
+      { id: 'eng-at-42m', track: 0, start: 2530, end: 2535, timed: true, text: 'Welcome to Sometimes (42:12)' },
+      { id: 'cmn-early', track: 2, start: 10, end: 14, timed: true, text: '前段國語' },
+      { id: 'cmn-at-42m', track: 2, start: 2530, end: 2535, timed: true, text: '歡迎來到有時之國（42:12）' },
+    ];
+    History.reset();
+
+    const playheadSec = 42 * 60 + 12 + 6 / 24; // 00:42:12:06
+    const displaySpy = vi.spyOn(Media, 'displayTime').mockReturnValue(playheadSec);
+    Media.seek.mockClear();
+
+    Timeline.drawTimeline();
+    const bar = document.getElementById('tlLangTabsBar');
+    expect(bar.hidden).toBe(false);
+    const tabs = [...document.querySelectorAll('#tlLangTabs button[role="tab"]')];
+    expect(tabs.map(b => b.dataset.langTab)).toEqual(['', 'eng', 'cmn', 'zxx']);
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+
+    // 點擊「英語」分頁：時間碼保持 00:42:12:06、不觸發 Media.seek、不改動 State.tracks[i].visible、不寫入 History
+    tabs[1].click();
+    expect(State.timelineLangTab).toBe('eng');
+    expect(Media.seek).not.toHaveBeenCalled();
+    expect(History.stack).toHaveLength(1);
+    expect(State.tracks[0].visible).toBe(false);
+
+    // 時間軸音軌僅顯示「英語」（M&E 獨立為專屬分頁，不再混入語音分頁）；字幕軌僅顯示 CH_英語-01/02 且自動預覽可見
+    expect([...document.querySelectorAll('#tlGutterAtracks .agtrack-group .aggrp-name')].map(n => n.textContent)).toEqual([
+      '2.0FM-英語',
+    ]);
+    expect([...document.querySelectorAll('#tlGutterTracks .tl-gtrack .gname')].map(n => n.textContent)).toEqual([
+      'CH_英語-01',
+      'CH_英語-02',
+    ]);
+    expect([...document.querySelectorAll('#tlGutterTracks .tl-gtrack')].every(el => !el.classList.contains('hidden-tk'))).toBe(true);
+
+    // 監聽自動切換至 2.0FM-英語，字幕列表自動切換至 CH_英語-01 並選中 00:42:12:06 當下的對白句
+    expect(State.audioProject.monitor.mode).toBe('group');
+    expect(State.audioProject.monitor.groupIds).toEqual(['out-eng']);
+    expect(State.listTrack).toBe(0);
+    expect(State.selectedId).toBe('eng-at-42m');
+
+    // 鍵盤 ArrowRight 切換至「國語」分頁：同樣保持 00:42:12:06，自動跳轉選中 42:12 的國語對白句並切換監聽
+    const tablist = document.getElementById('tlLangTabs');
+    tablist.querySelector('button[data-lang-tab="eng"]').focus();
+    tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(State.timelineLangTab).toBe('cmn');
+    expect([...document.querySelectorAll('#tlGutterAtracks .agtrack-group .aggrp-name')].map(n => n.textContent)).toEqual([
+      '2.0FM-國語',
+    ]);
+    expect([...document.querySelectorAll('#tlGutterTracks .tl-gtrack .gname')].map(n => n.textContent)).toEqual([
+      'CH_國語-01',
+      'CH_國語-02',
+    ]);
+    expect(State.audioProject.monitor.groupIds).toEqual(['out-cmn']);
+    expect(State.listTrack).toBe(2);
+    expect(State.selectedId).toBe('cmn-at-42m');
+
+    // 再按 ArrowRight 切換至「M&E」專屬分頁：只顯示 2.0ME 音軌、切換監聽至 out-me、無字幕軌時右上角字幕視窗清空不顯示對白
+    tablist.querySelector('button[data-lang-tab="cmn"]').focus();
+    tablist.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    expect(State.timelineLangTab).toBe('zxx');
+    expect([...document.querySelectorAll('#tlGutterAtracks .agtrack-group .aggrp-name')].map(n => n.textContent)).toEqual([
+      '2.0ME',
+    ]);
+    expect(document.querySelectorAll('#tlGutterTracks .tl-gtrack')).toHaveLength(0);
+    expect(document.querySelectorAll('#sublist .sub-row')).toHaveLength(0);
+    expect(document.getElementById('sublist').textContent).toContain('尚無字幕');
+    expect(document.getElementById('subCount').textContent).toBe('無字幕軌');
+    expect(State.selectedId).toBeNull();
+    expect(State.audioProject.monitor.groupIds).toEqual(['out-me']);
+
+    // 切回「全部」分頁：還原全部音軌／字幕軌與進分頁前的監聽狀態，時間碼仍維持 00:42:12:06
+    Timeline.selectTimelineLanguageTab('');
+    expect(State.timelineLangTab).toBe('');
+    expect(State.audioProject.monitor.mode).toBe('all');
+    expect(document.querySelectorAll('#tlGutterAtracks .agtrack-group')).toHaveLength(3);
+    expect(document.querySelectorAll('#tlGutterTracks .tl-gtrack')).toHaveLength(4);
+    expect(Media.displayTime()).toBe(playheadSec);
+
+    displaySpy.mockRestore();
+  });
+
+  it('多版本序列分頁：可從現有語言或版本複製新分頁，獨立剪輯影片與修改字幕互不影響，切換自動對齊時間碼且支援專案存取', async () => {
+    const { Project, isProjectDirty } = await import('../src/project.js');
+    const clip = {
+      id: 'clip-master',
+      name: 'Master_24fps.mov',
+      path: 'C:/Master_24fps.mov',
+      proxyUrl: 'file:///C:/Master_proxy.mp4',
+      peaks: new Float32Array([0.2, 0.5, -0.3, 0.6]),
+      audioSourceId: 'src-master',
+      audioSrc: 'video',
+      dur: 3600,
+      in: 0,
+      out: 3600,
+      offset: 0,
+      vtrack: 0,
+      primary: true,
+    };
+    const channels = Array.from({ length: 6 }, (_, ch) => ({ sourceStream: 0, sourceChannel: ch }));
+    const project = registerAudioSource(createBlankProject(6), 'src-master', channels);
+    const bid = idx => project.buses[idx].id;
+    project.sourceMaps['src-master'].groups = [
+      { id: 'sg-eng', name: '2.0FM-英語', role: '2.0FM', layout: 'stereo', language: 'eng', enabled: true, channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }] },
+      { id: 'sg-me', name: '2.0ME', role: '2.0ME', layout: 'stereo', language: 'zxx', enabled: true, channels: [{ sourceStream: 0, sourceChannel: 2 }, { sourceStream: 0, sourceChannel: 3 }] },
+      { id: 'sg-cmn', name: '2.0FM-國語', role: '2.0FM', layout: 'stereo', language: 'cmn', enabled: true, channels: [{ sourceStream: 0, sourceChannel: 4 }, { sourceStream: 0, sourceChannel: 5 }] },
+    ];
+    project.exportLayout = {
+      streams: [
+        { id: 'out-eng', name: '2.0FM-英語', role: '2.0FM', language: 'eng', layout: 'stereo', busIds: [bid(0), bid(1)] },
+        { id: 'out-me', name: '2.0ME', role: '2.0ME', language: 'zxx', layout: 'stereo', busIds: [bid(2), bid(3)] },
+        { id: 'out-cmn', name: '2.0FM-國語', role: '2.0FM', language: 'cmn', layout: 'stereo', busIds: [bid(4), bid(5)] },
+      ],
+    };
+
+    State.mediaName = 'Master_24fps.mov';
+    State.mediaPath = 'C:/Master_24fps.mov';
+    State.fps = 24;
+    State.duration = 3600;
+    State.clips = [clip];
+    State.audioProject = project;
+    State.tracks = [
+      { name: 'CH_英語-01', visible: true, locked: false },
+      { name: 'CH_國語-01', visible: true, locked: false },
+    ];
+    State.trackCount = 2;
+    State.cues = [
+      { id: 'm-eng-1', track: 0, start: 60, end: 66, timed: true, text: 'Original English Line' },
+      { id: 'm-cmn-1', track: 1, start: 60, end: 66, timed: true, text: '原版國語台詞' },
+    ];
+    History.reset();
+
+    let currentPlayhead = 64; // 00:01:04:00
+    const displaySpy = vi.spyOn(Media, 'displayTime').mockImplementation(() => currentPlayhead);
+    Media.seek.mockImplementation(async t => { currentPlayhead = t; return true; });
+
+    Timeline.drawTimeline();
+    expect([...document.querySelectorAll('#tlSeqTabs button[role="tab"]')].map(b => b.textContent)).toEqual(['主時間軸']);
+
+    // 1. 從「英語」時間軸複製一份到新版本分頁「英語修剪版」
+    const engSeq = Timeline.createTimelineSequence({
+      name: '英語修剪版',
+      mode: 'lang:eng',
+      onAfterSwitch: Timeline.afterSequenceWorkspaceChanged,
+    });
+    expect(engSeq.name).toBe('英語修剪版');
+    expect(State.activeSequenceId).toBe(engSeq.id);
+    expect(currentPlayhead).toBe(64);
+    expect([...document.querySelectorAll('#tlSeqTabs button[role="tab"]')].map(b => b.textContent)).toEqual(['主時間軸', '英語修剪版']);
+
+    // 新英語版本只保留英語字幕軌與英語音軌（M&E 與國語皆已排除）
+    expect(State.tracks.map(t => t.name)).toEqual(['CH_英語-01']);
+    expect(State.cues).toHaveLength(1);
+    expect(State.cues[0].text).toBe('Original English Line');
+    expect(State.audioProject.exportLayout.streams.map(s => s.name)).toEqual(['2.0FM-英語']);
+
+    // 1b. 從主時間軸將「M&E」當作獨立語言版本放到新的時間軸分頁「M&E版本」
+    const meSeq = Timeline.createTimelineSequence({
+      sourceSequenceId: 'seq1',
+      mode: 'lang:zxx',
+      onAfterSwitch: Timeline.afterSequenceWorkspaceChanged,
+    });
+    expect(meSeq.name).toBe('M&E版本');
+    expect(State.activeSequenceId).toBe(meSeq.id);
+    expect(State.audioProject.exportLayout.streams.map(s => s.name)).toEqual(['2.0ME']);
+    expect(State.tracks).toEqual([]);
+    expect(State.cues).toHaveLength(0);
+    expect(document.querySelectorAll('#sublist .sub-row')).toHaveLength(0);
+    expect(document.getElementById('sublist').textContent).toContain('尚無字幕');
+
+    // 切回英語修剪版繼續編輯測試
+    Timeline.switchTimelineSequence(engSeq.id, { onAfterSwitch: Timeline.afterSequenceWorkspaceChanged });
+
+    // 2. 在「英語修剪版」中修剪影片長度為 120 秒並改寫字幕，驗證不影響「主時間軸」
+    State.clips[0].out = 120;
+    State.cues[0].text = 'Edited Trailer English Line';
+    History.record('修剪英語版本');
+
+    currentPlayhead = 90; // 00:01:30:00
+    Timeline.switchTimelineSequence('seq1', { onAfterSwitch: Timeline.afterSequenceWorkspaceChanged });
+    expect(State.activeSequenceId).toBe('seq1');
+    expect(currentPlayhead).toBe(90); // 自動跳轉並保留 00:01:30:00 播放時間
+    expect(State.clips[0].out).toBe(3600); // 主時間軸仍為完整 3600 秒未剪輯原片
+    expect(State.tracks.map(t => t.name)).toEqual(['CH_英語-01', 'CH_國語-01']);
+    expect(State.cues.find(c => c.track === 0).text).toBe('Original English Line');
+    expect(State.cues[1].text).toBe('原版國語台詞');
+
+    // 3. 建立「空白時間軸」再切回「主時間軸」，驗證影片波形 peaks 與 proxyUrl 快取不遺失
+    const blankSeq = Timeline.createTimelineSequence({
+      name: '空白測試版',
+      mode: 'blank',
+      onAfterSwitch: Timeline.afterSequenceWorkspaceChanged,
+    });
+    expect(State.clips).toHaveLength(0);
+    Timeline.switchTimelineSequence('seq1', { onAfterSwitch: Timeline.afterSequenceWorkspaceChanged });
+    expect(State.clips).toHaveLength(1);
+    expect(State.clips[0].proxyUrl).toBe('file:///C:/Master_proxy.mp4');
+    expect(State.clips[0].peaks).toBeInstanceOf(Float32Array);
+
+    // 刪除空白版後建立乾淨存檔基準，驗證單純切換版本分頁不會讓乾淨專案變 dirty
+    Timeline.deleteTimelineSequence(blankSeq.id, { onAfterSwitch: Timeline.afterSequenceWorkspaceChanged });
+    Project.establishCleanBaseline();
+    expect(isProjectDirty()).toBe(false);
+
+    // 在 00:40:00:00（2400s）從主時間軸切到僅 120s 的「英語修剪版」，自動安全夾至片尾 120s，且不產生 dirty
+    currentPlayhead = 2400;
+    Timeline.switchTimelineSequence(engSeq.id, { onAfterSwitch: Timeline.afterSequenceWorkspaceChanged });
+    expect(currentPlayhead).toBe(120);
+    expect(State.clips[0].out).toBe(120);
+    expect(State.cues[0].text).toBe('Edited Trailer English Line');
+    expect(isProjectDirty()).toBe(false);
+
+    // 一旦在「英語修剪版」修改內容，專案立即標記為 dirty
+    State.cues[0].text = 'Edited Trailer v2';
+    History.record('二修預告字幕');
+    expect(isProjectDirty()).toBe(true);
+
+    displaySpy.mockRestore();
+    Media.seek.mockResolvedValue(true);
   });
 });

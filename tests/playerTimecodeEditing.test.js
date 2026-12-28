@@ -173,3 +173,32 @@ it('調整字幕時間拒絕大於等於 60 的時分秒或大於等於專案 FP
   expect(input.value).toBe('00:03:25:23');
   expect(input.getAttribute('aria-invalid')).toBeNull();
 });
+
+it.each([
+  ['00:42:12', 24, 3600, 42 * 60 + 12, '00:42:12:00'],
+  ['01:04', 24, 3600, 64, '00:01:04:00'],
+  ['00:42:35', 24, 3600, 42 * 60 + 35, '00:42:35:00'],
+  ['０１：０４', 25, 3600, 64, '00:01:04:00'],
+  ['+01:04', 25, 3600, 1 + 64, '00:01:05:00'],
+])('播放器時間碼雙擊貼上 %s 自動補 00 格並立即跳轉至 %s', async (pasted, fps, dur, expectedSec, expectedDisplay) => {
+  State.fps = fps;
+  State.dropFrame = false;
+  State.duration = dur;
+  document.getElementById('seekBar').max = String(dur * 1000);
+  time = 1;
+  video().dispatchEvent(new Event('timeupdate'));
+  Media.seek.mockClear();
+
+  tc().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+  const input = tc().querySelector('input');
+  expect(input).toBeTruthy();
+
+  const ev = new Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(ev, 'clipboardData', { value: { getData: () => pasted } });
+  input.dispatchEvent(ev);
+  await Promise.resolve();
+
+  expect(input.isConnected).toBe(false);
+  expect(Media.seek).toHaveBeenCalledExactlyOnceWith(expectedSec);
+  expect(tc().textContent).toBe(expectedDisplay);
+});

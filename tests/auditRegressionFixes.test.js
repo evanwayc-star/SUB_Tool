@@ -288,15 +288,21 @@ describe('P1/P2：混音器、時間軸群組 M/S、WCPreview、字型預載與�
       monitor: { mode: 'all', groupIds: [], lfeEnabled: true, monoCheck: false },
     });
     drawTimeline();
+    expect(document.querySelectorAll('.agtrack-group .aggrp-mute, .agtrack-group .aggrp-solo')).toHaveLength(0);
+    expect(document.querySelectorAll('.agtrack-group .aggrp-lock')).toHaveLength(2);
 
-    const muteBtn = document.querySelector('.agtrack-group .aggrp-mute');
+    const { renderMixer } = await import('../src/mixer.js');
+    document.getElementById('mixerPanel')?.classList.add('show');
+    renderMixer();
+
+    const muteBtn = document.querySelector('#mixerStrips .mx-grp-mute');
     expect(muteBtn?.classList.contains('on')).toBe(true);
     muteBtn.click();
     expect(State.audioProject.buses.slice(0, 2).every(b => !b.muted)).toBe(true);
     expect(State.audioProject.exportLayout.streams[0].muted).toBe(false);
 
-    drawTimeline();
-    const soloBtn = document.querySelector('.agtrack-group .aggrp-solo');
+    renderMixer();
+    const soloBtn = document.querySelector('#mixerStrips .mx-grp-solo');
     expect(soloBtn?.classList.contains('on')).toBe(true);
     soloBtn.click();
     expect(State.audioProject.buses.slice(0, 2).every(b => !b.solo)).toBe(true);

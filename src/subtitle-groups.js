@@ -394,31 +394,119 @@ export function subtitleTrackMetadataSnapshot(track) {
  * - 無分組或單軌簡單專案：回傳扁平的 `[{ kind: 'track', trackIndex, h }]`，與既有幾何完全相同。
  * - 多語／多軌分組專案：先依分組輸出 `sub-group` 標題列與其成員軌（收合時略過成員），再接未分組軌。
  */
-export function buildTimelineSubtitleLayout(tracks, { collapsed = {}, trackHeight = () => 64 } = {}) {
+/**
+ * 判斷指定字幕軌是否屬於目前啟用的時間軸語言分頁。
+ * - `langTab` 為空字串時代表「全部」分頁，所有字幕軌皆顯示。
+ * - 若全專案尚無任何標註語言的字幕軌（如僅有預設「軌道 1」），保留顯示以便搭配多語音軌打點。
+ * - 否則僅顯示 `effectiveAudioLanguage` 符合 `langTab` 的字幕軌。
+ */
+export function isSubtitleTrackInLanguageTab(tracks, trackIndex, langTab = '') {
+  const tab = normalizeAudioLanguage(langTab || '');
+  if (!tab) return true;
   const list = Array.isArray(tracks) ? tracks : [];
+  const target = list[trackIndex];
+  if (!target) return false;
+  const targetLang = normalizeAudioLanguage(resolveSubtitleTrackMeta(target).effectiveAudioLanguage || '');
+  if (tab === 'zxx') return targetLang === 'zxx';
+  const anyTagged = list.some(track => {
+    const lang = normalizeAudioLanguage(resolveSubtitleTrackMeta(track).effectiveAudioLanguage || '');
+    return Boolean(lang && lang !== 'zxx');
+  });
+  if (!anyTagged) return targetLang !== 'zxx';
+  return targetLang === tab;
+}
+
+/**
+ * 回傳目前語言分頁可見的字幕軌索引陣列（0-based）。
+ * 若切到無對應字幕軌的分頁（例如 M&E），回傳空陣列 `[]`。
+ */
+export function visibleSubtitleTrackIndicesInTab(tracks, langTab = '') {
+  const list = Array.isArray(tracks) ? tracks : [];
+  const tab = normalizeAudioLanguage(langTab || '');
+  if (!tab) return list.map((_, idx) => idx);
+  const indices = [];
+  for (let idx = 0; idx < list.length; idx++) {
+    if (isSubtitleTrackInLanguageTab(list, idx, tab)) indices.push(idx);
+  }
+  return indices;
+}
+
+/**
+ * 判斷指定 `listTrack` 在目前時間軸語言分頁中是否屬於有效可見的字幕軌。
+ */
+export function hasActiveSubtitleTrackInWorkspace(tracks, listTrack, langTab = '') {
+  const list = Array.isArray(tracks) ? tracks : [];
+  if (!Number.isInteger(listTrack) || listTrack < 0 || listTrack >= list.length) return false;
+  return isSubtitleTrackInLanguageTab(list, listTrack, langTab);
+}
+
+/**
+ * 判斷指定字幕軌在畫面預覽（HTML 疊層與 mpv ASS 預覽）與語言分頁中是否可見。
+ * - 「全部」分頁維持既有 `track.visible !== false`。
+ * - 特定語言分頁僅顯示該語言字幕軌；若該語言先前因其他語言按了「只看」導致整組 `visible === false`，
+ *   切進該語言分頁時自動視為預覽可見，不污染 `State.tracks` dirty 狀態與 Undo History。
+ */
+export function isSubtitleTrackPreviewVisible(tracks, trackIndex, langTab = '') {
+  const list = Array.isArray(tracks) ? tracks : [];
+  const track = list[trackIndex];
+  if (!track) return true;
+  const tab = normalizeAudioLanguage(langTab || '');
+  if (!tab) return track.visible !== false;
+  if (!isSubtitleTrackInLanguageTab(list, trackIndex, tab)) return false;
+  const anyTabTrackVisible = list.some(
+    (item, idx) => item && item.visible !== false && isSubtitleTrackInLanguageTab(list, idx, tab),
+  );
+  return anyTabTrackVisible ? track.visible !== false : true;
+}
+
+/**
+ * 建立時間軸字幕區渲染順序：
+ * - 單軌或無任何可分組軌時：維持純單軌平面列表（不顯示多餘群組列，零額外高度負擔）。
+ * - 多語／多軌分組專案：先依分組輸出 `sub-group` 標題列與其成員軌（收合時略過成員），再接未分組軌。
+ * - 指定 `langTab` 時：僅輸出屬於該語言分頁的分組與原始 `trackIndex` 成員軌。
+ */
+export function buildTimelineSubtitleLayout(tracks, { collapsed = {}, trackHeight = () => 64, langTab = '' } = {}) {
+  const list = Array.isArray(tracks) ? tracks : [];
+  const tab = normalizeAudioLanguage(langTab || '');
+  const allowedIndices = tab
+    ? new Set(list.map((_, idx) => idx).filter(idx => isSubtitleTrackInLanguageTab(list, idx, tab)))
+    : null;
+
   if (!shouldShowTimelineSubtitleGroups(list)) {
-    return list.map((_, trackIndex) => ({
-      kind: 'track',
-      trackIndex,
-      groupId: '',
-      groupName: '',
-      h: trackHeight(trackIndex),
-    }));
+    const rows = [];
+    list.forEach((_, trackIndex) => {
+      if (allowedIndices && !allowedIndices.has(trackIndex)) return;
+      rows.push({
+        kind: 'track',
+        trackIndex,
+        groupId: '',
+        groupName: '',
+        h: trackHeight(trackIndex),
+      });
+    });
+    return rows;
   }
   const { groups, ungrouped } = buildSubtitleGroups(list);
   const rows = [];
   for (const group of groups) {
+    const visibleTrackIndices = allowedIndices
+      ? group.trackIndices.filter(idx => allowedIndices.has(idx))
+      : group.trackIndices;
+    if (!visibleTrackIndices.length) continue;
+    const effectiveGroup = visibleTrackIndices.length === group.trackIndices.length
+      ? group
+      : { ...group, trackIndices: visibleTrackIndices };
     const isCollapsed = !!collapsed?.[group.id];
     rows.push({
       kind: 'sub-group',
-      group,
+      group: effectiveGroup,
       groupId: group.id,
       groupName: group.name,
       collapsed: isCollapsed,
       h: SUB_GROUP_HEAD_H,
     });
     if (!isCollapsed) {
-      for (const trackIndex of group.trackIndices) {
+      for (const trackIndex of visibleTrackIndices) {
         rows.push({
           kind: 'track',
           trackIndex,
@@ -430,6 +518,7 @@ export function buildTimelineSubtitleLayout(tracks, { collapsed = {}, trackHeigh
     }
   }
   for (const item of ungrouped) {
+    if (allowedIndices && !allowedIndices.has(item.trackIndex)) continue;
     rows.push({
       kind: 'track',
       trackIndex: item.trackIndex,

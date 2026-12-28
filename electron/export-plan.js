@@ -1252,11 +1252,14 @@ function buildDeliveryArgv(spec = {}, env = {}) {
     : [...vencArgsBitrate(kbps), '-pix_fmt', 'yuv420p', '-c:a', 'aac',
       ...audioBitrates.flatMap((bitrate, i) => [`-b:a:${i}`, bitrate]), '-movflags', '+faststart'];
   /* 寫入 container audio stream metadata：標題、ISO-639-2 語言與 HI / VI-N 無障礙 disposition。
+     QuickTime MOV (ProRes) 的 mdhd 語言表僅接受 ISO-639-2/B 書目碼（如中文須寫 chi，寫 zho 會被靜默丟棄）；
      MOD-FHD 規格鎖定 language=eng，MXF OP1a 採 SMPTE 離散音軌結構，不寫入 MOV 專有標頭。 */
+  const movBibliographicLang = { zho: 'chi', fra: 'fre', deu: 'ger' };
   const audioMetadata = finalPlannedStreams && !isXdcam
     ? finalPlannedStreams.flatMap(({ stream }, i) => {
       const title = stream.name || stream.spec.title;
-      const lang = !preset ? audioLanguageContainerCode(stream.language) : '';
+      const rawLang = !preset ? audioLanguageContainerCode(stream.language) : '';
+      const lang = isPro && rawLang ? (movBibliographicLang[rawLang] || rawLang) : rawLang;
       const disp = !preset ? audioGroupDisposition(stream) : '';
       return [
         `-metadata:s:a:${i}`, `title=${title}`,

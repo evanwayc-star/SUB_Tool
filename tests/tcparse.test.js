@@ -369,4 +369,23 @@ describe('時間碼輸入真實按鍵與影格格網', () => {
     expect(parseTimecodeInput('00:01:00;03')).toBeNull();
     expect(parseTimecodeInput('00:01:00;04')).not.toBeNull();
   });
+
+  it.each([
+    ['00:42:12', 24, false, '00:42:12:00', 42 * 60 + 12],
+    ['01:04', 24, false, '00:01:04:00', 64],
+    ['1:4', 25, false, '00:01:04:00', 64],
+    ['00:42:35', 24, false, '00:42:35:00', 42 * 60 + 35],
+    ['42:35', 24, false, '00:42:35:00', 42 * 60 + 35],
+    ['００：４２：１２', 25, false, '00:42:12:00', 42 * 60 + 12],
+    ['０１：０４', 25, false, '00:01:04:00', 64],
+    ['00:01:00', 29.97, true, '00:01:00;02', (1800 * 1001) / 30000],
+  ])('貼上短時鐘時碼 %s (fps=%s, df=%s) 自動補 00 格為 %s', (pasted, fps, df, expectedText, expectedSec) => {
+    State.fps = fps;
+    State.dropFrame = df;
+    const input = editor('00:00:00:00');
+    input.select();
+    pasteText(input, pasted);
+    expect(input.value).toBe(expectedText);
+    expect(parseTimecodeInput(input.value)).toBeCloseTo(expectedSec, 4);
+  });
 });

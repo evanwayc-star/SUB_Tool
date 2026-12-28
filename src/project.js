@@ -43,6 +43,14 @@ import { normalizeExternalAudioData, assetRange } from './external-audio.js';
 import { audioLimiterSnapshot, audioMotherPath } from '../shared/audio-loudness.cjs';
 import { validProjectCanvas } from './project-canvas.js';
 import { normalizeProjectSceneCuts } from './scene-cuts.js';
+import {
+  DEFAULT_SEQUENCE_ID,
+  DEFAULT_SEQUENCE_NAME,
+  hasMultipleOrRenamedSequences,
+  resetTimelineSequences,
+  restoreProjectSequences,
+  syncActiveSequenceRecord,
+} from './timeline-sequences.js';
 import { subtitleTrackMetadataSnapshot } from './subtitle-groups.js';
 export const CURRENT_PROJECT_SCHEMA_VERSION = 3;
 const PROJECT_APP = 'SUB Tool';
@@ -93,6 +101,7 @@ function migrateProjectSchema(rawProject) {
   data.usedPresets = arrayOrEmpty(data.usedPresets);
   data.externalAudioSources = arrayOrEmpty(data.externalAudioSources);
   if (data.sceneCuts !== undefined) data.sceneCuts = arrayOrEmpty(data.sceneCuts);
+  if (data.sequences !== undefined) data.sequences = arrayOrEmpty(data.sequences);
   if (!isRecord(data.media)) data.media = {};
   if (!isRecord(data.audioProject)) delete data.audioProject;
   return data;
@@ -119,6 +128,10 @@ function validateProjectIntegrity(projectData) {
   if (projectData.sceneCuts !== undefined) {
     if (!Array.isArray(projectData.sceneCuts)) errors.push('專案 sceneCuts 必須為陣列');
     else if (projectData.sceneCuts.some(item => !isRecord(item))) errors.push('專案 sceneCuts 成員必須為 JSON 物件');
+  }
+  if (projectData.sequences !== undefined) {
+    if (!Array.isArray(projectData.sequences)) errors.push('專案 sequences 必須為陣列');
+    else if (projectData.sequences.some(item => !isRecord(item))) errors.push('專案 sequences 成員必須為 JSON 物件');
   }
   // 列表文字與字幕檔名需要字串；不能套用後才讓列表或匯出失敗。
   // 缺值與 null 仍沿舊檔規則還原成空文字／預設軌名。
@@ -315,11 +328,77 @@ function _buildProjectData({snapshot=null,workspace=null}={}){
   };
   
   if(customPresets.length){
-    for (const t of committed.tracks) checkStyle(effStyle(null, t));
-    for (const c of committed.cues){
-      const track=committed.tracks[c.track || 0];
-      if(c.style || !track) checkStyle(effStyle(c,track));
+    const inspectStylesIn = (tracksList, cuesList) => {
+      for (const t of tracksList || []) checkStyle(effStyle(null, t));
+      for (const c of cuesList || []){
+        const track=(tracksList || [])[c.track || 0];
+        if(c.style || !track) checkStyle(effStyle(c,track));
+      }
+    };
+    inspectStylesIn(committed.tracks, committed.cues);
+    if (hasMultipleOrRenamedSequences()) {
+      for (const seq of State.timelineSequences || []) {
+        if (seq.id !== State.activeSequenceId && seq.snapshot) {
+          inspectStylesIn(seq.snapshot.tracks, seq.snapshot.cues);
+        }
+      }
     }
+  }
+
+  const serializeSequenceFields = (seqSnap) => {
+    const seqTracks = (seqSnap.tracks || []).map(t => {
+      const st = trackStyleSnapshot(t);
+      return { name: t.name, visible: t.visible !== false, locked: !!t.locked, ...subtitleTrackMetadataSnapshot(t), ...trackHeight(t, 20), ...st, posPct: st.posY };
+    });
+    const seqVideoTracks = (seqSnap.videoTracks || []).map(t => ({
+      name: t.name, visible: t.visible !== false, locked: !!t.locked, ...trackHeight(t, 24),
+      ...(t.scale != null ? { scale: t.scale } : {}), ...(t.opacity != null ? { opacity: t.opacity } : {}),
+      ...(t.posX != null ? { posX: t.posX } : {}), ...(t.posY != null ? { posY: t.posY } : {}),
+    }));
+    const seqSc = normalizeProjectSceneCuts(seqSnap.sceneCuts, { keepPaths: IS_DESKTOP });
+    const seqCueEnd = (seqSnap.cues || []).reduce((end, cue) => cue.timed !== false ? Math.max(end, Number(cue.end) || 0) : end, 0);
+    const seqClipEnd = (seqSnap.clips || []).reduce((end, c) => Math.max(end, Math.max(0, Number(c.offset) || 0) + Seq.len(c)), 0);
+    const seqDur = Math.max(seqCueEnd, _externalAudioEnd(seqSnap.externalAudioState), seqClipEnd);
+    const finalizedCues = snapshotProvisionalCueEnds(seqSnap.cues || [], {
+      fps: committed.fps, dropFrame: committed.dropFrame, duration: seqDur,
+    });
+    return {
+      trackCount: seqTracks.length,
+      tracks: seqTracks,
+      ...(seqSnap.exportIn != null ? { exportIn: seqSnap.exportIn } : {}),
+      ...(seqSnap.exportOut != null ? { exportOut: seqSnap.exportOut } : {}),
+      videoTracks: seqVideoTracks,
+      videoTrackCount: seqVideoTracks.length || 1,
+      vtracksCollapsed: !!seqSnap.vtracksCollapsed,
+      clips: (seqSnap.clips || []).map(_projectClip),
+      audioProject: seqSnap.audioProject,
+      externalAudioSources: _normalExternalAudioSources(seqSnap.externalAudioState),
+      ...(seqSc.length ? { sceneCuts: seqSc } : {}),
+      notes: (seqSnap.notes || []).map(n => ({ time: n.time, text: n.text, done: !!n.done, category: normalizeNoteCategory(n.category) })),
+      cues: finalizedCues.map(c => ({
+        start: c.start, end: c.end, text: c.text, track: (c.track || 0) + 1, timed: c.timed !== false,
+        recognition: normalizeRecognitionEvidence(c.recognition),
+        ...(c.style && Object.keys(c.style).length ? { style: c.style } : {}),
+      })),
+    };
+  };
+
+  let multiSequencesPayload = null;
+  if (hasMultipleOrRenamedSequences()) {
+    if (!snapshot) syncActiveSequenceRecord({ includeHistory: false });
+    multiSequencesPayload = {
+      activeSequenceId: State.activeSequenceId || DEFAULT_SEQUENCE_ID,
+      sequences: (State.timelineSequences || []).map(seq => {
+        const srcSnap = (seq.id === State.activeSequenceId || !seq.snapshot)
+          ? { ...committed, vtracksCollapsed: !!State.vtracksCollapsed }
+          : seq.snapshot;
+        return {
+          id: seq.id,
+          name: seq.name || DEFAULT_SEQUENCE_NAME,
+          ...serializeSequenceFields(srcSnap),
+        };
+      }),
+    };
   }
 
   // committed 已經與即時 State 隔離，這份新文件可直接拿來編碼及建立存檔基準。
@@ -353,6 +432,7 @@ function _buildProjectData({snapshot=null,workspace=null}={}){
     cues:committed.cues.map(c=>({start:c.start,end:c.end,text:c.text,track:(c.track||0)+1,timed:c.timed!==false,
       recognition:normalizeRecognitionEvidence(c.recognition),
       ...(c.style&&Object.keys(c.style).length?{style:c.style}:{})})), // v4.23 逐句樣式覆蓋（有才存）
+    ...(multiSequencesPayload || {}),
     usedPresets,
     ...projectHeader
   };
@@ -544,6 +624,8 @@ function resetProject(){
   resetAudioProject();
   State.vtracksCollapsed=false;
   State.timelineTrackFilter='all';
+  State.timelineLangTab='';
+  resetTimelineSequences();
   State.timelineAudioSplitH=null;
   State.subtitleGroupCollapsed={};
   State.projectCanvas=null;
@@ -578,7 +660,36 @@ function _audioProjectContent(audioProject){
   }
   return rest;
 }
+function _sequenceDirtyProjection(seq){
+  if(!seq || typeof seq!=='object') return seq;
+  const clips=Array.isArray(seq.clips)?seq.clips.map(_clipContent):seq.clips;
+  const audioProject=_audioProjectContent(seq.audioProject);
+  return {
+    id:seq.id||'',
+    name:seq.name||'',
+    tracks:seq.tracks,
+    cues:seq.cues,
+    clips,
+    videoTracks:seq.videoTracks,
+    ...(seq.audioProject!==undefined?{audioProject}:{}),
+    externalAudioSources:seq.externalAudioSources,
+    notes:seq.notes,
+    ...(seq.sceneCuts!==undefined?{sceneCuts:seq.sceneCuts}:{}),
+    ...(seq.exportIn!=null?{exportIn:seq.exportIn}:{}),
+    ...(seq.exportOut!=null?{exportOut:seq.exportOut}:{}),
+  };
+}
 function _projectContentString(data){
+  if(Array.isArray(data.sequences) && data.sequences.length > 0){
+    const sequences=data.sequences.map(_sequenceDirtyProjection);
+    const {
+      tracks:_t, cues:_c, clips:_cl, videoTracks:_vt, audioProject:_ap,
+      externalAudioSources:_ea, notes:_n, sceneCuts:_sc, exportIn:_ei, exportOut:_eo,
+      duration:_dur, trackCount:_tc, videoTrackCount:_vtc, activeSequenceId:_asid,
+      ...projectWide
+    }=data;
+    return JSON.stringify({...projectWide,sequences,playhead:0,pxPerSec:0,vtracksCollapsed:false});
+  }
   const clips=Array.isArray(data.clips)?data.clips.map(_clipContent):data.clips;
   const audioProject=_audioProjectContent(data.audioProject);
   return JSON.stringify({...data,clips,...(data.audioProject!==undefined?{audioProject}:{}),playhead:0,pxPerSec:0,vtracksCollapsed:false});
@@ -802,6 +913,19 @@ async function _autoRelinkMissingMedia(data, projectPath, owns = () => true) {
       if (!await checkAndRelink(src, 'path')) return changed;
     }
   }
+  if (Array.isArray(data.sequences)) {
+    for (const seq of data.sequences) {
+      for (const clip of seq?.clips || []) {
+        if (!await checkAndRelink(clip, 'path')) return changed;
+      }
+      for (const sc of seq?.sceneCuts || []) {
+        if (!await checkAndRelink(sc, 'path')) return changed;
+      }
+      for (const src of seq?.externalAudioSources || []) {
+        if (!await checkAndRelink(src, 'path')) return changed;
+      }
+    }
+  }
   return changed;
 }
 
@@ -1023,6 +1147,7 @@ const Project = {
     // 視訊軌收合屬於專案工作區狀態；舊專案沒有此欄位時維持原本的展開預設。
     State.vtracksCollapsed=data.vtracksCollapsed===true;
     State.timelineTrackFilter='all';
+    State.timelineLangTab='';
     State.timelineAudioSplitH=null;
     State.subtitleGroupCollapsed={};
     const pendingClips = (Array.isArray(data.clips) && data.clips.length) ? data.clips.map(raw=>{
@@ -1037,6 +1162,72 @@ const Project = {
     State.exportOut=data.exportOut!=null?data.exportOut:null;
     State.listTrack=0;
     deselect('sub'); // 開啟專案後預設不選取任何字幕
+
+    if(Array.isArray(data.sequences) && data.sequences.length > 0){
+      const parsedSeqs = data.sequences.map((rawSeq, idx) => {
+        const explicitZero = Number(rawSeq.trackCount) === 0 && (!Array.isArray(rawSeq.tracks) || rawSeq.tracks.length === 0);
+        const seqTracks = explicitZero
+          ? []
+          : (Array.isArray(rawSeq.tracks) && rawSeq.tracks.length
+            ? rawSeq.tracks.map(_restoreSubtitleTrack)
+            : [{ name: '軌道 1', visible: true, locked: false }]);
+        const targetTkCount = explicitZero ? 0 : Math.max(seqTracks.length, Number(rawSeq.trackCount) || 1);
+        while (seqTracks.length < targetTkCount) seqTracks.push({ name: '軌道 ' + (seqTracks.length + 1), visible: true, locked: false });
+        const seqCues = (Array.isArray(rawSeq.cues) ? rawSeq.cues : []).map(c => {
+          const tk = _restoredCueTrack(c, data.version);
+          const style = normalizeStyleRecord(c.style);
+          const recognition = normalizeRecognitionEvidence(c.recognition);
+          return {
+            id: newId(),
+            start: c.start || 0,
+            end: c.end || 0,
+            text: c.text || '',
+            track: tk,
+            timed: c.timed !== false,
+            ...(recognition && { recognition }),
+            ...(style && Object.keys(style).length ? { style } : {}),
+          };
+        });
+        const seqVideoTracks = Array.isArray(rawSeq.videoTracks) && rawSeq.videoTracks.length
+          ? rawSeq.videoTracks.map((t, i) => ({
+            name: t.name || ('視訊軌 ' + (i + 1)), visible: t.visible !== false, locked: !!t.locked, ...trackHeight(t, 24),
+            ...(t.scale != null ? { scale: t.scale } : {}), ...(t.opacity != null ? { opacity: t.opacity } : {}),
+            ...(t.posX != null ? { posX: t.posX } : {}), ...(t.posY != null ? { posY: t.posY } : {}),
+          }))
+          : [{ name: '視訊軌 1', visible: true, locked: false }];
+        const seqClips = (Array.isArray(rawSeq.clips) ? rawSeq.clips : []).map(raw => {
+          const clip = (raw && typeof raw === 'object') ? { ...raw } : {};
+          if (clip.vtrack != null) clip.vtrack = Number(clip.vtrack) || 0;
+          if (clip.audioSourceId == null && clip.audioSrc != null) clip.audioSourceId = String(clip.audioSrc);
+          return clip;
+        });
+        return {
+          id: typeof rawSeq.id === 'string' && rawSeq.id.trim() ? rawSeq.id.trim() : `seq${idx + 1}`,
+          name: typeof rawSeq.name === 'string' && rawSeq.name.trim() ? rawSeq.name.trim() : (idx === 0 ? DEFAULT_SEQUENCE_NAME : `版本 ${idx + 1}`),
+          snapshot: {
+            tracks: seqTracks,
+            trackCount: seqTracks.length,
+            cues: seqCues,
+            clips: seqClips,
+            videoTracks: seqVideoTracks,
+            audioProject: rawSeq.audioProject && typeof rawSeq.audioProject === 'object'
+              ? normalizeAudioProject(rawSeq.audioProject)
+              : normalizeAudioProject({ buses: [], sourceMaps: {}, exportLayout: { streams: [] } }),
+            externalAudioState: _normalExternalAudioSources(rawSeq.externalAudioSources),
+            notes: (Array.isArray(rawSeq.notes) ? rawSeq.notes : []).map(n => ({
+              id: newId(), time: n.time || 0, text: n.text || '', done: !!n.done, category: normalizeNoteCategory(n.category),
+            })),
+            sceneCuts: normalizeProjectSceneCuts(rawSeq.sceneCuts, { keepPaths: IS_DESKTOP }),
+            exportIn: rawSeq.exportIn != null ? rawSeq.exportIn : null,
+            exportOut: rawSeq.exportOut != null ? rawSeq.exportOut : null,
+            vtracksCollapsed: rawSeq.vtracksCollapsed === true,
+          },
+        };
+      });
+      restoreProjectSequences(parsedSeqs, data.activeSequenceId);
+    } else {
+      resetTimelineSequences();
+    }
     const playhead=data.playhead != null&&typeof data.playhead==='number' ? Math.max(0,data.playhead) : null;
     _projectLoadSession.createRestorePlan(generation,{clips:pendingClips,externalAudioSources:pendingExternal,playhead,mediaRelink});
     emit('render:listTrackSel'); emit('render:all'); drawTimeline(); renderNotes(); emit('scenecuts:changed');

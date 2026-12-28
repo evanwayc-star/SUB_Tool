@@ -78,15 +78,52 @@ function audioTagFrom(audioPlan) {
   return '_' + parts.join('+');
 }
 
+function cleanWavGroupTag(stream, index = 0) {
+  const tagSource = (stream?.name && stream.name.trim()) || stream?.role || stream?.layout || `G${index + 1}`;
+  return String(tagSource).replace(/[.\-\s<>:"/\\|?*]/g, '') || `G${index + 1}`;
+}
+
+function appendTagBeforeExtension(baseName, tag) {
+  const dot = baseName.lastIndexOf('.');
+  if (dot > 0) return `${baseName.slice(0, dot)}_${tag}${baseName.slice(dot)}`;
+  return `${baseName}_${tag}`;
+}
+
 /** 將單一群組名稱清理為合法檔名尾碼（WAV 依群組拆檔用）。 */
 export function wavGroupFileName(baseName, stream, index = 0) {
   const raw = String(baseName || '').trim();
   if (!raw) return '';
-  const tagSource = (stream?.name && stream.name.trim()) || stream?.role || stream?.layout || `G${index + 1}`;
-  const cleanTag = String(tagSource).replace(/[.\-\s<>:"/\\|?*]/g, '') || `G${index + 1}`;
-  const dot = raw.lastIndexOf('.');
-  if (dot > 0) return `${raw.slice(0, dot)}_${cleanTag}${raw.slice(dot)}`;
-  return `${raw}_${cleanTag}`;
+  return appendTagBeforeExtension(raw, cleanWavGroupTag(stream, index));
+}
+
+/** 展開同一列 WAV 依群組拆檔的全部檔名；若多組同名（如兩支檔案皆為 2.0FM-英語）自動補 _1、_2 避免互蓋。 */
+export function wavPerGroupFileNames(baseName, splitStreams) {
+  const raw = String(baseName || '').trim();
+  const list = Array.isArray(splitStreams) ? splitStreams : [];
+  if (!raw) return list.map(() => '');
+  const baseTags = list.map((stream, idx) => cleanWavGroupTag(stream, idx));
+  const counts = new Map();
+  for (const tag of baseTags) {
+    const key = tag.toLowerCase();
+    counts.set(key, (counts.get(key) || 0) + 1);
+  }
+  const reserved = new Set(
+    baseTags.filter(tag => (counts.get(tag.toLowerCase()) || 0) === 1).map(tag => tag.toLowerCase()),
+  );
+  const seqByKey = new Map();
+  return baseTags.map(tag => {
+    const key = tag.toLowerCase();
+    if ((counts.get(key) || 0) <= 1) return appendTagBeforeExtension(raw, tag);
+    let seq = (seqByKey.get(key) || 0) + 1;
+    let candidate = `${tag}_${seq}`;
+    while (reserved.has(candidate.toLowerCase())) {
+      seq++;
+      candidate = `${tag}_${seq}`;
+    }
+    seqByKey.set(key, seq);
+    reserved.add(candidate.toLowerCase());
+    return appendTagBeforeExtension(raw, candidate);
+  });
 }
 
 function wavPerGroupStreams(row) {
@@ -479,8 +516,9 @@ export function createDeliveryList({
         if (!splitStreams) {
           return [{ dir: r.outDir, name: baseName, path: joinPath(r.outDir, baseName), ...extra }];
         }
+        const groupNames = wavPerGroupFileNames(baseName, splitStreams);
         return splitStreams.map((stream, groupIndex) => {
-          const name = baseName ? wavGroupFileName(baseName, stream, groupIndex) : '';
+          const name = groupNames[groupIndex] || '';
           return { dir: r.outDir, name, path: joinPath(r.outDir, name), rowIndex, groupIndex, ...extra };
         });
       };
@@ -539,6 +577,7 @@ export function createDeliveryList({
         const splitStreams = wavPerGroupStreams(r);
         if (splitStreams && fullAudioPlan) {
           const busesById = new Map((fullAudioPlan.buses || []).map(b => [String(b.id), b]));
+          const groupNames = wavPerGroupFileNames(finalName, splitStreams);
           return splitStreams.map((stream, groupIndex) => {
             const seen = new Set();
             const groupBuses = (stream.busIds || [])
@@ -551,7 +590,7 @@ export function createDeliveryList({
               streams: [structuredClone(stream)],
               wavPackagingMode: 'single',
             };
-            const groupName = wavGroupFileName(finalName, stream, groupIndex);
+            const groupName = groupNames[groupIndex];
             return {
               clips, videoTracks,
               width: spec.width, height: spec.height,

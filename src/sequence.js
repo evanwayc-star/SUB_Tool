@@ -33,6 +33,18 @@ const sourceDurations = new WeakMap();
 const sourceDurationsForUndo = new Map();
 const MAX_DURATION_UNDO_EVIDENCE = 4096;
 let sourceDurationEpoch = 0;
+const runtimeClipAssets = new Map();
+function cacheClipRuntime(c){
+  const k = c?.path || c?.web?.url;
+  if(!k) return;
+  const prev = runtimeClipAssets.get(k) || {};
+  const next = {
+    peaks: c.peaks || prev.peaks || null,
+    proxyUrl: c.proxyUrl || prev.proxyUrl || null,
+    web: c.web ? { ...c.web } : (prev.web || null),
+  };
+  if(next.peaks || next.proxyUrl || next.web) runtimeClipAssets.set(k, next);
+}
 const sourceLocator = c => audioMotherPath(c)||c?.web?.url||null;
 const sourceIdentity = c => JSON.stringify([audioMotherPath(c)||null, c?.path ? null : c?.web?.url||null, c?.audioSourceId||null]);
 
@@ -246,6 +258,7 @@ const Seq = {
     if(c.out == null) c.out = c.dur;
     if(c.offset == null) c.offset = this.trackEnd(vt(c));   // 預設接在「同軌」尾端
     State.clips.push(c);
+    cacheClipRuntime(c);
     this.sort(); this.recomputeDuration();
     return c;
   },
@@ -254,7 +267,7 @@ const Seq = {
     if(i >= 0) State.clips.splice(i, 1);
     this.recomputeDuration();
   },
-  clear(){ State.clips.length = 0; sourceDurationsForUndo.clear(); sourceDurationEpoch++; },
+  clear(){ State.clips.length = 0; sourceDurationsForUndo.clear(); runtimeClipAssets.clear(); sourceDurationEpoch++; },
   sort(){ State.clips.sort((a, b) => (vt(a) - vt(b)) || (a.offset - b.offset)); },
   observeSourceDuration(c,dur){
     dur=Number(dur);
@@ -400,6 +413,7 @@ const Seq = {
   /* 歷史快照：幾何 + 成員（切割/移除/加入才能正確 undo）。
      peaks（Float32Array）不入快照（大且可再共享）；還原時依來源（path/url）從現存 clip 重新連結。 */
   snapshot(){
+    for(const c of State.clips) cacheClipRuntime(c);
     return State.clips.map(c=>this.persistentMetadata(c));
   },
   restore(list){
@@ -407,7 +421,7 @@ const Seq = {
     const old = new Map(State.clips.map(c => [c.id, c]));
     const peaksBySrc = new Map();
     const proxyBySrc = new Map(), webBySrc = new Map();
-    for(const c of State.clips){ const k = c.path || (c.web && c.web.url); if(!k) continue; if(c.peaks && !peaksBySrc.has(k)) peaksBySrc.set(k, c.peaks); if(c.proxyUrl && !proxyBySrc.has(k)) proxyBySrc.set(k, c.proxyUrl); if(c.web && !webBySrc.has(k)) webBySrc.set(k, { ...c.web }); }
+    for(const c of State.clips){ cacheClipRuntime(c); const k = c.path || (c.web && c.web.url); if(!k) continue; if(c.peaks && !peaksBySrc.has(k)) peaksBySrc.set(k, c.peaks); if(c.proxyUrl && !proxyBySrc.has(k)) proxyBySrc.set(k, c.proxyUrl); if(c.web && !webBySrc.has(k)) webBySrc.set(k, { ...c.web }); }
     State.clips.length = 0;
     for(const s of list){
       const ex = old.get(s.id);
@@ -417,10 +431,10 @@ const Seq = {
       }
       else{
         const k = s.path || (s.web && s.web.url);
-        const savedWeb = k ? webBySrc.get(k) : null;
+        const savedWeb = (k && webBySrc.get(k)) || (k && runtimeClipAssets.get(k)?.web) || null;
         const web = s.web ? { ...(savedWeb || {}), url: s.web.url } : (savedWeb ? { ...savedWeb } : null);
-        const proxyUrl = s.proxyUrl || (k && proxyBySrc.get(k)) || null;
-        const restored={ ...s, vtrack: s.vtrack || 0, web, ...(proxyUrl ? { proxyUrl } : {}), peaks: (k && peaksBySrc.get(k)) || null };
+        const proxyUrl = s.proxyUrl || (k && proxyBySrc.get(k)) || (k && runtimeClipAssets.get(k)?.proxyUrl) || null;
+        const restored={ ...s, vtrack: s.vtrack || 0, web, ...(proxyUrl ? { proxyUrl } : {}), peaks: (k && peaksBySrc.get(k)) || (k && runtimeClipAssets.get(k)?.peaks) || null };
         const evidence=sourceDurationsForUndo.get(s.id);
         if(evidence?.identity===sourceIdentity(restored)) sourceDurations.set(restored,evidence);
         State.clips.push(restored);

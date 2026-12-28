@@ -2,7 +2,12 @@ import { StylePanelController } from './style-panel-controller.js';
 import { bindNumberInputWheel } from './keybinding-engine.js';
 import { initMediaView } from './video-renderer.js';
 import { bindPlayerFullscreen } from './media-player-adapter.js';
-import { buildSubtitleGroups, shouldShowTimelineSubtitleGroups } from './subtitle-groups.js';
+import {
+  buildSubtitleGroups,
+  hasActiveSubtitleTrackInWorkspace,
+  shouldShowTimelineSubtitleGroups,
+  visibleSubtitleTrackIndicesInTab,
+} from './subtitle-groups.js';
 import audioGroups from '../shared/audio-groups.cjs';
 const { subtitleLanguageLabel } = audioGroups;
 /* ==============================================================================
@@ -464,37 +469,50 @@ document.querySelectorAll('.menu .items button').forEach(b=>b.addEventListener('
 /* ===== 字幕列表：軌道切換下拉 + 樣式面板 ===== */
 function renderListTrackSel(){
   const sel=$('listTrackSel'); if(!sel)return;
-  const prev=clamp(State.listTrack,0,State.tracks.length-1);
-  State.listTrack=prev;
-  sel.disabled=State.tracks.length===0;
+  const activeTracks = State.trackCount > 0 ? State.tracks.slice(0, State.trackCount) : State.tracks;
+  const allowedIndices = visibleSubtitleTrackIndicesInTab(activeTracks, State.timelineLangTab);
+  const allowedSet = new Set(allowedIndices);
+  sel.disabled = allowedIndices.length === 0;
   if(sel.disabled){
-    sel.innerHTML='<option value="">尚無字幕軌</option>';
-  }else if(shouldShowTimelineSubtitleGroups(State.tracks)){
-    const { groups, ungrouped } = buildSubtitleGroups(State.tracks);
-    const parts=[];
-    for(const grp of groups){
-      const label=`${grp.name}（${grp.trackIndices.length} 軌${grp.metaLabel?` · ${grp.metaLabel}`:''}）`;
-      const opts=grp.trackIndices.map(i=>{
+    sel.innerHTML = State.tracks.length === 0
+      ? '<option value="">尚無字幕軌</option>'
+      : '<option value="">無字幕軌</option>';
+  }else{
+    const prev = allowedSet.has(State.listTrack)
+      ? State.listTrack
+      : clamp(allowedIndices[0], 0, State.tracks.length - 1);
+    State.listTrack = prev;
+    if(shouldShowTimelineSubtitleGroups(activeTracks)){
+      const { groups, ungrouped } = buildSubtitleGroups(activeTracks);
+      const parts=[];
+      for(const grp of groups){
+        const visMembers = grp.trackIndices.filter(i => allowedSet.has(i));
+        if(!visMembers.length) continue;
+        const label=`${grp.name}（${visMembers.length} 軌${grp.metaLabel?` · ${grp.metaLabel}`:''}）`;
+        const opts=visMembers.map(i=>{
+          const t=State.tracks[i];
+          return `<option value="${i}">${escapeHTML(t?.name||`軌道 ${i+1}`)}</option>`;
+        }).join('');
+        parts.push(`<optgroup label="${escapeHTML(label)}">${opts}</optgroup>`);
+      }
+      const visUngrouped = ungrouped.filter(({trackIndex:i}) => allowedSet.has(i));
+      if(visUngrouped.length){
+        const opts=visUngrouped.map(({trackIndex:i,track:t})=>{
+          const lang=t?.language?subtitleLanguageLabel(t.language):'';
+          return `<option value="${i}">${escapeHTML(t?.name||`軌道 ${i+1}`)}${lang?` [${escapeHTML(lang)}]`:''}</option>`;
+        }).join('');
+        parts.push(parts.length ? `<optgroup label="其他字幕軌">${opts}</optgroup>` : opts);
+      }
+      sel.innerHTML=parts.join('');
+    }else{
+      sel.innerHTML=allowedIndices.map(i=>{
         const t=State.tracks[i];
-        return `<option value="${i}">${escapeHTML(t?.name||`軌道 ${i+1}`)}</option>`;
-      }).join('');
-      parts.push(`<optgroup label="${escapeHTML(label)}">${opts}</optgroup>`);
-    }
-    if(ungrouped.length){
-      const opts=ungrouped.map(({trackIndex:i,track:t})=>{
         const lang=t?.language?subtitleLanguageLabel(t.language):'';
         return `<option value="${i}">${escapeHTML(t?.name||`軌道 ${i+1}`)}${lang?` [${escapeHTML(lang)}]`:''}</option>`;
       }).join('');
-      parts.push(`<optgroup label="其他字幕軌">${opts}</optgroup>`);
     }
-    sel.innerHTML=parts.join('');
-  }else{
-    sel.innerHTML=State.tracks.map((t,i)=>{
-      const lang=t.language?subtitleLanguageLabel(t.language):'';
-      return `<option value="${i}">${escapeHTML(t.name)}${lang?` [${escapeHTML(lang)}]`:''}</option>`;
-    }).join('');
+    sel.value=String(prev);
   }
-  if(!sel.disabled) sel.value=String(prev);
   StylePanelController.renderTrackStyle();
   updateSearchCount();
 }
@@ -741,6 +759,8 @@ function startTimeEdit(){
       if(t==null){ /* 空：不變 */ }
       else if(t>State.duration+1e-6){ showToast('超過片長'); }
       else { Media.seek(t); updatePlayhead(); ensurePlayheadVisible(); } } };
+  inp.addEventListener('tcpaste',e=>{ if(e.detail?.structuredClock) fin(true); });
+  inp.addEventListener('tcpasteerror',e=>{ if(e.detail?.reason==='range'&&e.detail?.message) showToast(e.detail.message); });
   inp.addEventListener('keydown',e=>{ e.stopPropagation(); if(e.key==='Enter'){e.preventDefault();fin(true);} else if(e.key==='Escape'){e.preventDefault();fin(false);} });
   inp.addEventListener('blur',()=>fin(true));
 }
@@ -973,7 +993,14 @@ function rafLoop(renderVideoSubCallback) {
     renderVideoSubCallback(true,t);
     if (Wave.live || Wave.liveElementSources.size) { Wave.captureLive(); if ((_rafFrame++ % 6) === 0) emit('media:waveform'); }
     
-    const active=subtitlePreviewIndex.activeAtTime(State.cues,getExactFps(State.fps||25),t,_rafLastIdx,State.listTrack);
+    const hasTabSub = hasActiveSubtitleTrackInWorkspace(
+      State.trackCount > 0 ? State.tracks.slice(0, State.trackCount) : State.tracks,
+      State.listTrack || 0,
+      State.timelineLangTab,
+    );
+    const active = hasTabSub
+      ? subtitlePreviewIndex.activeAtTime(State.cues,getExactFps(State.fps||25),t,_rafLastIdx,State.listTrack)
+      : null;
     const act=active?.cue||null;
     _rafLastIdx=active?.index??-1;
     const activeId=act?.id??null;
@@ -982,7 +1009,7 @@ function rafLoop(renderVideoSubCallback) {
       if (window._markActiveRow) window._markActiveRow(activeId);
     }
 
-    if (State.autoSelect) {
+    if (State.autoSelect && hasTabSub) {
       const tk = State.listTrack || 0;
       if (act && (act.track || 0) === tk && act.id !== State.selectedId) {
         const editing = hasActiveCueEdit();

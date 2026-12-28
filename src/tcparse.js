@@ -438,28 +438,60 @@ function setupTimecodeInput(inp,{allowSign=false,allowSeconds=false}={}) {
     previous=snapshot();
     syncValidation();
   };
+  const expandPastedClock=foldedText=>{
+    let body=foldedText,sign='';
+    if(/^[+-]/.test(body)){
+      if(!allowSign)return null;
+      sign=body[0];body=body.slice(1);
+    }
+    if(!/[:;]/.test(body)||body.includes('.'))return foldedText;
+    const parts=body.split(/[:;]/);
+    if(parts.length<2||parts.length>4||parts.some(p=>!/^\d+$/.test(p)))return foldedText;
+    const df=encoreParts(0,State?.fps,State?.dropFrame).df;
+    const dropFrames=getDropFrameCount(State?.fps,State?.dropFrame);
+    const frameSep=df?';':':';
+    const padToken=tok=>tok.length>=2?tok:tok.padStart(2,'0');
+    const defaultFrameFor=(mm,ss)=>(dropFrames>0&&ss===0&&mm%10!==0)?pad(dropFrames):'00';
+    // 純冒號貼上短時碼時依標準時鐘補齊 00 格：MM:SS → 00:MM:SS:00，HH:MM:SS → HH:MM:SS:00
+    if(!body.includes(';')){
+      if(parts.length===2){
+        const mm=Number(parts[0]),ss=Number(parts[1]);
+        return `${sign}00:${padToken(parts[0])}:${padToken(parts[1])}${frameSep}${defaultFrameFor(mm,ss)}`;
+      }
+      if(parts.length===3){
+        const mm=Number(parts[1]),ss=Number(parts[2]);
+        return `${sign}${padToken(parts[0])}:${padToken(parts[1])}:${padToken(parts[2])}${frameSep}${defaultFrameFor(mm,ss)}`;
+      }
+    }
+    return foldedText;
+  };
   const paste=text=>{
     if(!writable())return;
     previous=snapshot();
     const folded=asciiTimecode(text.trim());
     if(!folded)return;
     const hasSep=/[:;]/.test(folded);
-    const unsignedFolded=allowSign?folded.replace(/^[+-]/,''):folded;
+    const isFullReplace=previous.start===0&&previous.end===previous.value.length;
+    const normalizedFolded=(hasSep&&isFullReplace)?expandPastedClock(folded):folded;
+    if(normalizedFolded===null)return;
+    const unsignedFolded=allowSign?normalizedFolded.replace(/^[+-]/,''):normalizedFolded;
     if(hasSep){
       const check=inspectTimecodeInput(unsignedFolded);
       if(!check.ok){
         syncValidation();
+        inp.dispatchEvent(new CustomEvent('tcpasteerror',{detail:check}));
         return;
       }
     }
     const maxDigits=options().maxDigits;
-    const next=timecodeDraft(folded,{...options(),maxDigits,structured:true});
+    const next=timecodeDraft(normalizedFolded,{...options(),maxDigits,structured:true});
     if(next===null)return;
     const raw=previous.value.slice(0,previous.start)+next+previous.value.slice(previous.end);
     if(timecodeDraft(raw,{...options(),maxDigits})===null)return;
     inp.setRangeText(next,previous.start,previous.end,'end');
     previous={...previous,value:raw};
     inp.dispatchEvent(new Event('input',{bubbles:true}));
+    inp.dispatchEvent(new CustomEvent('tcpaste',{detail:{raw:folded,normalized:next,structuredClock:hasSep&&isFullReplace}}));
   };
   let pasteGeneration=0;
   const cancelPaste=()=>{pasteGeneration++;};

@@ -44,7 +44,7 @@ Windows 與 macOS 發版細節見[開發 §2](docs/開發與驗證.md#2-建置�
 1. 通過 §6 的 lint、test、build，並於桌面真機核對畫面、音訊與交付。
 2. 撰寫 UTF-8 release notes，執行 `npm run release:prepare -- --version X.Y.Z --date YYYY-MM-DD --notes <路徑>`。
 3. 執行 `npm run dist`，正式安裝 `release/SUB Tool Setup X.Y.Z.exe`，核對版號、ASAR 雜湊與 `npm run release:verify-install`。
-4. 逐檔 stage、提交、推送 `origin main`，建立 GitHub Release 上傳驗過的 `.exe`；`release-mac.yml` 會自動於雲端建置並驗證附加 Apple Silicon `.dmg`／`.zip`。
+4. 逐檔 stage、提交、推送 `origin main`，建立 GitHub Release 上傳驗過的 `.exe`；`release-mac.yml` 會自動於雲端建置並驗證附加 Apple Silicon `.dmg`。
 
 ## 5. 提交訊息
 
