@@ -546,7 +546,8 @@ function refreshStyleSummaries(){
       const sty=row.querySelector('.sub-sty'); if(sty)sty.innerHTML=styleSummaryHtml(c);
       const nm=row.querySelector('.sub-styname'); if(nm)nm.innerHTML=styleDisclosureHtml(c);
     }
-  }, 200);
+    renderCueBlocks();
+  }, 50);
 }
 
 function updateStyleFilterOptions(allList) {
@@ -1216,7 +1217,7 @@ sublist?.addEventListener?.('contextmenu', e => {
 let _heavyEditT = null;
 function _debouncedHeavyEdit() {
   clearTimeout(_heavyEditT);
-  _heavyEditT = setTimeout(() => { renderCueBlocks(); renderCheckPanel(); }, 120);
+  _heavyEditT = setTimeout(() => { _heavyEditT = null; renderCueBlocks(); renderCheckPanel(); }, 50);
 }
 sublist?.addEventListener?.('input', e => {
   const txt = e.target.closest('.txt');
@@ -1246,9 +1247,15 @@ sublist?.addEventListener?.('focusout', e => {
   if (!c || !ownedTextEditor(txt,c)) { discardUnownedTextEditor(txt,c); return; }
   let val = txt.innerText;
   if(val.endsWith('\n') && !(txt.dataset.orig||'').endsWith('\n')) val = val.slice(0, -1);
+  const hadPendingHeavy = _heavyEditT !== null;
+  if (hadPendingHeavy) { clearTimeout(_heavyEditT); _heavyEditT = null; }
   txt.contentEditable = 'false';
-  ownedTextEditor(txt,c).owner.commit({text:val});
+  const res = ownedTextEditor(txt,c).owner.commit({text:val});
   textEditors.delete(txt);
+  if (hadPendingHeavy && (!res || !res.changed)) {
+    renderCueBlocks();
+    renderCheckPanel();
+  }
   const currentTxt=sublist.querySelector(`.sub-row[data-id="${c.id}"] .txt`);
   if(currentTxt&&currentTxt.contentEditable!=='true') currentTxt.innerHTML=_txtInner(c.text);
 });

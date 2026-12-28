@@ -553,7 +553,7 @@
 
   <!-- 混音器面板 -->
   <div class="float-panel mixer-panel" id="mixerPanel" role="region" aria-labelledby="mixerPanelTitle">
-    <div class="fp-head"><span id="mixerPanelTitle">音量表</span><span class="spacer"></span><button type="button" class="mini mx-head-btn" data-act="audio-project-settings" title="設定主專案音軌數與預設輸出編組"><span data-ui-icon="settings" aria-hidden="true"></span><span>專案音軌設定</span></button><button type="button" class="fp-close"
+    <div class="fp-head"><span id="mixerPanelTitle">音量表</span><span class="mx-track-count-badge" id="mixerTrackCountBadge" hidden></span><span class="spacer"></span><button type="button" class="mini mx-head-btn" data-act="audio-project-settings" title="設定主專案音軌數與預設輸出編組"><span data-ui-icon="settings" aria-hidden="true"></span><span>專案音軌設定</span></button><button type="button" class="fp-close"
         data-act="close-mixer" aria-label="關閉音量表"><span data-ui-icon="close" aria-hidden="true"></span></button></div>
     <div class="fp-body">
       <div class="mixer-console-deck">
@@ -573,6 +573,7 @@
         </div>
       </div>
       <div class="mixer-strips" id="mixerStrips"></div>
+      <div class="mixer-unrouted-bar" id="mixerUnroutedBar" hidden></div>
     </div>
   </div>
 

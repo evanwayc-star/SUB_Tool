@@ -255,7 +255,7 @@ function styleChanged(){
     renderVideoSub(); refreshMpvSubs(false, true); StylePanelController.renderTrackStyle();
     return;
   }
-  renderVideoSub(); refreshMpvSubs(); StylePanelController.renderTrackStyle(); refreshStyleSummaries();
+  renderVideoSub(); refreshMpvSubs(); StylePanelController.renderTrackStyle(); renderCueBlocks(); refreshStyleSummaries();
 }
 
 /* 在預覽窗裡直接擺放【單一句】字幕（v4.30）：拖字幕＝移動、拖頂端把手＝旋轉（Shift 吸附 15°，Alt 直接旋轉）。
@@ -848,6 +848,8 @@ function initExtras(){
     if(head) bindOverlayDrag(panel,head);
     if(panel.id==='checkPanel'){
       bindOverlayResize(panel,{minWidth:340,minHeight:200,storageKey:'subtool_panel_size_checkPanel'});
+    }else if(panel.id==='mixerPanel'){
+      bindOverlayResize(panel,{minWidth:360,minHeight:320});
     }
     panel.addEventListener('keydown',e=>{
       if(e.key!=='Escape'||e.isComposing||e.keyCode===229)return;

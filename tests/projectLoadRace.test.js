@@ -21,6 +21,7 @@ const uiMock = vi.hoisted(() => ({
   setStatus: vi.fn(),
   closeMenus: vi.fn(),
   syncMenuOverlay: vi.fn(),
+  keepPanelInViewport: vi.fn(),
 }));
 
 vi.mock('../src/media.js', () => ({ Media: mediaMock }));

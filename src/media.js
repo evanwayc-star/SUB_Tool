@@ -5686,7 +5686,7 @@ function scheduleAudioEffectSync(){
   });
 }
 function notifyAudioTracks(){ scheduleAudioEffectSync();emit('media:audioTracks'); }
-on('audio:sourceRegistered',scheduleAudioEffectSync);
+on('audio:sourceRegistered',notifyAudioTracks);
 on('audio:externalSnapshot',detail=>Media.captureExternalAudioHistorySnapshot(detail?.snapshot));
 on('audio:externalRestored',detail=>{
   try{ Media.restoreExternalAudioEditState(detail?.sources,detail?.snapshot); }catch(error){ console.warn('restore external audio history:',error); }

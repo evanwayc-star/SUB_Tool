@@ -13,11 +13,12 @@ import { escapeHTML } from './util.js';
 import { State } from './state.js';
 import { Media } from './media.js';
 import { emit, on } from './events.js';
-import { showToast, promptModal } from './ui.js';
+import { showToast, promptModal, keepPanelInViewport } from './ui.js';
 import { History } from './history.js';
 import { Project } from './project.js';
 import { beginTimelineTrackEdit } from './timeline-edit-transaction.js';
 import { resolveSubtitleTrackMeta } from './subtitle-groups.js';
+import { AudioRoutingModel } from './audio-routing-engine.js';
 import audioGroups from '../shared/audio-groups.cjs';
 
 const {
@@ -27,6 +28,10 @@ const {
   normalizeMonitorState,
   uiChannelLabels,
   normalizeAudioLanguage,
+  groupAudioItemsByLanguage,
+  shouldGroupAudioByLanguage,
+  inferSourceGroupsFromMap,
+  formatDistinctiveSourceName,
 } = audioGroups;
 
 function projectBuses(){
@@ -379,23 +384,40 @@ function renderMonitorBar(){
     seg.className = 'mx-mon-seg';
     seg.setAttribute('role', 'group');
     seg.setAttribute('aria-label', '監聽群組選擇（Ctrl+點選可疊聽）');
-    for(const group of groups){
-      const id = String(group.id || '');
-      const name = formatAudioGroupName(group);
-      const isSelected = monitor.mode === 'all' || selectedIds.has(id);
-      const langInfo = group.language ? audioLanguageInfo(group.language) : null;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `mini mx-mon-pill${monitor.mode === 'group' && selectedIds.has(id) ? ' active' : ''}${monitor.mode === 'all' ? ' is-all' : ''}${group.muted ? ' is-muted' : ''}`;
-      btn.dataset.monitorGroupId = id;
-      btn.setAttribute('aria-pressed', String(isSelected));
-      btn.title = `${name}（點選切換監聽；Ctrl+點選可多組疊聽）`;
-      const dotColor = langInfo?.color || '#f59e0b';
-      btn.innerHTML = `<span class="mx-mon-dot" style="background:${dotColor}" aria-hidden="true"></span><span>${escapeHTML(name)}</span>`;
-      btn.onclick = (e) => {
-        selectMonitorGroup(id, { toggleLayer: !!(e.ctrlKey || e.metaKey) });
-      };
-      seg.appendChild(btn);
+    const useLangBuckets = shouldGroupAudioByLanguage(groups);
+    const buckets = useLangBuckets ? groupAudioItemsByLanguage(groups) : [{ key: '', items: groups }];
+    for(const bucket of buckets){
+      let host = seg;
+      if(useLangBuckets){
+        const cluster = document.createElement('span');
+        cluster.className = 'mx-mon-lang-grp';
+        cluster.style.setProperty('--lang-color', bucket.color || '#38bdf8');
+        const tag = document.createElement('span');
+        tag.className = 'mx-mon-lang-tag';
+        tag.textContent = bucket.shortLabel || bucket.label;
+        tag.title = `發音語言：${bucket.label}`;
+        cluster.appendChild(tag);
+        seg.appendChild(cluster);
+        host = cluster;
+      }
+      for(const group of bucket.items){
+        const id = String(group.id || '');
+        const name = formatAudioGroupName(group);
+        const isSelected = monitor.mode === 'all' || selectedIds.has(id);
+        const langInfo = group.language ? audioLanguageInfo(group.language) : null;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `mini mx-mon-pill${monitor.mode === 'group' && selectedIds.has(id) ? ' active' : ''}${monitor.mode === 'all' ? ' is-all' : ''}${group.muted ? ' is-muted' : ''}`;
+        btn.dataset.monitorGroupId = id;
+        btn.setAttribute('aria-pressed', String(isSelected));
+        btn.title = `${name}（點選切換監聽；Ctrl+點選可多組疊聽）`;
+        const dotColor = langInfo?.color || '#f59e0b';
+        btn.innerHTML = `<span class="mx-mon-dot" style="background:${dotColor}" aria-hidden="true"></span><span>${escapeHTML(name)}</span>`;
+        btn.onclick = (e) => {
+          selectMonitorGroup(id, { toggleLayer: !!(e.ctrlKey || e.metaKey) });
+        };
+        host.appendChild(btn);
+      }
     }
 
     const allBtn = document.createElement('button');
@@ -799,8 +821,211 @@ const MONITOR_UTIL_SELECTORS = ['.mx-mon-mono', '.mx-mon-follow', '.mx-mon-filte
 let _meterStrips=[];
 let _renderedGroups=new Map();
 let _mixerPanelOpen=false;
+
+function collectMixerSourceAlerts() {
+  const sourceMaps = State.audioProject?.sourceMaps;
+  if (!sourceMaps || typeof sourceMaps !== 'object') return { unrouted: [], stacked: [] };
+  const activeSources = [];
+  const seen = new Set();
+  const pushSource = (sourceId, name, clipId, isExternal) => {
+    const id = String(sourceId || '').trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    activeSources.push({ sourceId: id, name: name || id, clipId: clipId || '', isExternal: !!isExternal });
+  };
+  for (const clip of (Array.isArray(State.clips) ? State.clips : [])) {
+    if (!clip || clip.audioDetached || clip.type === 'image') continue;
+    const sid = clip.audioSourceId || clip.audioSrc || (clip.primary ? 'video' : ('clip:' + clip.id));
+    pushSource(sid, clip.name || '', clip.id, false);
+  }
+  const externals = typeof Media?.externalAudio?.list === 'function' ? Media.externalAudio.list() : [];
+  for (const asset of (Array.isArray(externals) ? externals : [])) {
+    if (!asset) continue;
+    const sid = asset.audioSourceId || asset.audioSrc || asset.id;
+    pushSource(sid, asset.name || '', '', true);
+  }
+
+  const allNames = activeSources.map(s => s.name);
+  const buses = projectBuses();
+  const busIdxById = new Map(buses.map((b, i) => [String(b.id), i + 1]));
+  const formatBusList = (ids) => {
+    const nums = [...new Set(ids.map(id => busIdxById.get(String(id))).filter(Boolean))].sort((a, b) => a - b);
+    if (!nums.length) return '';
+    if (nums.length === 1) return `A${nums[0]}`;
+    let contiguous = true;
+    for (let i = 1; i < nums.length; i++) if (nums[i] !== nums[i - 1] + 1) { contiguous = false; break; }
+    return contiguous ? `A${nums[0]}–A${nums.at(-1)}` : nums.map(n => `A${n}`).join(',');
+  };
+
+  const unrouted = [];
+  const routedBusUsage = new Map(); // busKey -> Array<{ item, busIds }>
+  for (const item of activeSources) {
+    const map = sourceMaps[item.sourceId];
+    const channels = Array.isArray(map?.channels) ? map.channels : [];
+    if (!channels.length) continue;
+    const displayName = formatDistinctiveSourceName(item.name, allNames, { maxLen: 30 }) || '未命名音訊來源';
+    const savedGroups = inferSourceGroupsFromMap(map, { sourceName: item.name, allowFilename: false });
+    const skippedKeys = new Set();
+    for (const g of savedGroups) {
+      if (g.enabled !== false) continue;
+      for (const ch of g.channels || []) skippedKeys.add(`${ch.sourceStream}:${ch.sourceChannel}`);
+    }
+    let routed = 0;
+    let skipped = 0;
+    const usedBusIds = [];
+    const seenBus = new Set();
+    for (const r of channels) {
+      const key = `${r.sourceStream}:${r.sourceChannel}`;
+      if (r.enabled !== false && Array.isArray(r.busIds) && r.busIds.length > 0) {
+        routed++;
+        for (const bid of r.busIds) {
+          const bk = String(bid);
+          if (!seenBus.has(bk)) { seenBus.add(bk); usedBusIds.push(bk); }
+        }
+      } else if (skippedKeys.has(key)) {
+        skipped++;
+      }
+    }
+    const unconfigured = Math.max(0, channels.length - routed - skipped);
+    if (unconfigured > 0) {
+      unrouted.push({
+        ...item,
+        displayName,
+        totalChannels: channels.length,
+        routedChannels: routed,
+        skippedChannels: skipped,
+        unconfiguredChannels: unconfigured,
+      });
+    }
+    if (usedBusIds.length) {
+      const busKey = [...usedBusIds].sort().join(',');
+      if (!routedBusUsage.has(busKey)) routedBusUsage.set(busKey, []);
+      routedBusUsage.get(busKey).push({ ...item, displayName, busIds: usedBusIds });
+    }
+  }
+
+  const stacked = [];
+  for (const entries of routedBusUsage.values()) {
+    if (entries.length < 2) continue;
+    const busRange = formatBusList(entries[0].busIds);
+    const primary = entries[0];
+    for (let i = 1; i < entries.length; i++) {
+      stacked.push({
+        ...entries[i],
+        busRange,
+        sharedWithName: primary.displayName,
+      });
+    }
+  }
+  return { unrouted, stacked };
+}
+
+function separateStackedSourceToNewTracks(item) {
+  if (!item?.sourceId || !State.audioProject) return false;
+  const adapter = AudioRoutingModel.createProjectAdapter(State.audioProject);
+  const res = adapter.syncSourceGroupsToProject(item.sourceId, {
+    mode: 'append',
+    sourceName: item.name,
+    forceNew: true,
+  });
+  if (!res?.ok) {
+    showToast(res?.error || '無法建立獨立專案音軌');
+    return false;
+  }
+  State.audioProject = adapter.current();
+  Media.applyGains();
+  emit('audio:busChanged', { busId: null, field: 'structure', value: State.audioProject.buses.length });
+  emit('history:record', `獨立建立專案音軌：${item.displayName || item.name}`);
+  emit('timeline:invalidate');
+  refreshBusViews();
+  showToast(`已為「${item.displayName || item.name}」建立獨立專案音軌（共 ${State.audioProject.buses.length} 軌）`);
+  return true;
+}
+
+function renderMixerUnroutedBar() {
+  const bar = $('mixerUnroutedBar');
+  if (!bar) return;
+  const { unrouted, stacked } = collectMixerSourceAlerts();
+  if (!unrouted.length && !stacked.length) {
+    bar.innerHTML = '';
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+  bar.innerHTML = '';
+
+  const openSourceRouting = (item) => {
+    if (item.isExternal) window.AudioRouting?.openForSource?.(item.sourceId);
+    else if (item.clipId) window.AudioRouting?.openForClip?.(item.clipId);
+    else window.AudioRouting?.openForSource?.(item.sourceId);
+  };
+
+  if (unrouted.length) {
+    const head = document.createElement('div');
+    head.className = 'mx-unrouted-head';
+    head.textContent = `尚有 ${unrouted.length} 支素材聲道未配置至專案音軌（未配置聲道不會顯示於上方音量表）`;
+    bar.appendChild(head);
+
+    const list = document.createElement('div');
+    list.className = 'mx-unrouted-list';
+    for (const item of unrouted) {
+      const chip = document.createElement('div');
+      chip.className = 'mx-unrouted-item';
+      chip.title = `${item.name}（共 ${item.totalChannels} 聲道：已配置 ${item.routedChannels}、暫不配置 ${item.skippedChannels}、未配置 ${item.unconfiguredChannels}）`;
+      const statusText = item.routedChannels > 0
+        ? `剩 ${item.unconfiguredChannels}/${item.totalChannels} 聲道未配置`
+        : `${item.unconfiguredChannels} 聲道未配置`;
+      chip.innerHTML =
+        `<span class="mx-unrouted-name">${escapeHTML(item.displayName)}</span>` +
+        `<span class="mx-unrouted-count">${escapeHTML(statusText)}</span>` +
+        `<button type="button" class="mini mx-unrouted-cfg">配置</button>`;
+      chip.querySelector('.mx-unrouted-cfg').onclick = () => openSourceRouting(item);
+      list.appendChild(chip);
+    }
+    bar.appendChild(list);
+  }
+
+  if (stacked.length) {
+    const head = document.createElement('div');
+    head.className = 'mx-unrouted-head mx-stacked-head';
+    head.textContent = '多支素材目前共用相同專案音軌（點「獨立建軌」可拆為各自推子並依發音語言分組）';
+    bar.appendChild(head);
+
+    const list = document.createElement('div');
+    list.className = 'mx-unrouted-list';
+    for (const item of stacked) {
+      const chip = document.createElement('div');
+      chip.className = 'mx-unrouted-item mx-stacked-item';
+      chip.title = `${item.name} 與 ${item.sharedWithName} 共用 ${item.busRange}`;
+      chip.innerHTML =
+        `<span class="mx-unrouted-name">${escapeHTML(item.displayName)}</span>` +
+        `<span class="mx-unrouted-count">與 ${escapeHTML(item.sharedWithName)} 共用 ${escapeHTML(item.busRange)}</span>` +
+        `<button type="button" class="mini mx-unrouted-split" title="於專案後方建立獨立音軌並接入此素材">獨立建軌</button>` +
+        `<button type="button" class="mini mx-unrouted-cfg">配置</button>`;
+      chip.querySelector('.mx-unrouted-split').onclick = () => separateStackedSourceToNewTracks(item);
+      chip.querySelector('.mx-unrouted-cfg').onclick = () => openSourceRouting(item);
+      list.appendChild(chip);
+    }
+    bar.appendChild(list);
+  }
+}
+
+function bindMixerHorizontalWheel(wrap) {
+  if (!wrap || wrap.dataset.hWheelBound === '1') return;
+  wrap.dataset.hWheelBound = '1';
+  wrap.addEventListener('wheel', (e) => {
+    if (e.target?.closest?.('.mx-fader, .mx-fader-val, .mx-grp-vol, input, select')) return;
+    if (wrap.scrollWidth <= wrap.clientWidth + 1) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+      wrap.scrollLeft += e.deltaY;
+      e.preventDefault();
+    }
+  }, { passive: false });
+}
+
 function renderMixer(){
   const wrap=$('mixerStrips'); if(!wrap)return;
+  bindMixerHorizontalWheel(wrap);
   const isOpen=Boolean($('mixerPanel')?.classList.contains('show'));
   const preserveLevels=!(isOpen && !_mixerPanelOpen && !Media.playing);
   _mixerPanelOpen=isOpen;
@@ -869,8 +1094,14 @@ function renderMixer(){
   _meterStrips=[];
   _renderedGroups=new Map();
   const buses=projectBuses();
+  const titleBadge=$('mixerTrackCountBadge');
+  if(titleBadge){
+    titleBadge.textContent = buses.length ? `${buses.length} 軌` : '';
+    titleBadge.hidden = !buses.length;
+  }
   if(!buses.length){
     wrap.innerHTML='<div class="empty">尚未建立專案音軌。<br>匯入影音或在專案音軌設定中新增音軌。</div>';
+    renderMixerUnroutedBar();
     return;
   }
   wrap.innerHTML='';
@@ -886,6 +1117,7 @@ function renderMixer(){
   }
 
   const groups = projectGroups();
+  if (groups.length <= 1) _filterOnlyMonitored = false;
   const monitor = currentMonitor();
   const monitorMap = computeProjectMonitorMap(State.audioProject);
   const isStripMonitored = (bus) => {
@@ -908,9 +1140,12 @@ function renderMixer(){
       ? groups.filter(g => monitoredIds.has(String(g.id)))
       : groups;
 
-    for (const group of visibleGroups) {
+    const buildGroupSection = (group, { clusterLangLabel = '' } = {}) => {
       const gid = String(group.id || '');
       const name = formatAudioGroupName(group);
+      const displayTitle = clusterLangLabel && name.endsWith(`-${clusterLangLabel}`) && name.length > clusterLangLabel.length + 1
+        ? name.slice(0, -(clusterLangLabel.length + 1))
+        : name;
       const shortLabels = uiChannelLabels(group.layout || 'mono', group.channelOrder, { short: true });
       const members = (group.busIds || [])
         .map((bid, chIdx) => {
@@ -920,7 +1155,7 @@ function renderMixer(){
           return { ...entry, channelTag: shortLabels[chIdx] || `Ch${chIdx + 1}` };
         })
         .filter(Boolean);
-      if (!members.length) continue;
+      if (!members.length) return null;
 
       const isSelectedGroup = monitor.mode === 'all' || monitoredIds.has(gid);
       const isEffectivelyMonitored = anyBusSolo
@@ -952,7 +1187,7 @@ function renderMixer(){
         `<div class="mx-grp-info">` +
           `<button type="button" class="mx-grp-collapse" title="${group.collapsed ? '展開群組逐軌推子' : '摺疊群組'}" aria-expanded="${!group.collapsed}">${group.collapsed ? '▸' : '▾'}</button>` +
           `<span class="mx-grp-dot" style="background:${langInfo?.color || (isEffectivelyMonitored ? '#f59e0b' : '#64748b')}" title="${isEffectivelyMonitored ? '目前監聽中' : '點擊切換監聽此群組'}"></span>` +
-          `<span class="mx-grp-title" title="${escapeHTML(name)} (${rangeText}) — 點擊切換監聽；Ctrl+點擊疊聽">${escapeHTML(name)}</span>` +
+          `<span class="mx-grp-title" title="${escapeHTML(name)} (${rangeText}) — 點擊切換監聽；Ctrl+點擊疊聽">${escapeHTML(displayTitle)}</span>` +
           `<span class="mx-grp-range">${rangeText}</span>` +
         `</div>` +
         `<div class="mx-grp-actions">` +
@@ -1076,7 +1311,64 @@ function renderMixer(){
         summary.onclick = () => { group.collapsed = false; renderMixer(); };
         section.appendChild(summary);
       }
-      wrap.appendChild(section);
+      return section;
+    };
+
+    const useLangClusters = shouldGroupAudioByLanguage(visibleGroups);
+    if (useLangClusters) {
+      const buckets = groupAudioItemsByLanguage(visibleGroups);
+      for (const bucket of buckets) {
+        const cluster = document.createElement('div');
+        const langCollapsed = !!State.audioLanguageCollapsed?.[bucket.key];
+        cluster.className = `mx-lang-cluster${langCollapsed ? ' is-collapsed' : ''}`;
+        cluster.dataset.audioLangGroup = bucket.key;
+        cluster.style.setProperty('--lang-color', bucket.color || '#38bdf8');
+
+        const lHead = document.createElement('div');
+        lHead.className = 'mx-lang-cluster-head';
+        lHead.innerHTML =
+          `<button type="button" class="mx-lang-collapse" aria-expanded="${!langCollapsed}" title="${langCollapsed ? '展開' : '摺疊'}「${escapeHTML(bucket.label)}」音軌">${langCollapsed ? '▸' : '▾'}</button>` +
+          `<span class="mx-lang-dot" style="background:${bucket.color || '#38bdf8'}" aria-hidden="true"></span>` +
+          `<span class="mx-lang-title">${escapeHTML(bucket.label)}</span>` +
+          `<span class="mx-lang-meta">${bucket.items.length}組 · ${bucket.channelCount}軌</span>`;
+        const toggleLangCluster = () => {
+          if (!State.audioLanguageCollapsed || typeof State.audioLanguageCollapsed !== 'object') State.audioLanguageCollapsed = {};
+          if (State.audioLanguageCollapsed[bucket.key]) delete State.audioLanguageCollapsed[bucket.key];
+          else State.audioLanguageCollapsed[bucket.key] = true;
+          renderMixer();
+          emit('timeline:invalidate');
+        };
+        lHead.querySelector('.mx-lang-collapse').onclick = (e) => { e.stopPropagation(); toggleLangCluster(); };
+        lHead.onclick = () => toggleLangCluster();
+        cluster.appendChild(lHead);
+
+        if (!langCollapsed) {
+          const lBody = document.createElement('div');
+          lBody.className = 'mx-lang-cluster-body';
+          let added = 0;
+          for (const group of bucket.items) {
+            const sec = buildGroupSection(group, { clusterLangLabel: bucket.label || '' });
+            if (sec) { lBody.appendChild(sec); added++; }
+          }
+          if (!added) continue;
+          cluster.appendChild(lBody);
+        } else {
+          for (const group of bucket.items) {
+            for (const bid of group.busIds || []) assignedBusIds.add(String(bid));
+          }
+          const summary = document.createElement('div');
+          summary.className = 'mx-group-collapsed-summary';
+          summary.innerHTML = `<span class="mx-grp-col-count">${bucket.items.length} 組 / ${bucket.channelCount} 軌</span><span class="mx-grp-col-hint">點擊展開「${escapeHTML(bucket.label)}」</span>`;
+          summary.onclick = toggleLangCluster;
+          cluster.appendChild(summary);
+        }
+        wrap.appendChild(cluster);
+      }
+    } else {
+      for (const group of visibleGroups) {
+        const sec = buildGroupSection(group);
+        if (sec) wrap.appendChild(sec);
+      }
     }
 
     // 記錄所有已歸屬群組的 busId（含在僅監聽模式下被隱藏的群組），避免誤列進未編組
@@ -1104,11 +1396,18 @@ function renderMixer(){
     }
   }
 
+  renderMixerUnroutedBar();
+
   wrap.scrollLeft = prevScrollLeft;
   wrap.scrollTop = prevScrollTop;
   if (bodyEl) {
     bodyEl.scrollLeft = prevBodyScrollLeft;
     bodyEl.scrollTop = prevBodyScrollTop;
+  }
+
+  if (isOpen) {
+    const panel = $('mixerPanel');
+    if (panel) keepPanelInViewport(panel);
   }
 
   // 同步 bus 通知可能重繪數次；只接回本次被移除的控制焦點，不搶走其他外部控制的焦點。

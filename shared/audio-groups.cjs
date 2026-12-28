@@ -686,6 +686,24 @@ const SOURCE_GROUP_PRESETS = Object.freeze([
     { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
     { role: '5.1ME', layout: '5.1', language: 'zxx', name: '5.1ME' },
   ] }),
+  Object.freeze({ id: 'src-16-20fm-20me-51fm-51me', count: 16, label: '2.0FM + 2.0ME + 5.1FM + 5.1ME', groups: [
+    { role: '2.0FM', layout: 'stereo', language: '', name: '2.0FM' },
+    { role: '2.0ME', layout: 'stereo', language: 'zxx', name: '2.0ME' },
+    { role: '5.1FM', layout: '5.1', language: '', name: '5.1FM' },
+    { role: '5.1ME', layout: '5.1', language: 'zxx', name: '5.1ME' },
+  ] }),
+  Object.freeze({ id: 'src-16-51fm-51me-20fm-20me', count: 16, label: '5.1FM + 5.1ME + 2.0FM + 2.0ME', groups: [
+    { role: '5.1FM', layout: '5.1', language: '', name: '5.1FM' },
+    { role: '5.1ME', layout: '5.1', language: 'zxx', name: '5.1ME' },
+    { role: '2.0FM', layout: 'stereo', language: '', name: '2.0FM' },
+    { role: '2.0ME', layout: 'stereo', language: 'zxx', name: '2.0ME' },
+  ] }),
+  Object.freeze({ id: 'src-16-51fm-20fm-51me-20me', count: 16, label: '5.1FM + 2.0FM + 5.1ME + 2.0ME', groups: [
+    { role: '5.1FM', layout: '5.1', language: '', name: '5.1FM' },
+    { role: '2.0FM', layout: 'stereo', language: '', name: '2.0FM' },
+    { role: '5.1ME', layout: '5.1', language: 'zxx', name: '5.1ME' },
+    { role: '2.0ME', layout: 'stereo', language: 'zxx', name: '2.0ME' },
+  ] }),
   Object.freeze({ id: 'src-16-bi', count: 16, label: '國語 5.1+2.0 + 粵語 5.1+2.0', groups: [
     { role: '5.1FM', layout: '5.1', language: 'cmn', name: '5.1FM-國語' },
     { role: '2.0FM', layout: 'stereo', language: 'cmn', name: '2.0FM-國語' },
@@ -745,6 +763,7 @@ function normalizeSourceGroups(rawGroups, availableChannels = null) {
       ...(language ? { language } : {}),
       ...(channelOrder === 'sideFirst' ? { channelOrder } : {}),
       ...(disposition ? { disposition } : {}),
+      ...(raw.enabled === false ? { enabled: false } : {}),
       name,
       channels,
     });
@@ -752,15 +771,131 @@ function normalizeSourceGroups(rawGroups, availableChannels = null) {
   return out.length ? out : null;
 }
 
+const FILENAME_AUDIO_TOKEN_RE = /^(?:(7\.?1|5\.?1|2\.?1|2\.?0)(FM|M&?E)|(HI)|(VI-?N|AD)|(1\.?0|MONO))$/i;
+const FILENAME_BARE_LAYOUT_RE = /^(7\.?1|5\.?1|2\.?1|2\.?0)$/i;
+
+function parseAudioGroupToken(rawToken, { allowBareLayout = false } = {}) {
+  const token = String(rawToken || '').trim();
+  if (!token) return null;
+  const m = FILENAME_AUDIO_TOKEN_RE.exec(token);
+  if (m) {
+    if (m[1] && m[2]) {
+      const digits = m[1].replace('.', '');
+      const kind = /me/i.test(m[2]) ? 'ME' : 'FM';
+      const layout = digits === '71' ? '7.1' : digits === '51' ? '5.1' : digits === '21' ? '2.1' : 'stereo';
+      const role = `${digits === '71' ? '7.1' : digits === '51' ? '5.1' : digits === '21' ? '2.1' : '2.0'}${kind}`;
+      return { role, layout, isMe: kind === 'ME' };
+    }
+    if (m[3]) return { role: 'HI', layout: 'mono', isMe: false };
+    if (m[4]) return { role: 'VI-N', layout: 'mono', isMe: false };
+    if (m[5]) return { role: 'mono', layout: 'mono', isMe: false };
+  }
+  if (allowBareLayout && FILENAME_BARE_LAYOUT_RE.test(token)) {
+    const digits = token.replace('.', '');
+    const layout = digits === '71' ? '7.1' : digits === '51' ? '5.1' : digits === '21' ? '2.1' : 'stereo';
+    const role = `${digits === '71' ? '7.1' : digits === '51' ? '5.1' : digits === '21' ? '2.1' : '2.0'}FM`;
+    return { role, layout, isMe: false };
+  }
+  return null;
+}
+
 /**
- * 讀取素材目前的音訊分組配置：優先採用使用者自訂的 `sourceMap.groups`，
- * 否則在母帶含多聲道 packed stream 時自動由 `sourceMap.streams` 推斷。
+ * 依檔名中的業界混音規格鏈（例：`20FM+20ME+51FM+51ME`、`51FM+20FM`、`5.1FM+5.1ME+2.0FM+2.0ME`）
+ * 自動推導素材音訊編組；僅於總聲道數與素材實際聲道數完全吻合時才採用，避免誤判。
  */
-function inferSourceGroupsFromMap(sourceMap) {
+function parseSourceGroupsFromFilename(filename, routes, defaultLanguage = '') {
+  const name = typeof filename === 'string' ? filename.trim() : '';
+  if (!name || !Array.isArray(routes) || !routes.length) return null;
+  const stem = name.replace(/\.[^.\\/]+$/, '');
+  const totalCh = routes.length;
+  const baseLang = normalizeAudioLanguage(defaultLanguage) || detectLanguageFromText(stem);
+
+  // 1. 優先比對以「+」串接的規格鏈（如 20FM+20ME+51FM+51ME、51FM+20FM、51+20）
+  const segments = stem.split(/[\s_\-()[\]{},;/\\]+/).filter(Boolean);
+  let matchedSpecs = null;
+  for (const seg of segments) {
+    if (!seg.includes('+')) continue;
+    const parts = seg.split('+').filter(Boolean);
+    if (parts.length < 2) continue;
+    const specs = parts.map(part => parseAudioGroupToken(part, { allowBareLayout: true }));
+    if (specs.some(s => !s)) continue;
+    const sum = specs.reduce((acc, s) => acc + layoutInputWidth(s.layout), 0);
+    if (sum === totalCh) {
+      matchedSpecs = specs;
+      break;
+    }
+  }
+
+  // 2. 次優先：比對檔名內連續出現的明確角色標記（如 51FM_20FM、20FM_20ME_51FM_51ME）
+  if (!matchedSpecs) {
+    const parsedSeq = segments.map(seg => parseAudioGroupToken(seg, { allowBareLayout: false }));
+    for (let i = 0; i < parsedSeq.length; i++) {
+      if (!parsedSeq[i]) continue;
+      let sum = 0;
+      const run = [];
+      for (let j = i; j < parsedSeq.length && parsedSeq[j]; j++) {
+        run.push(parsedSeq[j]);
+        sum += layoutInputWidth(parsedSeq[j].layout);
+        if (sum === totalCh) {
+          matchedSpecs = run;
+          break;
+        }
+        if (sum > totalCh) break;
+      }
+      if (matchedSpecs) break;
+    }
+  }
+
+  if (!matchedSpecs || !matchedSpecs.length) return null;
+
+  let cursor = 0;
+  const groups = [];
+  matchedSpecs.forEach((spec, idx) => {
+    const width = layoutInputWidth(spec.layout);
+    const slice = routes.slice(cursor, cursor + width);
+    cursor += width;
+    if (slice.length !== width) return;
+    const language = spec.isMe ? 'zxx' : (baseLang && baseLang !== 'zxx' ? baseLang : '');
+    const disposition = audioGroupDisposition({ role: spec.role });
+    groups.push({
+      id: `sg-${idx + 1}`,
+      role: spec.role,
+      layout: spec.layout,
+      ...(language ? { language } : {}),
+      ...(disposition ? { disposition } : {}),
+      name: defaultAudioGroupName({ role: spec.role, layout: spec.layout, language }),
+      channels: slice.map(r => ({
+        sourceStream: Math.max(0, Math.floor(Number(r?.sourceStream) || 0)),
+        sourceChannel: Math.max(0, Math.floor(Number(r?.sourceChannel) || 0)),
+      })),
+    });
+  });
+  return groups.length === matchedSpecs.length ? groups : null;
+}
+
+/**
+ * 讀取素材目前的音訊分組配置：
+ * 1. 優先採用使用者自訂的 `sourceMap.groups`；
+ * 2. 若檔名或 stream 標題含總聲道數吻合的規格鏈（如 `20FM+20ME+51FM+51ME`），自動拆出精確編組；
+ * 3. 否則在母帶含多聲道 packed stream（單一 stream ≤ 8 軌）時由 `sourceMap.streams` 推斷；
+ *    單一 >8 軌 stream（無檔名規格提示）不強行壓成 7.1FM 截斷後段聲道。
+ */
+function inferSourceGroupsFromMap(sourceMap, { sourceName = '', allowFilename = true } = {}) {
   const routes = Array.isArray(sourceMap?.channels) ? sourceMap.channels : [];
   if (!routes.length) return [];
   const saved = normalizeSourceGroups(sourceMap?.groups, routes);
   if (saved) return saved;
+
+  const metaList = Array.isArray(sourceMap?.streams) ? sourceMap.streams : [];
+  const firstMeta = metaList[0] || null;
+  const streamLang = firstMeta?.lang && String(firstMeta.lang).toLowerCase() !== 'und'
+    ? normalizeAudioLanguage(firstMeta.lang)
+    : '';
+  if (allowFilename) {
+    const candidateName = sourceName || sourceMap?.sourceName || firstMeta?.title || '';
+    const fromFilename = parseSourceGroupsFromFilename(candidateName, routes, streamLang);
+    if (fromFilename) return fromFilename;
+  }
 
   const byStream = new Map();
   for (const r of routes) {
@@ -771,8 +906,8 @@ function inferSourceGroupsFromMap(sourceMap) {
   const entries = [...byStream.entries()].sort((a, b) => a[0] - b[0]);
   const hasPackedMulti = entries.some(([, list]) => list.length > 1);
   if (!hasPackedMulti) return [];
+  if (entries.some(([, list]) => list.length > 8)) return [];
 
-  const metaList = Array.isArray(sourceMap?.streams) ? sourceMap.streams : [];
   return entries.map(([streamIdx, list], idx) => {
     const meta = metaList[streamIdx] || { channels: list.length };
     const inferred = inferGroupFromStream({ ...meta, channels: list.length }, idx);
@@ -818,8 +953,8 @@ function buildSourceGroupsFromPreset(preset, routes) {
   return groups;
 }
 
-function sourceChannelGroupLabel(sourceMap, sourceStream, sourceChannel) {
-  const groups = inferSourceGroupsFromMap(sourceMap);
+function sourceChannelGroupLabel(sourceMap, sourceStream, sourceChannel, options = {}) {
+  const groups = inferSourceGroupsFromMap(sourceMap, options);
   if (!groups.length) return null;
   const s = Math.max(0, Math.floor(Number(sourceStream) || 0));
   const c = Math.max(0, Math.floor(Number(sourceChannel) || 0));
@@ -834,6 +969,7 @@ function sourceChannelGroupLabel(sourceMap, sourceStream, sourceChannel) {
         groupName,
         role: group.role || 'mono',
         language: group.language || '',
+        enabled: group.enabled !== false,
         channelIndex: pos,
         speakerLabel,
         fullLabel: `${groupName} · ${speakerLabel}`,
@@ -841,6 +977,129 @@ function sourceChannelGroupLabel(sourceMap, sourceStream, sourceChannel) {
     }
   }
   return null;
+}
+
+/* ===== 依發音語言分組純規則（時間軸／混音器／音軌設定共用） ===== */
+
+function audioLanguageGroupMeta(rawLanguage, role = '') {
+  const lang = normalizeAudioLanguage(rawLanguage);
+  const roleStr = String(role || '');
+  if (lang === 'zxx' || (!lang && roleStr.endsWith('ME'))) {
+    return {
+      key: 'lang:zxx',
+      language: 'zxx',
+      label: '國際音 (M&E)',
+      shortLabel: '國際音',
+      color: '#22c55e',
+      isMe: true,
+      orderRank: 2,
+    };
+  }
+  if (lang) {
+    const info = audioLanguageInfo(lang);
+    return {
+      key: `lang:${info.code}`,
+      language: info.code,
+      label: info.label || info.code,
+      shortLabel: info.shortLabel || info.label || info.code,
+      color: info.color || '#38bdf8',
+      isMe: false,
+      orderRank: 0,
+    };
+  }
+  return {
+    key: 'lang:__none__',
+    language: '',
+    label: '未指定語言',
+    shortLabel: '未指定',
+    color: '#94a3b8',
+    isMe: false,
+    orderRank: 1,
+  };
+}
+
+function groupAudioItemsByLanguage(items) {
+  const list = Array.isArray(items) ? items : [];
+  const buckets = new Map();
+  list.forEach((item, index) => {
+    if (!item) return;
+    const meta = audioLanguageGroupMeta(item.language, item.role);
+    let bucket = buckets.get(meta.key);
+    if (!bucket) {
+      bucket = {
+        ...meta,
+        items: [],
+        indices: [],
+        channelCount: 0,
+      };
+      buckets.set(meta.key, bucket);
+    }
+    bucket.items.push(item);
+    bucket.indices.push(index);
+    const chCount = Array.isArray(item.busIds) && item.busIds.length
+      ? item.busIds.length
+      : Array.isArray(item.channels) && item.channels.length
+        ? item.channels.length
+        : Number(item.channelCount) > 0
+          ? Number(item.channelCount)
+          : layoutInputWidth(item.layout || 'mono');
+    bucket.channelCount += chCount;
+  });
+  return [...buckets.values()].sort((a, b) => a.orderRank - b.orderRank);
+}
+
+function shouldGroupAudioByLanguage(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length < 2) return false;
+  const buckets = groupAudioItemsByLanguage(list);
+  return buckets.some(b => !!b.language && !b.isMe);
+}
+
+/**
+ * 縮短多支長檔名音訊來源的共同前綴（依詞彙分隔符 `_`、`-`、空白切齊），
+ * 避免 `Movie_24fps_20FM.wav` 與 `Movie_24fps_20FM_國語.wav` 在 `20FM` 中途斷裂。
+ */
+function formatDistinctiveSourceName(name, allNames = [], { maxLen = 28 } = {}) {
+  const text = String(name || '').trim();
+  if (!text) return '';
+  const peers = (Array.isArray(allNames) ? allNames : [])
+    .map(s => String(s || '').trim())
+    .filter(s => s && s !== text);
+  if (peers.length) {
+    let prefixLen = text.length;
+    for (const s of peers) {
+      let i = 0;
+      const lim = Math.min(prefixLen, s.length);
+      while (i < lim && text[i] === s[i]) i++;
+      prefixLen = i;
+    }
+    if (prefixLen >= 10) {
+      const isDelim = ch => ch === '_' || ch === '-' || ch === ' ' || ch === '/' || ch === '\\';
+      const allAtBoundary = (prefixLen > 0 && isDelim(text[prefixLen - 1]))
+        || ((prefixLen >= text.length || isDelim(text[prefixLen]))
+          && peers.every(s => prefixLen >= s.length || isDelim(s[prefixLen])));
+      let cut = prefixLen;
+      if (!allAtBoundary) {
+        let lastDelim = -1;
+        for (let i = prefixLen - 1; i >= 0; i--) {
+          if (isDelim(text[i])) { lastDelim = i + 1; break; }
+        }
+        cut = lastDelim >= 10 ? lastDelim : 0;
+      }
+      if (cut >= 10 && cut < text.length - 3) {
+        const tail = text.slice(cut).replace(/^[_\-\s/\\]+/, '');
+        if (tail.length >= 4) {
+          return tail.length + 1 > maxLen ? `…${tail.slice(0, maxLen - 1)}` : `…${tail}`;
+        }
+      }
+    }
+  }
+  if (text.length > maxLen) {
+    const head = Math.max(6, Math.floor((maxLen - 1) * 0.35));
+    const tail = Math.max(10, maxLen - 1 - head);
+    return `${text.slice(0, head)}…${text.slice(-tail)}`;
+  }
+  return text;
 }
 
 module.exports = {
@@ -877,7 +1136,12 @@ module.exports = {
   normalizeMonitorState,
   computeProjectMonitorMap,
   normalizeSourceGroups,
+  parseSourceGroupsFromFilename,
   inferSourceGroupsFromMap,
   buildSourceGroupsFromPreset,
   sourceChannelGroupLabel,
+  audioLanguageGroupMeta,
+  groupAudioItemsByLanguage,
+  shouldGroupAudioByLanguage,
+  formatDistinctiveSourceName,
 };
