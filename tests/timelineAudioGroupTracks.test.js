@@ -510,9 +510,9 @@ describe('時間軸依音訊群組分軌渲染與控制（5.1FM + 2.0FM）', () 
     Media.seek.mockImplementation(async t => { currentPlayhead = t; return true; });
 
     Timeline.drawTimeline();
-    expect([...document.querySelectorAll('#tlSeqTabs button[role="tab"]')].map(b => b.textContent)).toEqual(['主時間軸']);
+    expect([...document.querySelectorAll('#tlSeqTabs button[role="tab"]')].map(b => b.textContent)).toEqual(['主序列']);
 
-    // 1. 從「英語」時間軸複製一份到新版本分頁「英語修剪版」
+    // 1. 從「英語」序列複製一份到新序列「英語修剪版」
     const engSeq = Timeline.createTimelineSequence({
       name: '英語修剪版',
       mode: 'lang:eng',
@@ -521,21 +521,21 @@ describe('時間軸依音訊群組分軌渲染與控制（5.1FM + 2.0FM）', () 
     expect(engSeq.name).toBe('英語修剪版');
     expect(State.activeSequenceId).toBe(engSeq.id);
     expect(currentPlayhead).toBe(64);
-    expect([...document.querySelectorAll('#tlSeqTabs button[role="tab"]')].map(b => b.textContent)).toEqual(['主時間軸', '英語修剪版']);
+    expect([...document.querySelectorAll('#tlSeqTabs button[role="tab"]')].map(b => b.textContent)).toEqual(['主序列', '英語修剪版']);
 
-    // 新英語版本只保留英語字幕軌與英語音軌（M&E 與國語皆已排除）
+    // 新英語序列只保留英語字幕軌與英語音軌（M&E 與國語皆已排除）
     expect(State.tracks.map(t => t.name)).toEqual(['CH_英語-01']);
     expect(State.cues).toHaveLength(1);
     expect(State.cues[0].text).toBe('Original English Line');
     expect(State.audioProject.exportLayout.streams.map(s => s.name)).toEqual(['2.0FM-英語']);
 
-    // 1b. 從主時間軸將「M&E」當作獨立語言版本放到新的時間軸分頁「M&E版本」
+    // 1b. 從主序列將「M&E」當作獨立語言序列放到新的序列「M&E序列」
     const meSeq = Timeline.createTimelineSequence({
       sourceSequenceId: 'seq1',
       mode: 'lang:zxx',
       onAfterSwitch: Timeline.afterSequenceWorkspaceChanged,
     });
-    expect(meSeq.name).toBe('M&E版本');
+    expect(meSeq.name).toBe('M&E序列');
     expect(State.activeSequenceId).toBe(meSeq.id);
     expect(State.audioProject.exportLayout.streams.map(s => s.name)).toEqual(['2.0ME']);
     expect(State.tracks).toEqual([]);

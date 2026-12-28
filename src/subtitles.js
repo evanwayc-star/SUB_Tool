@@ -634,7 +634,7 @@ function renderSubList(){
       ? `改選上方「所有樣式」，即可顯示此軌的 ${allList.length} 句字幕。`
       : noSubInTab
         ? (State.timelineLangTab
-          ? '此分頁目前沒有字幕軌；如需上字幕，可點下方時間軸的「＋ 字幕軌」。'
+          ? '此序列目前沒有字幕軌；如需上字幕，可點下方時間軸的「＋ 字幕軌」。'
           : '匯入字幕檔，或點上方新增空白按鈕在播放點新增字幕。')
         : State.tracks[State.listTrack]?.locked
           ? '此字幕軌已鎖定。請先在時間軸解鎖，再新增字幕。'

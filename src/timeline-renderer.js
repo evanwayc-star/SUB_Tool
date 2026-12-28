@@ -1109,11 +1109,11 @@ function syncTimelineSequenceTabsBar(){
     _lastSeqTabsSignature = sig;
     let html = '';
     for(const seq of seqs){
-      const tip = `切換至版本「${seq.name}」（雙擊重新命名、右鍵可複製或抽出單一語言為新版本；切換自動對齊目前時間碼）`;
+      const tip = `切換至序列「${seq.name}」（雙擊重新命名、右鍵可複製或抽出單一語言為新序列；切換自動對齊目前時間碼）`;
       html += `<div class="tl-seq-pill" role="presentation">`
         + `<button type="button" role="tab" class="tl-seq-tab" data-seq-id="${escapeHTML(seq.id)}" aria-selected="false" tabindex="-1" title="${escapeHTML(tip)}">${escapeHTML(seq.name)}</button>`
         + (removable
-          ? `<button type="button" class="tl-seq-close" data-seq-close-id="${escapeHTML(seq.id)}" tabindex="-1" aria-label="刪除版本 ${escapeHTML(seq.name)}" title="刪除版本「${escapeHTML(seq.name)}」">×</button>`
+          ? `<button type="button" class="tl-seq-close" data-seq-close-id="${escapeHTML(seq.id)}" tabindex="-1" aria-label="刪除序列 ${escapeHTML(seq.name)}" title="刪除序列「${escapeHTML(seq.name)}」">×</button>`
           : '')
         + `</div>`;
     }
@@ -1157,7 +1157,7 @@ function bindTimelineLanguageTabsEvents(tablist){
         act: () => selectTimelineLanguageTab(code),
       },
       {
-        label: code ? `複製「${label}」為獨立新版本時間軸…` : '複製目前全部軌道為新版本時間軸…',
+        label: code ? `複製「${label}」為獨立新序列…` : '複製目前全部軌道為新序列…',
         act: () => openCreateSequenceModal({
           defaultSourceId: State.activeSequenceId,
           defaultMode: code ? `lang:${code}` : 'full',
@@ -1196,7 +1196,7 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
 
   const { languages, hasMeAudio } = collectTimelineWorkspaceLanguages(precomputedTopItems);
   const seqs = ensureTimelineSequencesInitialized();
-  const activeSeqName = seqs.find(s => s.id === State.activeSequenceId)?.name || '主時間軸';
+  const activeSeqName = seqs.find(s => s.id === State.activeSequenceId)?.name || '主序列';
   if(languages.length < 2){
     if(State.timelineLangTab){
       State.timelineLangTab = '';
@@ -1206,7 +1206,7 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
     _lastLangTabsSignature = '';
     if(hint){
       hint.textContent = seqs.length > 1
-        ? `${activeSeqName}（共 ${seqs.length} 個版本分頁 · 切換自動對齊時間碼）`
+        ? `${activeSeqName}（共 ${seqs.length} 個序列 · 切換自動對齊時間碼）`
         : '';
     }
     return;
@@ -1230,10 +1230,10 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
       if(lang.audioCount > 0) counts.push(`${lang.audioCount}音`);
       if(lang.subCount > 0) counts.push(`${lang.subCount}字`);
       const metaText = counts.join('·');
-      const tipParts = [`切換至「${lang.label}」時間軸工作區`];
+      const tipParts = [`切換至「${lang.label}」語言序列`];
       if(lang.audioCount > 0) tipParts.push(`${lang.audioCount} 組音軌`);
       if(lang.subCount > 0) tipParts.push(`${lang.subCount} 條字幕軌`);
-      tipParts.push('自動對齊目前播放時間碼、耳機監聽與字幕列表（右鍵可複製為獨立新版本）');
+      tipParts.push('自動對齊目前播放時間碼、耳機監聽與字幕列表（右鍵可複製為獨立新序列）');
       html += `<button type="button" role="tab" class="tl-lang-tab" data-lang-tab="${escapeHTML(lang.code)}" aria-selected="false" tabindex="-1" style="--tab-lang-color:${escapeHTML(lang.color)}" title="${escapeHTML(tipParts.join('｜'))}">`
         + `<span class="tl-lang-tab-dot" aria-hidden="true"></span>`
         + `<span>${escapeHTML(lang.label)}</span>`
@@ -1260,11 +1260,11 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
   if(hint){
     if(!currentTab){
       hint.textContent = seqs.length > 1
-        ? `${activeSeqName} · 全部語言（右鍵語言分頁可抽出為獨立版本）`
-        : '點選語言可同步篩選軌道與監聽；右鍵或點「＋新版本」可複製為獨立剪輯版';
+        ? `${activeSeqName} · 全部語言（右鍵語言序列可抽出為獨立序列）`
+        : '點選語言可同步篩選軌道與監聽；右鍵或點「＋ 新序列」可複製為獨立剪輯序列';
     }else{
       const activeLang = languages.find(l => l.code === currentTab);
-      hint.textContent = `${activeSeqName} · ${activeLang?.label || currentTab}工作區`;
+      hint.textContent = `${activeSeqName} · ${activeLang?.label || currentTab}序列`;
     }
   }
 }
@@ -1395,12 +1395,12 @@ export function selectTimelineLanguageTab(langCode, { announce = true } = {}){
   const stSel = $('stSel');
   if(stSel){
     stSel.textContent = validTab
-      ? `語言分頁：${langLabel}（時間碼同步於 ${tcLabel}）`
-      : `語言分頁：全部軌道（${tcLabel}）`;
+      ? `語言序列：${langLabel}（時間碼同步於 ${tcLabel}）`
+      : `語言序列：全部軌道（${tcLabel}）`;
   }
   if(announce){
     showToast(validTab
-      ? `已切換至「${langLabel}」時間軸並對齊播放時間 ${tcLabel}`
+      ? `已切換至「${langLabel}」序列並對齊播放時間 ${tcLabel}`
       : `已顯示全部語言軌道（播放時間 ${tcLabel}）`);
   }
   return { tab: validTab, time: nowTime, timecode: tcLabel };

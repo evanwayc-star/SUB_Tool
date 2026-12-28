@@ -19,13 +19,13 @@
       </div>
 
       <div class="menubar-group" role="group" aria-label="專案檔案">
-        <button class="icon" data-act="new" tabindex="-1" title="清空新建"><span data-ui-icon="file-plus" aria-hidden="true"></span> <span class="lbl">開新專案</span></button>
-        <button class="icon open-proj-btn" data-act="open-project" tabindex="-1" title="開啟專案 (.subtool)"><span data-ui-icon="folder" aria-hidden="true"></span> <span class="lbl">開啟專案</span></button>
+        <button class="icon" data-act="new" tabindex="-1" title="清空新建"><span data-ui-icon="file-plus" aria-hidden="true"></span> <span class="lbl">新建</span></button>
+        <button class="icon open-proj-btn" data-act="open-project" tabindex="-1" title="開啟專案 (.subtool)"><span data-ui-icon="folder" aria-hidden="true"></span> <span class="lbl">開啟</span></button>
         <!-- 最近開啟：清單由主程序持有，這裡只顯示與送索引（見 electron/main.js project:recentList）。
              .menu 的開合由 app.js 既有的通用邏輯處理，不必另外接線。 -->
-        <div class="menu" id="recentMenu"><button class="icon" id="recentBtn" tabindex="-1" title="最近開啟的專案"><span data-ui-icon="history" aria-hidden="true"></span> <span class="lbl">最近開啟</span></button><div class="items" id="recentItems"></div></div>
-        <button class="icon" data-act="save-project" tabindex="-1" title="儲存專案 (Ctrl+S)"><span data-ui-icon="save" aria-hidden="true"></span> <span class="lbl">儲存專案</span></button>
-        <button class="icon" data-act="save-as-project" tabindex="-1" title="另存新檔"><span data-ui-icon="save-as" aria-hidden="true"></span> <span class="lbl">另存新檔</span></button>
+        <div class="menu" id="recentMenu"><button class="icon" id="recentBtn" tabindex="-1" title="最近開啟的專案"><span data-ui-icon="history" aria-hidden="true"></span> <span class="lbl">最近</span></button><div class="items" id="recentItems"></div></div>
+        <button class="icon" data-act="save-project" tabindex="-1" title="儲存專案 (Ctrl+S)"><span data-ui-icon="save" aria-hidden="true"></span> <span class="lbl">儲存</span></button>
+        <button class="icon" data-act="save-as-project" tabindex="-1" title="另存新檔"><span data-ui-icon="save-as" aria-hidden="true"></span> <span class="lbl">另存</span></button>
       </div>
       <div class="menubar-group" role="group" aria-label="影音與字幕檔案">
         <button class="icon" data-act="open-media" tabindex="-1" title="匯入影片或音訊檔"><span data-ui-icon="film" aria-hidden="true"></span> <span class="lbl">開啟影音</span></button>
@@ -390,16 +390,16 @@
       </div>
       <div class="tl-workspace-bar" id="tlWorkspaceBar">
         <div class="tl-seq-section" id="tlSeqSection">
-          <span class="tl-ws-label">版本</span>
-          <div class="tl-seq-tabs" id="tlSeqTabs" role="tablist" focusgroup="tablist nomemory" aria-label="時間軸版本分頁">
-            <div class="tl-seq-pill" role="presentation"><button type="button" role="tab" class="tl-seq-tab" data-seq-id="seq1" aria-selected="true" tabindex="0" focusgroupstart>主時間軸</button></div>
+          <span class="tl-ws-label">序列</span>
+          <div class="tl-seq-tabs" id="tlSeqTabs" role="tablist" focusgroup="tablist nomemory" aria-label="時間軸序列">
+            <div class="tl-seq-pill" role="presentation"><button type="button" role="tab" class="tl-seq-tab" data-seq-id="seq1" aria-selected="true" tabindex="0" focusgroupstart>主序列</button></div>
           </div>
-          <button type="button" class="tl-seq-add-btn" id="btnAddTimelineSeq" title="從現有版本或語言時間軸複製一份新版本，或建立空白時間軸">＋ 新版本</button>
+          <button type="button" class="tl-seq-add-btn" id="btnAddTimelineSeq" title="從現有序列或語言複製一份新序列，或建立空白序列">＋ 新序列</button>
         </div>
         <div class="tl-lang-bar" id="tlLangTabsBar" hidden>
           <span class="tl-ws-sep" aria-hidden="true"></span>
           <span class="tl-lang-bar-label">語言</span>
-          <div class="tl-lang-tabs" id="tlLangTabs" role="tablist" focusgroup="tablist nomemory" aria-label="時間軸語言分頁">
+          <div class="tl-lang-tabs" id="tlLangTabs" role="tablist" focusgroup="tablist nomemory" aria-label="時間軸語言序列">
             <button type="button" role="tab" class="tl-lang-tab" data-lang-tab="" aria-selected="true" tabindex="0" focusgroupstart>全部</button>
           </div>
         </div>

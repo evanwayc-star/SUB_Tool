@@ -1203,7 +1203,7 @@ const Project = {
         });
         return {
           id: typeof rawSeq.id === 'string' && rawSeq.id.trim() ? rawSeq.id.trim() : `seq${idx + 1}`,
-          name: typeof rawSeq.name === 'string' && rawSeq.name.trim() ? rawSeq.name.trim() : (idx === 0 ? DEFAULT_SEQUENCE_NAME : `版本 ${idx + 1}`),
+          name: typeof rawSeq.name === 'string' && rawSeq.name.trim() ? rawSeq.name.trim() : (idx === 0 ? DEFAULT_SEQUENCE_NAME : `序列 ${idx + 1}`),
           snapshot: {
             tracks: seqTracks,
             trackCount: seqTracks.length,

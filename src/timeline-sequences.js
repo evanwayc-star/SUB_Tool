@@ -46,7 +46,7 @@ const {
 } = audioGroups;
 
 export const DEFAULT_SEQUENCE_ID = 'seq1';
-export const DEFAULT_SEQUENCE_NAME = '主時間軸';
+export const DEFAULT_SEQUENCE_NAME = '主序列';
 
 let _seqIdCounter = 2;
 let _seqClipCounter = 1;
@@ -676,16 +676,16 @@ export function switchTimelineSequence(seqId, { announce = true, onAfterSwitch =
   const tcLabel = secToEncore(landedTime, State.fps || 24, State.dropFrame);
 
   const stSel = $('stSel');
-  if (stSel) stSel.textContent = `時間軸版本：${target.name}（時間碼同步於 ${tcLabel}）`;
+  if (stSel) stSel.textContent = `序列：${target.name}（時間碼同步於 ${tcLabel}）`;
   if (announce) {
-    showToast(`已切換至版本「${target.name}」並對齊時間碼 ${tcLabel}`);
+    showToast(`已切換至序列「${target.name}」並對齊時間碼 ${tcLabel}`);
   }
   return { sequence: target, time: landedTime, timecode: tcLabel };
 }
 
 function uniqueSequenceName(desiredName, excludeId = null) {
   ensureTimelineSequencesInitialized();
-  const base = String(desiredName || '').trim().slice(0, 48) || '新版本';
+  const base = String(desiredName || '').trim().slice(0, 48) || '新序列';
   const taken = new Set(
     State.timelineSequences
       .filter(s => s.id !== excludeId)
@@ -722,12 +722,12 @@ export function createTimelineSequence({
   const usedIds = new Set(State.timelineSequences.map(s => s.id));
   const id = nextSequenceId(usedIds);
   let fallbackName = `${sourceSeq?.name || DEFAULT_SEQUENCE_NAME} - 副本`;
-  if (mode === 'blank') fallbackName = `空白版本 ${State.timelineSequences.length + 1}`;
+  if (mode === 'blank') fallbackName = `空白序列 ${State.timelineSequences.length + 1}`;
   else if (mode === 'media-only') fallbackName = `${sourceSeq?.name || DEFAULT_SEQUENCE_NAME} - 重打字幕`;
     else if (typeof mode === 'string' && mode.startsWith('lang:')) {
     const langCode = normalizeAudioLanguage(mode.slice(5));
     const langLabel = langCode === 'zxx' ? 'M&E' : (audioLanguageLabel(langCode) || langCode);
-    fallbackName = `${langLabel}版本`;
+    fallbackName = `${langLabel}序列`;
   }
   const finalName = uniqueSequenceName(name || fallbackName);
 
@@ -752,7 +752,7 @@ export function createTimelineSequence({
     const res = switchTimelineSequence(newSeq.id, { announce: false, onAfterSwitch });
     if (announce) {
       const tcLabel = secToEncore(res?.time ?? 0, State.fps || 24, State.dropFrame);
-      showToast(`已建立並切換至版本「${finalName}」（${tcLabel}）`);
+      showToast(`已建立並切換至序列「${finalName}」（${tcLabel}）`);
     }
   }
   return newSeq;
@@ -771,7 +771,7 @@ export function renameTimelineSequence(seqId, nextName) {
 export function deleteTimelineSequence(seqId, { onAfterSwitch = null } = {}) {
   ensureTimelineSequencesInitialized();
   if (State.timelineSequences.length <= 1) {
-    showToast('至少須保留一個時間軸版本');
+    showToast('至少須保留一個序列');
     return false;
   }
   const idx = State.timelineSequences.findIndex(s => s.id === seqId);
@@ -788,12 +788,12 @@ export function deleteTimelineSequence(seqId, { onAfterSwitch = null } = {}) {
   } else {
     onAfterSwitch?.(nowTime);
   }
-  showToast(`已刪除時間軸版本「${target.name}」`);
+  showToast(`已刪除序列「${target.name}」`);
   return true;
 }
 
 /**
- * 開啟「新增／複製時間軸版本分頁」對話框。
+ * 開啟「新增／複製序列」對話框。
  */
 export function openCreateSequenceModal({
   defaultSourceId = State.activeSequenceId,
@@ -817,12 +817,12 @@ export function openCreateSequenceModal({
   const suggestNameFor = (seqId, mode) => {
     const seq = State.timelineSequences.find(s => s.id === seqId) || initialSource;
     const srcName = seq?.name || DEFAULT_SEQUENCE_NAME;
-    if (mode === 'blank') return uniqueSequenceName(`空白版本 ${State.timelineSequences.length + 1}`);
+    if (mode === 'blank') return uniqueSequenceName(`空白序列 ${State.timelineSequences.length + 1}`);
     if (mode === 'media-only') return uniqueSequenceName(`${srcName} - 重打字幕`);
     if (mode.startsWith('lang:')) {
       const code = normalizeAudioLanguage(mode.slice(5));
       const label = code === 'zxx' ? 'M&E' : (audioLanguageLabel(code) || code);
-      return uniqueSequenceName(`${label}版本`);
+      return uniqueSequenceName(`${label}序列`);
     }
     return uniqueSequenceName(`${srcName} - 副本`);
   };
@@ -833,17 +833,17 @@ export function openCreateSequenceModal({
 
   const buildModeOptionsHtml = (seqId, selectedMode) => {
     const langs = getLangsFor(seqId);
-    let html = `<option value="full"${selectedMode === 'full' ? ' selected' : ''}>完整複製來源版本（含全部影片剪輯、音軌與所有字幕）</option>`;
+    let html = `<option value="full"${selectedMode === 'full' ? ' selected' : ''}>完整複製來源序列（含全部影片剪輯、音軌與所有字幕）</option>`;
     for (const l of langs) {
       const val = `lang:${l.code}`;
       const detail = [
         l.audioCount ? `${l.audioCount} 組音軌` : (l.dormantMeCount ? `自動啟用素材 ${l.dormantMeCount} 組 M&E 音軌` : ''),
         l.subCount ? `${l.subCount} 條字幕軌` : '',
       ].filter(Boolean).join('＋');
-      html += `<option value="${escapeHTML(val)}"${selectedMode === val ? ' selected' : ''}>從「${escapeHTML(l.label)}」時間軸建立新版本（保留影片剪輯${detail ? `＋${escapeHTML(detail)}` : ''}）</option>`;
+      html += `<option value="${escapeHTML(val)}"${selectedMode === val ? ' selected' : ''}>從「${escapeHTML(l.label)}」建立新序列（保留影片剪輯${detail ? `＋${escapeHTML(detail)}` : ''}）</option>`;
     }
-    html += `<option value="media-only"${selectedMode === 'media-only' ? ' selected' : ''}>保留來源影音與剪輯、清空字幕（重新打點新版本）</option>`;
-    html += `<option value="blank"${selectedMode === 'blank' ? ' selected' : ''}>建立空白時間軸（空序列，可自由放入其他片段）</option>`;
+    html += `<option value="media-only"${selectedMode === 'media-only' ? ' selected' : ''}>保留來源影音與剪輯、清空字幕（重新打點新序列）</option>`;
+    html += `<option value="blank"${selectedMode === 'blank' ? ' selected' : ''}>建立空白序列（空時間軸，可自由放入其他片段）</option>`;
     return html;
   };
 
@@ -851,11 +851,11 @@ export function openCreateSequenceModal({
   const bodyHtml =
     `<div class="dlg-stack" style="display:flex;flex-direction:column;gap:12px">` +
       `<label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">` +
-        `<span style="color:var(--text-dim);font-weight:600">新版本分頁名稱</span>` +
-        `<input type="text" id="newSeqNameInput" maxlength="48" value="${escapeHTML(initialSuggested)}" placeholder="例如：90秒預告剪輯版、英語修剪版" style="padding:6px 8px;font-size:13px">` +
+        `<span style="color:var(--text-dim);font-weight:600">新序列名稱</span>` +
+        `<input type="text" id="newSeqNameInput" maxlength="48" value="${escapeHTML(initialSuggested)}" placeholder="例如：90秒預告剪輯、英語序列" style="padding:6px 8px;font-size:13px">` +
       `</label>` +
       `<label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">` +
-        `<span style="color:var(--text-dim);font-weight:600">複製來源版本</span>` +
+        `<span style="color:var(--text-dim);font-weight:600">複製來源序列</span>` +
         `<select id="newSeqSourceSel" style="padding:6px 8px;font-size:12.5px">${sourceOptionsHtml}</select>` +
       `</label>` +
       `<label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">` +
@@ -863,13 +863,13 @@ export function openCreateSequenceModal({
         `<select id="newSeqModeSel" style="padding:6px 8px;font-size:12.5px">${buildModeOptionsHtml(initialSource.id, resolvedDefaultMode)}</select>` +
       `</label>` +
       `<p class="dlg-hint" style="margin:0;font-size:12px;color:var(--text-dim);line-height:1.5">` +
-        `新版本為獨立序列：在新分頁切割、刪減影片或修改字幕不會影響原版本；切換分頁時會自動對齊當下的播放時間碼。` +
+        `新序列為獨立時間軸：在新序列切割、刪減影片或修改字幕不會影響原序列；切換序列時會自動對齊當下的播放時間碼。` +
       `</p>` +
     `</div>`;
 
-  const session = openModal('新增時間軸版本分頁', bodyHtml, [
+  const session = openModal('新增序列', bodyHtml, [
     {
-      label: '建立新版本',
+      label: '建立新序列',
       primary: true,
       enterDefault: true,
       act: () => {
@@ -928,11 +928,11 @@ export function openRenameSequenceModal(seqId, { onRenamed = null } = {}) {
   const bodyHtml =
     `<div class="dlg-stack" style="display:flex;flex-direction:column;gap:8px">` +
       `<label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">` +
-        `<span style="color:var(--text-dim);font-weight:600">版本名稱</span>` +
+        `<span style="color:var(--text-dim);font-weight:600">序列名稱</span>` +
         `<input type="text" id="renameSeqNameInput" maxlength="48" value="${escapeHTML(target.name)}" style="padding:6px 8px;font-size:13px">` +
       `</label>` +
     `</div>`;
-  const session = openModal('重新命名時間軸版本', bodyHtml, [
+  const session = openModal('重新命名序列', bodyHtml, [
     {
       label: '儲存',
       primary: true,
@@ -959,15 +959,15 @@ export function openRenameSequenceModal(seqId, { onRenamed = null } = {}) {
 export async function confirmDeleteTimelineSequence(seqId, { onDeleted = null } = {}) {
   ensureTimelineSequencesInitialized();
   if (State.timelineSequences.length <= 1) {
-    showToast('至少須保留一個時間軸版本');
+    showToast('至少須保留一個序列');
     return false;
   }
   const target = State.timelineSequences.find(s => s.id === seqId);
   if (!target) return false;
   const ok = await requestConfirmation({
-    title: `刪除版本「${target.name}」`,
-    message: `確定要刪除時間軸版本分頁「${target.name}」嗎？此動作不會影響其他版本分頁的影片與字幕。`,
-    confirmLabel: '刪除版本',
+    title: `刪除序列「${target.name}」`,
+    message: `確定要刪除序列「${target.name}」嗎？此動作不會影響其他序列的影片與字幕。`,
+    confirmLabel: '刪除序列',
     cancelLabel: '取消',
     danger: true,
   });
@@ -987,16 +987,16 @@ export function showSequenceTabContextMenu(e, seqId, { onChanged = null } = {}) 
   const langs = listLanguagesInSequenceSnapshot(snap);
   const items = [
     {
-      label: `複製「${target.name}」為新版本…`,
+      label: `複製「${target.name}」為新序列…`,
       act: () => openCreateSequenceModal({ defaultSourceId: target.id, defaultMode: 'full', onCreated: onChanged }),
     },
     ...langs.map(l => ({
-      label: `從「${target.name}」抽出「${l.label}」建立新版本…`,
+      label: `從「${target.name}」抽出「${l.label}」建立新序列…`,
       act: () => openCreateSequenceModal({ defaultSourceId: target.id, defaultMode: `lang:${l.code}`, onCreated: onChanged }),
     })),
     { sep: true },
     {
-      label: '重新命名版本…',
+      label: '重新命名序列…',
       act: () => openRenameSequenceModal(target.id, { onRenamed: onChanged }),
     },
   ];
@@ -1011,7 +1011,7 @@ export function showSequenceTabContextMenu(e, seqId, { onChanged = null } = {}) 
 }
 
 /**
- * 還原自 `.subtool` 專案檔讀入的多版本序列清單。
+ * 還原自 `.subtool` 專案檔讀入的多序列清單。
  */
 export function restoreProjectSequences(parsedSequences, activeSequenceId) {
   if (!Array.isArray(parsedSequences) || !parsedSequences.length) {
@@ -1021,7 +1021,7 @@ export function restoreProjectSequences(parsedSequences, activeSequenceId) {
   const used = new Set();
   const restored = parsedSequences.map((item, idx) => ({
     id: reserveSequenceId(item.id || `seq${idx + 1}`, used),
-    name: String(item.name || (idx === 0 ? DEFAULT_SEQUENCE_NAME : `版本 ${idx + 1}`)).trim().slice(0, 48) || `版本 ${idx + 1}`,
+    name: String(item.name || (idx === 0 ? DEFAULT_SEQUENCE_NAME : `序列 ${idx + 1}`)).trim().slice(0, 48) || `序列 ${idx + 1}`,
     snapshot: item.snapshot,
     history: null,
     view: null,
