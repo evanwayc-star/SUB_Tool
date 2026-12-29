@@ -18,6 +18,7 @@ on:
         type: choice
         options:
           - macos-15
+          - xcode-27
           - macos-26
           - macos-latest
 
@@ -127,10 +128,19 @@ jobs:
     if: ${{ needs.prepare.outputs.skip != 'true' }}
     runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 45
+    continue-on-error: true
+    outputs:
+      started: ${{ steps.acquired.outputs.started }}
+      done: ${{ steps.upload.outputs.done }}
     env:
       GH_TOKEN: ${{ github.token }}
       EVENT_NAME: ${{ github.event_name }}
     steps:
+      - name: 標記已取得 Apple Silicon 機台
+        id: acquired
+        shell: bash
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
       - name: 檢出對應 Release 版本程式碼
         uses: actions/checkout@v5
         with:
@@ -194,6 +204,133 @@ jobs:
         run: npm run release:verify-mac
 
       - name: 上傳 .dmg 至同版 GitHub Release（不覆蓋 Windows 安裝檔）
+        id: upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${{ needs.prepare.outputs.version }}"
+          ESCAPED_VERSION="${{ needs.prepare.outputs.version }}"
+          ESCAPED_VERSION="${ESCAPED_VERSION//./\\.}"
+          TAG="${{ needs.prepare.outputs.tag }}"
+          DMG="release/SUB Tool-${VERSION}-mac-arm64.dmg"
+          test -f "$DMG"
+
+          DMG_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\.dmg$"
+          ZIP_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\.zip$"
+          EXISTING_ASSETS="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            while IFS= read -r ASSET_NAME; do
+              [[ -z "$ASSET_NAME" ]] && continue
+              if [[ "$ASSET_NAME" =~ $DMG_REGEX || "$ASSET_NAME" =~ $ZIP_REGEX ]]; then
+                echo "移除舊有 Mac 附件：$ASSET_NAME"
+                gh release delete-asset "$TAG" "$ASSET_NAME" -R "$GITHUB_REPOSITORY" --yes
+              fi
+            done <<< "$EXISTING_ASSETS"
+            gh release upload "$TAG" "$DMG" -R "$GITHUB_REPOSITORY"
+          else
+            HAS_DMG="false"
+            while IFS= read -r ASSET_NAME; do
+              [[ -z "$ASSET_NAME" ]] && continue
+              if [[ "$ASSET_NAME" =~ $DMG_REGEX ]]; then
+                HAS_DMG="true"
+              fi
+            done <<< "$EXISTING_ASSETS"
+
+            UPLOAD_FILES=()
+            [[ "$HAS_DMG" != "true" ]] && UPLOAD_FILES+=("$DMG")
+            if [[ "${#UPLOAD_FILES[@]}" -gt 0 ]]; then
+              gh release upload "$TAG" "${UPLOAD_FILES[@]}" -R "$GITHUB_REPOSITORY"
+            else
+              echo "Release $TAG 已存在同版 Mac .dmg，無需重複上傳。"
+            fi
+          fi
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,url,assets
+          echo "done=true" >> "$GITHUB_OUTPUT"
+
+  retry-build-and-upload-mac:
+    name: 備援機池補跑 macOS Apple Silicon (.dmg)
+    needs: [prepare, build-and-upload-mac]
+    if: ${{ always() && needs.prepare.outputs.skip != 'true' && needs['build-and-upload-mac'].outputs.done != 'true' && needs['build-and-upload-mac'].outputs.started != 'true' }}
+    runs-on: ${{ inputs.runner == 'xcode-27' && 'macos-15' || 'xcode-27' }}
+    timeout-minutes: 45
+    continue-on-error: true
+    outputs:
+      started: ${{ steps.acquired.outputs.started }}
+      done: ${{ steps.upload.outputs.done }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EVENT_NAME: ${{ github.event_name }}
+    steps:
+      - name: 標記已取得 Apple Silicon 備援機台
+        id: acquired
+        shell: bash
+        run: echo "started=true" >> "$GITHUB_OUTPUT"
+
+      - name: 檢出對應 Release 版本程式碼
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: 核對 package.json 與 package-lock.json 版號與 tag 一致
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED_VER="${{ needs.prepare.outputs.version }}"
+          PKG_VER="$(node -p "require('./package.json').version")"
+          LOCK_VER="$(node -p "require('./package-lock.json').version")"
+          LOCK_ROOT_VER="$(node -p "require('./package-lock.json').packages?.['']?.version || ''")"
+          if [[ "$PKG_VER" != "$EXPECTED_VER" ]]; then
+            echo "::error::package.json 版號 ($PKG_VER) 與 Release tag (${{ needs.prepare.outputs.tag }}) 不符"
+            exit 1
+          fi
+          if [[ "$LOCK_VER" != "$EXPECTED_VER" || "$LOCK_ROOT_VER" != "$EXPECTED_VER" ]]; then
+            echo "::error::package-lock.json 版號 (version=$LOCK_VER, packages[''].version=$LOCK_ROOT_VER) 與 Release tag (${{ needs.prepare.outputs.tag }}) 不符"
+            exit 1
+          fi
+
+      - name: 設定 Node.js 24
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: 安裝依賴
+        run: npm ci
+
+      - name: 準備並驗證 arm64 FFmpeg/FFprobe
+        run: |
+          npm run native:prepare:mac
+          node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
+
+      - name: 設定鎖定版本 Rust 1.100.0
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup override set 1.100.0
+
+      - name: Cache Rust Cargo artifacts
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            electron/card-vision/target
+          key: ${{ runner.os }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1.100.0-
+
+      - name: 離線測試畫面文字辨識原生引擎
+        run: npm run test:card-vision
+
+      - name: 建置 Apple Silicon Mac 封裝 (.dmg)
+        run: npm run dist:mac:test
+
+      - name: 驗證 Apple Silicon 封裝結構、arm64 二進位與簽章
+        run: npm run release:verify-mac
+
+      - name: 上傳 .dmg 至同版 GitHub Release（不覆蓋 Windows 安裝檔）
+        id: upload
         shell: bash
         run: |
           set -euo pipefail
@@ -234,3 +371,37 @@ jobs:
             fi
           fi
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json tagName,url,assets
+          echo "done=true" >> "$GITHUB_OUTPUT"
+
+  finalize-mac-release:
+    name: 確認 macOS Apple Silicon (.dmg) 發布完成
+    needs: [prepare, build-and-upload-mac, retry-build-and-upload-mac]
+    if: ${{ always() && needs.prepare.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: 核對 GitHub Release 已具備對應版本 .dmg 附件
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ needs['build-and-upload-mac'].outputs.done }}" != "true" && "${{ needs['retry-build-and-upload-mac'].outputs.done }}" != "true" ]]; then
+            if [[ "${{ needs['build-and-upload-mac'].outputs.started }}" == "true" || "${{ needs['retry-build-and-upload-mac'].outputs.started }}" == "true" ]]; then
+              echo "::error::macOS Apple Silicon 建置或封裝驗證失敗，請檢查上方已執行之 macOS job 日誌。"
+            else
+              echo "::error::GitHub Hosted Apple Silicon 機池目前全面滿載逾時，主機池與備援機池皆未能於排隊時限內取得執行器。"
+            fi
+            exit 1
+          fi
+          TAG="${{ needs.prepare.outputs.tag }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
+          ESCAPED_VERSION="${VERSION//./\\.}"
+          DMG_REGEX="^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\\.dmg$"
+          RELEASE_JSON="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets)"
+          HAS_DMG="$(jq -r --arg re "$DMG_REGEX" '[.assets[].name | test($re)] | any' <<< "$RELEASE_JSON")"
+          if [[ "$HAS_DMG" != "true" ]]; then
+            echo "::error::Release $TAG 仍缺少 SUB Tool-${VERSION}-mac-arm64.dmg 附件。"
+            exit 1
+          fi
+          echo "已確認 Release $TAG 具備完整 mac-arm64 .dmg 附件。"
