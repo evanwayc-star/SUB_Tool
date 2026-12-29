@@ -75,7 +75,7 @@ jobs:
           New-Item -ItemType Directory -Force electron/ffmpeg | Out-Null
           Copy-Item -LiteralPath $env:FFMPEG_PATH, $env:FFPROBE_PATH -Destination electron/ffmpeg
       - name: Cache Rust Cargo artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry/index/
@@ -115,7 +115,7 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal
           rustup override set 1.100.0
       - name: Cache Rust Cargo artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry/index/

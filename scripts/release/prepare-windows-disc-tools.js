@@ -14,12 +14,40 @@ async function matches(filename, expected) {
   catch (error) { if (error.code === 'ENOENT') return false; throw error; }
 }
 
-async function download(url, expectedHash, fetchImpl) {
-  const response = await fetchImpl(url, { signal: AbortSignal.timeout(90000) });
-  if (!response.ok) throw new Error(`光碟工具下載失敗：HTTP ${response.status} ${url}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (sha256(bytes) !== expectedHash) throw new Error(`光碟工具 SHA-256 不符：${url}`);
-  return bytes;
+function isRetryableStatus(status) {
+  return status === 408 || status === 429 || (status >= 500 && status <= 599);
+}
+
+async function download(url, expectedHash, fetchImpl, { maxAttempts = 3, retryDelayMs = 1500 } = {}) {
+  let lastError;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await fetchImpl(url, { signal: AbortSignal.timeout(90000) });
+      if (!response.ok) {
+        const error = new Error(`光碟工具下載失敗：HTTP ${response.status} ${url}`);
+        if (attempt < maxAttempts && isRetryableStatus(response.status)) {
+          lastError = error;
+          await new Promise(resolve => setTimeout(resolve, retryDelayMs * attempt));
+          continue;
+        }
+        throw error;
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (sha256(bytes) !== expectedHash) throw new Error(`光碟工具 SHA-256 不符：${url}`);
+      return bytes;
+    } catch (error) {
+      if (error?.message?.startsWith('光碟工具下載失敗：HTTP ') || error?.message?.startsWith('光碟工具 SHA-256 不符：')) {
+        throw error;
+      }
+      lastError = error;
+      if (attempt < maxAttempts) {
+        await new Promise(resolve => setTimeout(resolve, retryDelayMs * attempt));
+        continue;
+      }
+      throw lastError;
+    }
+  }
+  throw lastError;
 }
 
 function probeTools(directory) {
@@ -98,4 +126,4 @@ if (require.main === module) {
   main(process.argv.slice(2)).catch(error => { console.error(error.message); process.exitCode = 1; });
 }
 
-module.exports = { prepareWindowsDiscTools };
+module.exports = { prepareWindowsDiscTools, download };

@@ -14,16 +14,22 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
   group: release-mac-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: false
 
 jobs:
-  build-and-upload-mac:
-    name: 建置並發布 macOS Apple Silicon (.dmg)
-    runs-on: macos-latest
-    timeout-minutes: 45
+  # 先在輕量 Ubuntu 檢查附件並等待進行中的 CI macOS 驗證釋放 runner，避免與 CI 同時搶占 macOS arm64 機台導致排隊逾時。
+  prepare:
+    name: 檢查發佈條件並排開 CI macOS 機台
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      version: ${{ steps.check.outputs.version }}
+      skip: ${{ steps.check.outputs.skip }}
     env:
       GH_TOKEN: ${{ github.token }}
       TARGET_TAG: ${{ github.event.release.tag_name || inputs.tag }}
@@ -62,73 +68,129 @@ jobs:
             echo "skip=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 檢出對應 Release 版本程式碼
-        if: steps.check.outputs.skip != 'true'
-        uses: actions/checkout@v5
-        with:
-          ref: ${{ steps.check.outputs.tag }}
-
-      - name: 核對 package.json 與 package-lock.json 版號與 tag 一致
+      - name: 等待進行中的 CI macOS 驗證釋放機台
         if: steps.check.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          EXPECTED_VER="${{ steps.check.outputs.version }}"
+          if [[ "$EVENT_NAME" == "release" ]]; then
+            sleep 10
+          fi
+          MAX_WAIT_SECONDS=1500
+          INTERVAL_SECONDS=20
+          ELAPSED=0
+          while true; do
+            ACTIVE_RUN_IDS="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?per_page=10" \
+              --jq '.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending") | .id' 2>/dev/null || true)"
+            MAC_BUSY=0
+            while IFS= read -r RUN_ID; do
+              [[ -z "$RUN_ID" ]] && continue
+              JOBS_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?per_page=20" 2>/dev/null || true)"
+              [[ -z "$JOBS_JSON" ]] && continue
+              JOB_TOTAL="$(jq -r '.jobs | length' <<< "$JOBS_JSON")"
+              if [[ "$JOB_TOTAL" -eq 0 ]]; then
+                MAC_BUSY=1
+                break
+              fi
+              ACTIVE_MAC="$(jq -r '[.jobs[] | select((.name | test("macOS"; "i")) and (.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending"))] | length' <<< "$JOBS_JSON")"
+              if [[ "$ACTIVE_MAC" -gt 0 ]]; then
+                MAC_BUSY=1
+                break
+              fi
+            done <<< "$ACTIVE_RUN_IDS"
+
+            if [[ "$MAC_BUSY" -eq 0 ]]; then
+              echo "CI 目前沒有佔用 macOS runner，開始進入 macOS Apple Silicon 建置。"
+              break
+            fi
+            if [[ "$ELAPSED" -ge "$MAX_WAIT_SECONDS" ]]; then
+              echo "::notice::等待 CI macOS 驗證已達 ${MAX_WAIT_SECONDS} 秒上限，直接繼續進入 macOS 建置。"
+              break
+            fi
+            echo "偵測到 CI 正在使用 macOS runner，等待 ${INTERVAL_SECONDS} 秒後重檢（已等 ${ELAPSED}/${MAX_WAIT_SECONDS} 秒）..."
+            sleep "$INTERVAL_SECONDS"
+            ELAPSED=$((ELAPSED + INTERVAL_SECONDS))
+          done
+
+  build-and-upload-mac:
+    name: 建置並發布 macOS Apple Silicon (.dmg)
+    needs: prepare
+    if: ${{ needs.prepare.outputs.skip != 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EVENT_NAME: ${{ github.event_name }}
+    steps:
+      - name: 檢出對應 Release 版本程式碼
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: 核對 package.json 與 package-lock.json 版號與 tag 一致
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED_VER="${{ needs.prepare.outputs.version }}"
           PKG_VER="$(node -p "require('./package.json').version")"
           LOCK_VER="$(node -p "require('./package-lock.json').version")"
           LOCK_ROOT_VER="$(node -p "require('./package-lock.json').packages?.['']?.version || ''")"
           if [[ "$PKG_VER" != "$EXPECTED_VER" ]]; then
-            echo "::error::package.json 版號 ($PKG_VER) 與 Release tag (${{ steps.check.outputs.tag }}) 不符"
+            echo "::error::package.json 版號 ($PKG_VER) 與 Release tag (${{ needs.prepare.outputs.tag }}) 不符"
             exit 1
           fi
           if [[ "$LOCK_VER" != "$EXPECTED_VER" || "$LOCK_ROOT_VER" != "$EXPECTED_VER" ]]; then
-            echo "::error::package-lock.json 版號 (version=$LOCK_VER, packages[''].version=$LOCK_ROOT_VER) 與 Release tag (${{ steps.check.outputs.tag }}) 不符"
+            echo "::error::package-lock.json 版號 (version=$LOCK_VER, packages[''].version=$LOCK_ROOT_VER) 與 Release tag (${{ needs.prepare.outputs.tag }}) 不符"
             exit 1
           fi
 
       - name: 設定 Node.js 24
-        if: steps.check.outputs.skip != 'true'
         uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
 
       - name: 安裝依賴
-        if: steps.check.outputs.skip != 'true'
         run: npm ci
 
       - name: 準備並驗證 arm64 FFmpeg/FFprobe
-        if: steps.check.outputs.skip != 'true'
         run: |
           npm run native:prepare:mac
           node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
 
       - name: 設定鎖定版本 Rust 1.100.0
-        if: steps.check.outputs.skip != 'true'
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup override set 1.100.0
 
+      - name: Cache Rust Cargo artifacts
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            electron/card-vision/target
+          key: ${{ runner.os }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-1.100.0-
+
       - name: 離線測試畫面文字辨識原生引擎
-        if: steps.check.outputs.skip != 'true'
         run: npm run test:card-vision
 
       - name: 建置 Apple Silicon Mac 封裝 (.dmg)
-        if: steps.check.outputs.skip != 'true'
         run: npm run dist:mac:test
 
       - name: 驗證 Apple Silicon 封裝結構、arm64 二進位與簽章
-        if: steps.check.outputs.skip != 'true'
         run: npm run release:verify-mac
 
       - name: 上傳 .dmg 至同版 GitHub Release（不覆蓋 Windows 安裝檔）
-        if: steps.check.outputs.skip != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          VERSION="${{ steps.check.outputs.version }}"
+          VERSION="${{ needs.prepare.outputs.version }}"
           ESCAPED_VERSION="${VERSION//./\\.}"
-          TAG="${{ steps.check.outputs.tag }}"
+          TAG="${{ needs.prepare.outputs.tag }}"
           DMG="release/SUB Tool-${VERSION}-mac-arm64.dmg"
           test -f "$DMG"
 

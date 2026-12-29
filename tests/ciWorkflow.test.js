@@ -1,7 +1,12 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+
+const require = createRequire(import.meta.url);
+const { download: downloadDiscTool } = require('../scripts/release/prepare-windows-disc-tools.js');
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const WINDOWS_MARKER = '// @subtool-ci windows';
@@ -30,6 +35,7 @@ describe('GitHub Actions 平台分流', () => {
     expect(workflow.split(/\r?\n/).filter(line => /^\s*- run: npm test(?:\s|$)/.test(line))).toEqual([]);
     expect(workflow).not.toContain('actions/checkout@v4');
     expect(workflow).not.toContain('actions/setup-node@v4');
+    expect(workflow).not.toContain('actions/cache@v4');
     expect(pkg.scripts['test:ci:portable']).toBe('node scripts/ci/run-test-group.mjs portable');
     expect(pkg.scripts['test:ci:windows']).toBe('node scripts/ci/run-test-group.mjs windows');
 
@@ -67,5 +73,33 @@ describe('GitHub Actions 平台分流', () => {
         || /path\.join\(path\.dirname\(FFMPEG\),\s*['"]ffprobe\.exe['"]\)/.test(source);
     }).map(file => path.relative(ROOT, file).replaceAll('\\', '/'));
     expect(bypasses).toEqual([]);
+  });
+
+  it('Windows 光碟工具下載遇暫時性 HTTP 503 會自動重試，404 與雜湊不符則立即失敗', async () => {
+    const payload = Buffer.from('verified-disc-tool-payload');
+    const hash = createHash('sha256').update(payload).digest('hex');
+
+    let calls = 0;
+    const bytes = await downloadDiscTool('https://example.invalid/tool.txt', hash, async () => {
+      calls += 1;
+      if (calls === 1) return { ok: false, status: 503 };
+      return { ok: true, status: 200, arrayBuffer: async () => payload };
+    }, { maxAttempts: 3, retryDelayMs: 1 });
+    expect(calls).toBe(2);
+    expect(bytes.equals(payload)).toBe(true);
+
+    let notFoundCalls = 0;
+    await expect(downloadDiscTool('https://example.invalid/missing.txt', hash, async () => {
+      notFoundCalls += 1;
+      return { ok: false, status: 404 };
+    }, { maxAttempts: 3, retryDelayMs: 1 })).rejects.toThrow('HTTP 404');
+    expect(notFoundCalls).toBe(1);
+
+    let mismatchCalls = 0;
+    await expect(downloadDiscTool('https://example.invalid/corrupt.txt', hash, async () => {
+      mismatchCalls += 1;
+      return { ok: true, status: 200, arrayBuffer: async () => Buffer.from('corrupt') };
+    }, { maxAttempts: 3, retryDelayMs: 1 })).rejects.toThrow('SHA-256 不符');
+    expect(mismatchCalls).toBe(1);
   });
 });

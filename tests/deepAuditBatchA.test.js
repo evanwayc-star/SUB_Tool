@@ -477,17 +477,30 @@ describe('Batch A 深度稽核修復回歸測試', () => {
   });
 
   describe('[H-3, L-7 & M-1] GitHub Actions release-mac.yml 與 ci.yml 契約驗證', () => {
-    it('release-mac.yml 檢查 Draft/Prerelease、精確版號空白/句點正規化、package-lock 版號、card-vision 測試與冪等上傳', () => {
+    it('release-mac.yml 先在 Ubuntu 檢查條件並排開進行中 CI macOS 驗證，再於 macos-latest 核對版號、共用 Cargo 快取並冪等上傳單一 DMG', () => {
       const raw = fs.readFileSync(path.join(ROOT, '.github/workflows/release-mac.yml'), 'utf8');
       const doc = yaml.load(raw);
-      const steps = doc.jobs['build-and-upload-mac'].steps;
+      expect(doc.permissions).toEqual({ contents: 'write', actions: 'read' });
 
-      const checkStep = steps.find(s => s.id === 'check');
+      const prepareJob = doc.jobs.prepare;
+      expect(prepareJob['runs-on']).toBe('ubuntu-latest');
+      const checkStep = prepareJob.steps.find(s => s.id === 'check');
       expect(checkStep.run).toContain('--json isDraft,isPrerelease,assets');
       expect(checkStep.run).toContain('IS_DRAFT');
       expect(checkStep.run).toContain('IS_PRERELEASE');
       expect(checkStep.run).toContain('^SUB[ .]Tool-${ESCAPED_VERSION}-mac-arm64\\\\.dmg$');
       expect(checkStep.run).not.toContain('HAS_ZIP');
+
+      const waitStep = prepareJob.steps.find(s => s.run?.includes('workflows/ci.yml/runs'));
+      expect(waitStep).toBeTruthy();
+      expect(waitStep.run).toContain('MAX_WAIT_SECONDS=');
+      expect(waitStep.run).toContain('test("macOS"; "i")');
+
+      const buildJob = doc.jobs['build-and-upload-mac'];
+      expect(buildJob.needs).toBe('prepare');
+      expect(buildJob.if).toContain("needs.prepare.outputs.skip != 'true'");
+      expect(buildJob['runs-on']).toBe('macos-latest');
+      const steps = buildJob.steps;
 
       // 實證該正則同時命中空白與 GitHub 正規化句點，且絕不誤配舊版或其他附件
       const ver = '10.3.9'.replace(/\./g, '\\.');
@@ -502,6 +515,10 @@ describe('Batch A 深度稽核修復回歸測試', () => {
       expect(verStep.run).toContain("require('./package-lock.json').version");
       expect(verStep.run).toContain("packages?.['']?.version");
 
+      const cacheStep = steps.find(s => s.uses === 'actions/cache@v5');
+      expect(cacheStep).toBeTruthy();
+      expect(cacheStep.with.path).toContain('electron/card-vision/target');
+
       expect(steps.some(s => s.run?.includes('npm run test:card-vision'))).toBe(true);
       expect(steps.some(s => s.run?.includes('native:prepare:frame-ocr'))).toBe(false);
 
@@ -511,7 +528,7 @@ describe('Batch A 深度稽核修復回歸測試', () => {
       expect(uploadStep.run).toContain('UPLOAD_FILES=()');
     });
 
-    it('ci.yml 具備最小權限、concurrency 搶占取消、paths-ignore、合理 timeout-minutes 與 Cargo 快取', () => {
+    it('ci.yml 具備最小權限、concurrency 搶占取消、paths-ignore、合理 timeout-minutes 與 Node 24 Cargo 快取', () => {
       const raw = fs.readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
       const doc = yaml.load(raw);
 
@@ -528,7 +545,7 @@ describe('Batch A 深度稽核修復回歸測試', () => {
       expect(doc.jobs['macos-arm64']['timeout-minutes']).toBe(35);
 
       for (const jobName of ['windows-desktop', 'macos-arm64']) {
-        const cacheStep = doc.jobs[jobName].steps.find(s => s.uses === 'actions/cache@v4');
+        const cacheStep = doc.jobs[jobName].steps.find(s => s.uses === 'actions/cache@v5');
         expect(cacheStep).toBeTruthy();
         expect(cacheStep.with.path).toContain('electron/card-vision/target');
       }
