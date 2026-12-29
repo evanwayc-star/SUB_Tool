@@ -12,12 +12,14 @@ on:
         required: true
         type: string
       runner:
-        description: 'Apple Silicon macOS 建置機池（預設 macos-15 避開 macos-latest 排隊壅塞）'
+        description: 'macOS 建置機池（預設 macos-15；若 arm64 機池滿載可自動或手動改用 macos-15-intel 交叉封裝 arm64）'
         required: false
         default: 'macos-15'
         type: choice
         options:
           - macos-15
+          - macos-15-intel
+          - macos-26-intel
           - xcode-27
           - macos-26
           - macos-latest
@@ -173,14 +175,34 @@ jobs:
         run: npm ci
 
       - name: 準備並驗證 arm64 FFmpeg/FFprobe
+        shell: bash
         run: |
-          npm run native:prepare:mac
+          set -euo pipefail
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            npm run native:prepare:mac
+          else
+            echo "目前為 Intel macOS ($(uname -m))，跨架構下載並核對 darwin-arm64 FFmpeg/FFprobe..."
+            rm -f node_modules/ffmpeg-static/ffmpeg* node_modules/@derhuerst/ffprobe-static/ffprobe*
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/ffmpeg-static/install.js
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/@derhuerst/ffprobe-static/install.js
+            mkdir -p electron/ffmpeg/darwin-arm64
+            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
+            cp node_modules/ffmpeg-static/ffmpeg.LICENSE electron/ffmpeg/darwin-arm64/ffmpeg.LICENSE
+            cp node_modules/ffmpeg-static/ffmpeg.README electron/ffmpeg/darwin-arm64/ffmpeg.README
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.LICENSE electron/ffmpeg/darwin-arm64/ffprobe.LICENSE
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.README electron/ffmpeg/darwin-arm64/ffprobe.README
+            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffmpeg | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffprobe | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+          fi
           node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
 
       - name: 設定鎖定版本 Rust 1.100.0
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup override set 1.100.0
+          rustup target add aarch64-apple-darwin
 
       - name: Cache Rust Cargo artifacts
         uses: actions/cache@v5
@@ -190,15 +212,39 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             electron/card-vision/target
-          key: ${{ runner.os }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-1.100.0-
             ${{ runner.os }}-cargo-1.100.0-
 
       - name: 離線測試畫面文字辨識原生引擎
         run: npm run test:card-vision
 
       - name: 建置 Apple Silicon Mac 封裝 (.dmg)
-        run: npm run dist:mac:test
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            npm run dist:mac:test
+          else
+            echo "目前為 Intel macOS ($(uname -m))，以 aarch64-apple-darwin 交叉編譯 subtool-card-vision 並封裝 arm64 .dmg..."
+            cargo fetch --locked --target aarch64-apple-darwin --manifest-path electron/card-vision/Cargo.toml
+            cargo build --release --locked --target aarch64-apple-darwin --manifest-path electron/card-vision/Cargo.toml
+            node -e "
+              const fs = require('node:fs');
+              const path = require('node:path');
+              const { generateCardVisionNotices } = require('./scripts/release/card-vision-notices');
+              const root = path.resolve('electron/card-vision');
+              const output = path.join(root, 'bin', 'darwin-arm64');
+              generateCardVisionNotices({ root, output, target: 'aarch64-apple-darwin' });
+              const dst = path.join(output, 'subtool-card-vision');
+              fs.copyFileSync(path.join(root, 'target', 'aarch64-apple-darwin', 'release', 'subtool-card-vision'), dst);
+              fs.chmodSync(dst, 0o755);
+            "
+            /usr/bin/file -b electron/card-vision/bin/darwin-arm64/subtool-card-vision | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+            npm run build
+            npx electron-builder --mac --arm64 -c.mac.identity=- -c.mac.hardenedRuntime=false
+          fi
 
       - name: 驗證 Apple Silicon 封裝結構、arm64 二進位與簽章
         run: npm run release:verify-mac
@@ -252,7 +298,7 @@ jobs:
     name: 備援機池補跑 macOS Apple Silicon (.dmg)
     needs: [prepare, build-and-upload-mac]
     if: ${{ always() && needs.prepare.outputs.skip != 'true' && needs['build-and-upload-mac'].outputs.done != 'true' && needs['build-and-upload-mac'].outputs.started != 'true' }}
-    runs-on: ${{ inputs.runner == 'xcode-27' && 'macos-15' || 'xcode-27' }}
+    runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-26-intel' || 'macos-15-intel' }}
     timeout-minutes: 45
     continue-on-error: true
     outputs:
@@ -299,14 +345,34 @@ jobs:
         run: npm ci
 
       - name: 準備並驗證 arm64 FFmpeg/FFprobe
+        shell: bash
         run: |
-          npm run native:prepare:mac
+          set -euo pipefail
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            npm run native:prepare:mac
+          else
+            echo "目前為 Intel macOS ($(uname -m))，跨架構下載並核對 darwin-arm64 FFmpeg/FFprobe..."
+            rm -f node_modules/ffmpeg-static/ffmpeg* node_modules/@derhuerst/ffprobe-static/ffprobe*
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/ffmpeg-static/install.js
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/@derhuerst/ffprobe-static/install.js
+            mkdir -p electron/ffmpeg/darwin-arm64
+            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
+            cp node_modules/ffmpeg-static/ffmpeg.LICENSE electron/ffmpeg/darwin-arm64/ffmpeg.LICENSE
+            cp node_modules/ffmpeg-static/ffmpeg.README electron/ffmpeg/darwin-arm64/ffmpeg.README
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.LICENSE electron/ffmpeg/darwin-arm64/ffprobe.LICENSE
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.README electron/ffmpeg/darwin-arm64/ffprobe.README
+            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffmpeg | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffprobe | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+          fi
           node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
 
       - name: 設定鎖定版本 Rust 1.100.0
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup override set 1.100.0
+          rustup target add aarch64-apple-darwin
 
       - name: Cache Rust Cargo artifacts
         uses: actions/cache@v5
@@ -316,15 +382,39 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             electron/card-vision/target
-          key: ${{ runner.os }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-1.100.0-
             ${{ runner.os }}-cargo-1.100.0-
 
       - name: 離線測試畫面文字辨識原生引擎
         run: npm run test:card-vision
 
       - name: 建置 Apple Silicon Mac 封裝 (.dmg)
-        run: npm run dist:mac:test
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            npm run dist:mac:test
+          else
+            echo "目前為 Intel macOS ($(uname -m))，以 aarch64-apple-darwin 交叉編譯 subtool-card-vision 並封裝 arm64 .dmg..."
+            cargo fetch --locked --target aarch64-apple-darwin --manifest-path electron/card-vision/Cargo.toml
+            cargo build --release --locked --target aarch64-apple-darwin --manifest-path electron/card-vision/Cargo.toml
+            node -e "
+              const fs = require('node:fs');
+              const path = require('node:path');
+              const { generateCardVisionNotices } = require('./scripts/release/card-vision-notices');
+              const root = path.resolve('electron/card-vision');
+              const output = path.join(root, 'bin', 'darwin-arm64');
+              generateCardVisionNotices({ root, output, target: 'aarch64-apple-darwin' });
+              const dst = path.join(output, 'subtool-card-vision');
+              fs.copyFileSync(path.join(root, 'target', 'aarch64-apple-darwin', 'release', 'subtool-card-vision'), dst);
+              fs.chmodSync(dst, 0o755);
+            "
+            /usr/bin/file -b electron/card-vision/bin/darwin-arm64/subtool-card-vision | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+            npm run build
+            npx electron-builder --mac --arm64 -c.mac.identity=- -c.mac.hardenedRuntime=false
+          fi
 
       - name: 驗證 Apple Silicon 封裝結構、arm64 二進位與簽章
         run: npm run release:verify-mac
