@@ -11,6 +11,15 @@ on:
         description: '目標 Release tag（例如 v10.3.9）'
         required: true
         type: string
+      runner:
+        description: 'Apple Silicon macOS 建置機池（預設 macos-15 避開 macos-latest 排隊壅塞）'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+          - macos-latest
 
 permissions:
   contents: write
@@ -116,7 +125,7 @@ jobs:
     name: 建置並發布 macOS Apple Silicon (.dmg)
     needs: prepare
     if: ${{ needs.prepare.outputs.skip != 'true' }}
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ github.token }}

@@ -97,7 +97,8 @@ jobs:
 
   macos-arm64:
     name: macOS Apple Silicon 驗證
-    runs-on: macos-latest
+    # 固定使用獨立 Apple Silicon arm64 機池 macos-15，避開 macos-latest（macos-26-arm64）尖峰排隊逾時並確保 Sequoia/Tahoe 相容性。
+    runs-on: macos-15
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
