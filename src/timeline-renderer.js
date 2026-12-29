@@ -3114,16 +3114,12 @@ function renderAtrackGutter(){
       head.style.height=row.h+'px';
       head.style.setProperty('--audlang-color',row.color||'#38bdf8');
       head.dataset.audioLangGroup=row.langKey;
-      const isProjectScope=row.scope==='project';
       const countUnit=row.scope==='source-lanes'?'來源':'組';
       head.innerHTML=
         `<button type="button" class="tl-audlang-toggle" title="${row.collapsed?'展開':'摺疊'}「${escapeHTML(row.label)}」音軌分組" aria-expanded="${!row.collapsed}">${row.collapsed?'▸':'▾'}</button>`+
         `<span class="tl-audlang-dot" style="background:${row.color||'#38bdf8'}" aria-hidden="true"></span>`+
         `<span class="tl-audlang-name" title="${escapeHTML(row.label)}（${row.groupCount} ${countUnit} · ${row.channelCount} 軌）">${escapeHTML(row.label)}</span>`+
-        `<span class="tl-audlang-meta">${row.groupCount}${countUnit}·${row.channelCount}軌</span>`+
-        (isProjectScope
-          ? `<button type="button" class="tl-audlang-mon${row.monitored?' on':''}" title="監聽「${escapeHTML(row.label)}」主音訊群組（Ctrl+點擊可疊聽整組）">監聽</button>`
-          : '');
+        `<span class="tl-audlang-meta">${row.groupCount}${countUnit}·${row.channelCount}軌</span>`;
       const toggleCollapse=()=>{
         if(!State.audioLanguageCollapsed || typeof State.audioLanguageCollapsed!=='object') State.audioLanguageCollapsed={};
         if(State.audioLanguageCollapsed[row.langKey]) delete State.audioLanguageCollapsed[row.langKey];
@@ -3135,30 +3131,6 @@ function renderAtrackGutter(){
         if(ev.target.closest('button')) return;
         toggleCollapse();
       });
-      if(isProjectScope){
-        head.querySelector('.tl-audlang-mon').onclick=ev=>{
-          ev.stopPropagation();
-          const allStreams=State.audioProject?.exportLayout?.streams||[];
-          const cur=normalizeMonitorState(State.audioProject?.monitor, allStreams);
-          const preferred=row.groups.find(g=>!String(g.role||'').endsWith('ME') && g.role!=='HI' && g.role!=='VI-N') || row.groups[0];
-          if(!preferred) return;
-          if(ev.ctrlKey||ev.metaKey){
-            const next=new Set(cur.mode==='group'?cur.groupIds:allStreams.map(item=>String(item.id)));
-            const allIn=row.groupIds.every(id=>next.has(id));
-            if(allIn && next.size>row.groupIds.length) row.groupIds.forEach(id=>next.delete(id));
-            else row.groupIds.forEach(id=>next.add(id));
-            State.audioProject.monitor=normalizeMonitorState({...cur,mode:'group',groupIds:[...next]}, allStreams);
-            showToast(`疊聽發音語言：${row.label}`);
-          }else{
-            State.audioProject.monitor=normalizeMonitorState({...cur,mode:'group',groupIds:[String(preferred.id)]}, allStreams);
-            showToast(`監聽發音語言：${row.label}（${formatAudioGroupName(preferred)}）`);
-          }
-          const targetBusSet=new Set((preferred.busIds||[]).map(String));
-          const fedEntries=audioTimelineEntries().filter(entry=>entryChannelsForBusSet(entry, targetBusSet).length>0);
-          if(isGroupAllSourcesMuted(fedEntries)) unmuteGroupFeedingSources(fedEntries);
-          emit('audio:busChanged',{busId:preferred.busIds?.[0]||null,field:'monitor',value:State.audioProject.monitor});
-        };
-      }
       gut.appendChild(head);
       continue;
     }

@@ -285,9 +285,10 @@ describe('依發音語言分組（時間軸／音量表／專案音軌設定）�
     expect(document.querySelectorAll('#tlGutterAtracks .agtrack.has-vocal-control')).toHaveLength(0);
     expect(document.querySelector('#tlAtracks .tl-audlang-lane-summary').textContent).toContain('英語');
 
-    // 展開回原狀並點「國語」的監聽鈕
+    // 展開回原狀：語言標頭不重複放「監聽」按鈕，改由各群組軌頭監聽圓點切換監聽
     document.querySelectorAll('#tlGutterAtracks .tl-audlang-head')[0].querySelector('.tl-audlang-toggle').click();
-    document.querySelectorAll('#tlGutterAtracks .tl-audlang-head')[1].querySelector('.tl-audlang-mon').click();
+    expect(document.querySelector('#tlGutterAtracks .tl-audlang-mon')).toBeNull();
+    document.querySelector('#tlGutterAtracks .agtrack-group[data-audio-group-id="g-cmn-20"] .aggrp-mon-dot').click();
     expect(State.audioProject.monitor.groupIds).toEqual(['g-cmn-20']);
 
     // 2. 音量表顯示全部 16 軌並以發音語言分組（英語 8 軌 + 國語 8 軌）
@@ -1788,7 +1789,7 @@ describe('輸出語言多選與拖曳排序、音量表 Ctrl 多選提示與無�
     vi.runAllTimers();
     const fileBadge = document.querySelector('.audio-route-source b');
     expect(fileBadge?.textContent).toBe('The Land of Sometimes_FTR_24fps_20FM+20ME+51FM+51ME.mov');
-    UI.closeModal({ committed: true });
+    UI.closeModal();
     vi.runAllTimers();
 
     // 2. 音量表：顯示「按住 Ctrl 點選可增加監聽類別」並可按 Ctrl 點擊語言標籤將整個語言類別加入監聽
@@ -1821,5 +1822,53 @@ describe('輸出語言多選與拖曳排序、音量表 Ctrl 多選提示與無�
     expect(document.querySelectorAll('#sublist .sub-row').length).toBe(0);
     expect(document.getElementById('subCount')?.textContent).toBe('無字幕軌');
     expect(document.querySelector('#sublist .empty')?.textContent).toContain('尚無字幕');
+
+    // 4. 輸出檔案音軌設定：上方語言卡片與下方表格列皆清楚標示各自來源素材檔名（區分 MOV 與 WAV 兩組 2.0FM-英語）
+    State.audioProject.sourceMaps['src-mov'].channels = State.audioProject.sourceMaps['src-mov'].channels.filter(c => c.sourceChannel >= 2 && c.sourceChannel < 18);
+    State.audioProject.sourceMaps['src-wav-en'] = {
+      channels: [
+        { sourceStream: 0, sourceChannel: 0, enabled: true, gain: 1, busIds: ['b1'] },
+        { sourceStream: 0, sourceChannel: 1, enabled: true, gain: 1, busIds: ['b2'] },
+      ],
+    };
+    State.audioProject.sourceMaps['src-wav-zh'] = {
+      channels: [
+        { sourceStream: 0, sourceChannel: 0, enabled: true, gain: 1, busIds: ['b19'] },
+        { sourceStream: 0, sourceChannel: 1, enabled: true, gain: 1, busIds: ['b20'] },
+      ],
+    };
+    const extListSpy = vi.spyOn(Media.externalAudio, 'list').mockReturnValue([
+      { id: 'ext-en', audioSourceId: 'src-wav-en', name: 'The Land of Sometimes_FTR_24fps_20FM.wav', enabled: true },
+      { id: 'ext-zh', audioSourceId: 'src-wav-zh', name: 'The Land of Sometimes_FTR_24fps_20FM_國語.wav', enabled: true },
+    ]);
+    try {
+      const spec = createDeliveryAudioSpec(State.audioProject, {});
+      AudioRouting.openDeliveryOutputSettings(spec, vi.fn(), { deliveryFormat: 'prores' });
+      vi.runAllTimers();
+      const pillSrcs = [...document.querySelectorAll('.audio-lang-order-chip[data-lang-key="lang:eng"] .audio-subpill-src')].map(el => el.textContent.trim());
+      expect(pillSrcs.length).toBeGreaterThanOrEqual(2);
+      expect(pillSrcs.join(' | ')).toContain('20FM.wav');
+      expect(pillSrcs.join(' | ')).toContain('.mov');
+
+      const rowTags = [...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id] .audio-output-source-name')].map(el => el.textContent.trim());
+      expect(rowTags.join(' | ')).toContain('20FM.wav');
+      expect(rowTags.join(' | ')).toContain('.mov');
+      expect(rowTags.join(' | ')).toContain('國語.wav');
+
+      // 改選 eng-20-a 的 A 軌到 b19/b20（國語 WAV）→ 下方來源標籤與上方膠囊即時同步切換
+      const engARow = document.querySelector('.audio-output-table tbody tr[data-stream-id="eng-20-a"]');
+      const [busL, busR] = engARow.querySelectorAll('.audio-output-bus');
+      busL.value = 'b19';
+      busR.value = 'b20';
+      busR.dispatchEvent(new Event('change', { bubbles: true }));
+      vi.runAllTimers();
+      expect(engARow.querySelector('.audio-output-source-name')?.textContent.trim()).toContain('國語.wav');
+      expect(document.querySelector('.audio-lang-subpill[data-stream-toggle-id="eng-20-a"] .audio-subpill-src')?.textContent.trim()).toContain('國語.wav');
+
+      UI.closeModal();
+      vi.runAllTimers();
+    } finally {
+      extListSpy.mockRestore();
+    }
   });
 });

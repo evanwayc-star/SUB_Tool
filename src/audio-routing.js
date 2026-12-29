@@ -1478,6 +1478,51 @@ function outputSourceGroupSelectHtml(stream, index, catalog, p, layout){
   return `<select class="${cls}" aria-label="輸出 ${index+1} 選用素材與編組" title="${escapeHTML(title)}">${opts.join('')}</select>`;
 }
 
+function describeStreamSourceFiles(stream, projectState, { maxLen = 24 } = {}){
+  const p = projectState || project();
+  const sourceMaps = (p?.sourceMaps && Object.keys(p.sourceMaps).length)
+    ? p.sourceMaps
+    : (project()?.sourceMaps || {});
+  const busSet = new Set((stream?.busIds || []).map(String).filter(Boolean));
+  if (!busSet.size || !Object.keys(sourceMaps).length) return { count: 0, shortText: '', fullText: '' };
+
+  const nameById = new Map();
+  const registerSourceName = (item, fallback) => {
+    if (!item) return;
+    const label = item.name || fallback;
+    for (const key of [clipSourceId(item), item.audioSourceId, item.audioSrc, item.id]) {
+      if (key && !nameById.has(key)) nameById.set(key, label);
+    }
+  };
+  for (const clip of State.clips || []) registerSourceName(clip, '影片音訊');
+  for (const ext of Media.externalAudio?.list?.() || []) registerSourceName(ext, '外掛音檔');
+  for (const ext of Array.isArray(State.externalAudioState) ? State.externalAudioState : []) registerSourceName(ext, '外掛音檔');
+  for (const [sid, map] of Object.entries(sourceMaps)) {
+    if (!nameById.has(sid) && map?.sourceName) nameById.set(sid, map.sourceName);
+  }
+
+  const allSourceNames = Object.keys(sourceMaps)
+    .filter(sid => sourceMaps[sid]?.channels?.length)
+    .map(sid => nameById.get(sid) || sid);
+
+  const matchedIds = [];
+  for (const [sid, map] of Object.entries(sourceMaps)) {
+    const feeds = (map?.channels || []).some(r =>
+      r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.some(b => busSet.has(String(b)))
+    );
+    if (feeds) matchedIds.push(sid);
+  }
+  if (!matchedIds.length) return { count: 0, shortText: '', fullText: '' };
+
+  const fullNames = matchedIds.map(sid => nameById.get(sid) || sid);
+  const shortNames = fullNames.map(name => formatDistinctiveSourceName(name, allSourceNames, { maxLen }) || name);
+  return {
+    count: matchedIds.length,
+    shortText: shortNames.join(' + '),
+    fullText: fullNames.join(' + '),
+  };
+}
+
 function outputRowHtml(stream,index,buses=project().buses,delivery=false,streamLabel='輸出音軌',totalStreams=1,mp3Delivery=false,isEmptyStream=false,sourceCatalog=null,projectState=null){
   const layout=LAYOUTS[stream.layout]?stream.layout:'mono';
   const role=normalizeGroupRole(stream.role, layout, stream.name, stream.disposition);
@@ -1519,6 +1564,10 @@ function outputRowHtml(stream,index,buses=project().buses,delivery=false,streamL
   const streamName=String(stream.name||'');
   const soleStream = totalStreams <= 1;
   const langMeta = audioLanguageGroupMeta(language, role);
+  const srcInfo = delivery ? describeStreamSourceFiles(stream, projectState, { maxLen: 18 }) : { count: 0, shortText: '', fullText: '' };
+  const deliverySourceTagHtml = delivery
+    ? `<div class="audio-output-source-tag${srcInfo.count ? '' : ' is-empty'}" title="${escapeHTML(srcInfo.count ? `來源素材：${srcInfo.fullText}` : '目前所選專案音軌尚未接入任何素材檔案')}"><span class="audio-output-source-lbl">來源</span><span class="audio-output-source-name">${escapeHTML(srcInfo.count ? srcInfo.shortText : '未接線素材')}</span></div>`
+    : '';
   return `<tr data-stream-id="${escapeHTML(stream.id)}" data-lang-group="${escapeHTML(langMeta.key)}" style="--lang-color:${langMeta.color}"${!soleStream && !mp3Delivery ? ' draggable="true"' : ''}>
     <td data-label="${streamLabel}">
       <div class="audio-output-stream">
@@ -1532,6 +1581,7 @@ function outputRowHtml(stream,index,buses=project().buses,delivery=false,streamL
         <select class="audio-output-lang" data-dirty="0" aria-label="${streamLabel} ${index+1} 語言" title="影片發音語言標註（自動寫入封裝 language metadata）">${langOpts}</select>
       </div>
       <input type="text" class="audio-output-lang-custom" aria-label="${streamLabel} ${index+1} 其他自訂發音語言" value="${escapeHTML(customLangVal)}" placeholder="輸入發音語言（如：日語、韓語）"${isCustomLang?'':' hidden'}>
+      ${deliverySourceTagHtml}
     </td>
     <td data-label="聲道格式">
       <select class="audio-output-layout" aria-label="輸出 ${index+1} 聲道格式">${layoutOpts}</select>
@@ -1868,7 +1918,7 @@ function deliveryLiveTelemetryBarHtml(p, streams, model, {wavDelivery=false, mp3
   </div>`;
 }
 
-function deliveryLanguageOrderBarHtml(entries, buses=[], liveById=new Map()){
+function deliveryLanguageOrderBarHtml(entries, buses=[], liveById=new Map(), projectState=null){
   if(!Array.isArray(entries) || entries.length<2) return '';
   const checkedCount=entries.filter(e=>e.checked).length;
   const totalActiveStreams=entries.reduce((sum,e)=>sum+e.items.length,0);
@@ -1892,7 +1942,11 @@ function deliveryLanguageOrderBarHtml(entries, buses=[], liveById=new Map()){
           const busSpan=formatStreamBusSpan(liveItem, buses);
           const chCount=outputStreamChannelCount(liveItem, true);
           const badgeText=busSpan ? `${busSpan} · ${chCount}軌` : `${chCount}軌`;
-          return `<button type="button" class="audio-lang-subpill ${isOn?'is-on':'is-off'}" data-stream-toggle-id="${escapeHTML(sid)}" data-lang-key="${escapeHTML(entry.key)}" aria-pressed="${isOn}" title="${escapeHTML(soleActive?'至少須保留一組輸出音軌':`${isOn?'點擊取消輸出':'點擊加入輸出'}：${liveItem.name||shortLabel}（${badgeText}）`)}"><span class="audio-subpill-ico" aria-hidden="true">${isOn?SVG_SUBPILL_CHECK:SVG_SUBPILL_PLUS}</span><span class="audio-subpill-name">${escapeHTML(shortLabel)}</span><span class="audio-subpill-bus">${escapeHTML(busSpan||`${chCount}軌`)}</span></button>`;
+          const srcInfo=describeStreamSourceFiles(liveItem, projectState, { maxLen: 18 });
+          const srcSpan=srcInfo.count ? `<span class="audio-subpill-src">${escapeHTML(srcInfo.shortText)}</span>` : '';
+          const titleBase=soleActive?'至少須保留一組輸出音軌':`${isOn?'點擊取消輸出':'點擊加入輸出'}：${liveItem.name||shortLabel}（${badgeText}）`;
+          const fullTitle=srcInfo.count ? `${titleBase}\n來源：${srcInfo.fullText}` : titleBase;
+          return `<button type="button" class="audio-lang-subpill ${isOn?'is-on':'is-off'}" data-stream-toggle-id="${escapeHTML(sid)}" data-lang-key="${escapeHTML(entry.key)}" aria-pressed="${isOn}" title="${escapeHTML(fullTitle)}"><span class="audio-subpill-ico" aria-hidden="true">${isOn?SVG_SUBPILL_CHECK:SVG_SUBPILL_PLUS}</span><span class="audio-subpill-name">${escapeHTML(shortLabel)}</span><span class="audio-subpill-bus">${escapeHTML(busSpan||`${chCount}軌`)}</span>${srcSpan}</button>`;
         }).join('')}</div>`
       : '';
     return `<div class="audio-lang-order-chip ${stateCls}" draggable="true" data-lang-key="${escapeHTML(entry.key)}" style="--lang-color:${entry.color}">
@@ -2037,7 +2091,7 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
   const emptyStreamCount=!delivery ? streams.filter(isStreamEmpty).length : 0;
   const canPruneEmpty=!delivery && emptyStreamCount>0 && emptyStreamCount<streams.length;
   const projectLangSummaryHtml=showDeliveryLangOrderBar
-    ? deliveryLanguageOrderBarHtml(deliveryLangEntries, p.buses, deliveryModel.liveById)
+    ? deliveryLanguageOrderBarHtml(deliveryLangEntries, p.buses, deliveryModel.liveById, p)
     : (!delivery
         ? projectLanguageSummaryBarHtml(langBuckets, {
             showLangSections,
@@ -2647,9 +2701,21 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
         const orderMount=document.getElementById('audioLangOrderMount');
         if(orderMount){
           orderMount.innerHTML=freshModel.entries.length>=2
-            ? deliveryLanguageOrderBarHtml(freshModel.entries, current.buses, freshModel.liveById)
+            ? deliveryLanguageOrderBarHtml(freshModel.entries, current.buses, freshModel.liveById, current)
             : '';
         }
+        // 即時刷新每一列的來源素材標記（使用者在下方改選專案 A 軌時同步反映）
+        document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]').forEach(row=>{
+          const sid=row.dataset.streamId;
+          const st=liveStreams.find(item=>String(item.id)===String(sid));
+          const tag=row.querySelector('.audio-output-source-tag');
+          if(!st || !tag) return;
+          const info=describeStreamSourceFiles(st, current, { maxLen: 18 });
+          tag.classList.toggle('is-empty', !info.count);
+          tag.title=info.count ? `來源素材：${info.fullText}` : '目前所選專案音軌尚未接入任何素材檔案';
+          const nameEl=tag.querySelector('.audio-output-source-name');
+          if(nameEl) nameEl.textContent=info.count ? info.shortText : '未接線素材';
+        });
         rebuildTableLanguageDividersInPlace(liveStreams);
         bindTelemetryAndLanguageBarControls();
       }else if(!delivery && !mp3Delivery){

@@ -92,12 +92,13 @@ export function audioViewportH(layout, layerH, vHeight, { subContentH = null, tr
   if (!full) return 0;
   if (!layerH || layerH <= 0) return Math.min(full, AUDIO_MAX_VIEW_H);
   const avail = Math.max(0, layerH - RULER_H - vHeight - AUDIO_HEAD_H - AUDIO_SUB_DIVIDER_H);
+  const minSubReserve = Number.isFinite(subContentH) && subContentH === 0 ? 0 : 32;
   if (Number.isFinite(customAudioH)) {
-    return Math.min(full, clamp(Math.round(customAudioH), 36, Math.max(36, avail - 32)));
+    return Math.min(full, clamp(Math.round(customAudioH), 36, Math.max(36, avail - minSubReserve)));
   }
   const reservedSub = Number.isFinite(subContentH) && subContentH >= 0
     ? (subContentH <= AUDIO_MIN_SUB_H
-      ? Math.max(32, subContentH)
+      ? Math.max(minSubReserve, subContentH)
       : Math.min(subContentH, Math.max(AUDIO_MIN_SUB_H, Math.round(avail * 0.34))))
     : AUDIO_MIN_SUB_H;
   const room = Math.max(36, avail - reservedSub);

@@ -51,6 +51,7 @@ const RUNTIME_ENTRIES = [
   'electron/main.js',
   'electron/preload.js',
   'electron/compare-preload.js',
+  'electron/mixer-preload.js',
   'electron/queue-preload.js',
 ];
 

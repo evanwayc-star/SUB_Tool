@@ -286,6 +286,22 @@ contextBridge.exposeInMainWorld('subtool', {
     ipcRenderer.on('compare:closed', listener);
     return () => ipcRenderer.removeListener('compare:closed', listener);
   },
+  openMixerWindow: (payload) => ipcRenderer.send('open-mixer-window', payload),
+  closeMixerWindow: () => ipcRenderer.send('close-mixer-window'),
+  syncMixerState: (payload) => ipcRenderer.send('sync-mixer-state', payload),
+  syncMixerLevels: (levels) => ipcRenderer.send('sync-mixer-levels', levels),
+  onMixerCommand: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = (_e, command) => cb(command);
+    ipcRenderer.on('mixer:command', listener);
+    return () => ipcRenderer.removeListener('mixer:command', listener);
+  },
+  onMixerClosed: (cb) => {
+    if (typeof cb !== 'function') return () => {};
+    const listener = () => cb();
+    ipcRenderer.on('mixer:closed', listener);
+    return () => ipcRenderer.removeListener('mixer:closed', listener);
+  },
   onAppRequestClose: (cb) => {
     if (typeof cb !== 'function') return () => {};
     const listener = () => cb();

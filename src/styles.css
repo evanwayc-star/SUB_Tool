@@ -631,7 +631,7 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .tl-spacer{height:1px}
 .tl-layer{position:sticky;left:0;top:0;height:100%;will-change:transform}
 #rulerCanvas{position:absolute;left:0;top:0;display:block;background:rgb(65,65,65);border-bottom:1px solid #24272b;cursor:pointer}
-.tl-tracks{position:absolute;left:0;right:0;bottom:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable}
+.tl-tracks{position:absolute;left:0;right:0;bottom:0;overflow-y:auto;overflow-x:hidden}
 #tlAtracks::-webkit-scrollbar,#tlTracks::-webkit-scrollbar{width:16px}
 #tlAtracks::-webkit-scrollbar-track,#tlTracks::-webkit-scrollbar-track{background:var(--panel2);border-left:1px solid var(--border)}
 #tlAtracks::-webkit-scrollbar-thumb,#tlTracks::-webkit-scrollbar-thumb{background-color:rgba(203,213,225,0.52);border:2px solid transparent;background-clip:padding-box;border-radius:7px;min-height:36px;transition:background-color .15s}
@@ -675,9 +675,11 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .clip-block.locked:hover{background:rgba(46,89,132,.40)}
 .clip-block.locked::after{content:'🔒';position:absolute;top:0;right:3px;font-size:10px;line-height:1.4;opacity:.75;pointer-events:none;z-index:3;text-shadow:0 0 2px #000}
 .clip-block.locked .edge{cursor:default;pointer-events:none}
-/* 專案音訊：獨立在影像與字幕之間。外層固定可見高度、內層自行捲動，避免大量 bus 壓縮字幕區。 */
+/* 專案音訊：獨立在影像與字幕之間。外層固定可見高度、內層自行捲動，避免大量 bus 壓縮字幕區。
+   頂部細線改用 inset box-shadow 而非 border-top，避免 border-box 吃掉 1px clientHeight
+   造成內容明明完整顯示卻仍多出 1px 溢位捲軸；也不設 scrollbar-gutter:stable，未溢位時不殘留右側空條。 */
 #tlAtracks{position:absolute;left:0;right:0;z-index:3;overflow-y:auto;overflow-x:hidden;box-sizing:border-box;
-  background:#12181c;border-top:1px solid #294050;scrollbar-gutter:stable}
+  background:#12181c;box-shadow:inset 0 1px 0 #294050}
 .tl-lane-divider{position:relative;flex-shrink:0;height:6px;box-sizing:border-box;cursor:row-resize;touch-action:none;z-index:12;
   background:#1c273b;border-top:1px solid rgba(148,163,184,0.38);border-bottom:1px solid rgba(148,163,184,0.38);
   transition:background-color .14s ease,border-color .14s ease}
@@ -1014,6 +1016,14 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .audio-subpill-name{white-space:nowrap}
 .audio-subpill-bus{padding:0 4px;border-radius:3px;background:rgba(2,6,23,.48);color:color-mix(in srgb,var(--lang-color,#38bdf8) 45%,#cbd5e1);font-family:"JetBrains Mono",monospace;font-size:10.5px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
 .audio-lang-subpill.is-off .audio-subpill-bus{color:#94a3b8;background:rgba(2,6,23,.32)}
+.audio-subpill-src{font-size:10.5px;font-weight:600;color:#fde047;max-width:136px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.audio-lang-subpill.is-off .audio-subpill-src{color:#cbd5e1;opacity:.72}
+.audio-output-source-tag{display:inline-flex;align-items:center;gap:5px;max-width:100%;margin-top:5px;padding:2px 6px;border-radius:4px;background:rgba(250,204,21,.08);border:1px solid rgba(250,204,21,.28);font-size:11px;line-height:1.35;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif}
+.audio-output-source-tag.is-empty{background:rgba(148,163,184,.08);border-color:rgba(148,163,184,.22)}
+.audio-output-source-lbl{flex:none;font-size:10px;font-weight:700;color:#fef08a;opacity:.82}
+.audio-output-source-tag.is-empty .audio-output-source-lbl{color:var(--text-faint)}
+.audio-output-source-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#fde047;font-weight:600}
+.audio-output-source-tag.is-empty .audio-output-source-name{color:var(--text-faint);font-weight:500}
 .audio-lang-sr-status{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .audio-lang-dot{width:7px;height:7px;border-radius:50%;flex:none}
 .audio-output-lang-divider td{padding:6px 10px!important;text-align:left!important;background:color-mix(in srgb,var(--lang-color,#38bdf8) 14%,#161c26)!important;border-bottom:1px solid color-mix(in srgb,var(--lang-color,#38bdf8) 38%,transparent)!important;color:#f8fafc!important;font-size:12px}
@@ -1184,9 +1194,6 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .tl-audlang-dot{width:7px;height:7px;border-radius:50%;flex:none}
 .tl-audlang-name{flex:1;min-width:0;font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .tl-audlang-meta{flex:none;font-size:10px;color:#cbd5e1;white-space:nowrap;padding:1px 4px;border-radius:3px;background:rgba(15,23,42,.52)}
-.tl-audlang-mon{flex:none;height:18px;padding:0 5px;font-size:10px;font-weight:650;border-radius:3px;background:rgba(148,163,184,.14);border:1px solid var(--border2);color:#cbd5e1;cursor:pointer;line-height:1}
-.tl-audlang-mon:hover{color:#fff;border-color:var(--audlang-color,#38bdf8)}
-.tl-audlang-mon.on{background:var(--audlang-color,#38bdf8);border-color:var(--audlang-color,#38bdf8);color:#0b0e14}
 .tl-audlang-mute{flex:none;width:19px;height:18px;padding:0;font-size:10px;font-weight:700;border-radius:3px;background:var(--panel);border:1px solid var(--border2);color:#cbd5e1;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
 .tl-audlang-mute.on{background:#dc2626;border-color:#f87171;color:#fff}
 .tl-audlang-lane{display:flex;align-items:center;padding:0 10px;box-sizing:border-box;background:color-mix(in srgb,var(--audlang-color,#38bdf8) 7%,rgba(15,23,42,.52));border-bottom:1px solid rgba(255,255,255,.08);pointer-events:none}
@@ -2151,6 +2158,8 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 }
 .mx-head-btn:hover{color:#fff;background:rgba(255,255,255,0.1);border-color:rgba(255,255,255,0.22)}
 .mx-head-btn:focus-visible{border-color:rgba(255,255,255,0.34);color:#fff}
+.mx-head-btn.mx-detach-btn{background:rgba(56,189,248,0.12);border-color:rgba(56,189,248,0.38);color:#e0f2fe}
+.mx-head-btn.mx-detach-btn:hover{background:rgba(56,189,248,0.22);border-color:rgba(125,211,252,0.65);color:#fff}
 
 /* 頂部雙層精簡控台列（無巢狀邊框堆疊） */
 .mixer-console-deck{
@@ -2207,6 +2216,9 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .mx-mon-pill.is-all:not(.active){color:#cbd5e1}
 .mx-mon-pill.is-muted{opacity:.78;color:#fca5a5;text-decoration:line-through}
 .mx-mon-dot{width:6px;height:6px;border-radius:50%;flex:none}
+.mx-mon-pill-src{font-size:10px;font-weight:600;color:#fde047;opacity:.92;max-width:124px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mx-grp-source{padding:2px 7px;font-size:10.5px;font-weight:600;color:#fde047;background:rgba(250,204,21,0.06);border-bottom:1px solid rgba(255,255,255,0.06);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.45}
+.mx-grp-source.is-empty{color:#64748b;background:rgba(15,23,42,0.28);font-weight:500}
 .mx-mon-solo-badge{
   font-size:11px;font-weight:600;padding:2px 7px;border-radius:4px;
   background:rgba(234,179,8,0.16);border:1px solid rgba(234,179,8,0.42);color:#fde047;

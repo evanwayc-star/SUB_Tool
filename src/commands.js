@@ -78,7 +78,15 @@ import {
 } from './project.js';
 import { copySelectedStyle, pasteStyleToSelected } from './subtitles.js';
 import { addNote, renderNotes, clearAllNotes, exportNotes } from './notes.js';
-import { renderMixer, mixerReset, mixerMuteAll, mixerZeroFaders, mixerAdjustAllDb } from './mixer.js';
+import {
+  renderMixer,
+  toggleMixer,
+  detachMixerWindow,
+  mixerReset,
+  mixerMuteAll,
+  mixerZeroFaders,
+  mixerAdjustAllDb,
+} from './mixer.js';
 import { toggleSafeFrame, toggleTimecodeWatermark } from './video-renderer.js';
 import { togglePointerSeekMode } from './timeline-interaction-engine.js';
 import { History, renderHistory } from './history.js';
@@ -241,7 +249,8 @@ function createCommands() {
     'scene-cut-split-clips': () => splitClipsBySceneCuts(),
 
     // Mixer
-    'mixer': () => { togglePanel('mixerPanel'); renderMixer(); },
+    'mixer': toggleMixer,
+    'mixer-detach': detachMixerWindow,
     'mixer-reset': mixerReset,
     'mixer-muteall': mixerMuteAll,
     'mixer-zero-faders': mixerZeroFaders,

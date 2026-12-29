@@ -77,7 +77,15 @@ import { addNote, renderNotes, setNoteActive, updateNoteActive, setNoteCategoryF
 import { normalizeNoteCategory } from './note-categories.js';
 import { createPreviewDrag } from './timeline-interaction-engine.js';
 import { setStatus, showToast, showOsd, openModal, closeModal, promptModal, closeMenus, openMenu } from './ui.js';
-import { renderAudioTracks, renderMixer, updateMeters } from './mixer.js';
+import {
+  renderAudioTracks,
+  renderMixer,
+  updateMeters,
+  isMixerVisible,
+  detachMixerWindow,
+  handleDetachedMixerCommand,
+  handleDetachedMixerClosed,
+} from './mixer.js';
 import { toASSFromState } from './subio.js';
 import {
   inspectTimecodeInput,
@@ -865,7 +873,21 @@ function initExtras(){
     try{ navigator.clipboard.writeText(secToEncore(Media.displayTime(),State.fps,State.dropFrame)); showToast('已複製時間碼'); }catch(err){} });
   document.querySelectorAll('.float-panel').forEach(panel=>{
     const head=panel.querySelector('.fp-head');
-    if(head) bindOverlayDrag(panel,head);
+    if(head){
+      if(panel.id==='mixerPanel'){
+        bindOverlayDrag(panel,head,keepPanelInViewport,{
+          onDragOut:({ screenX, screenY, offsetX, offsetY })=>{
+            if(!IS_DESKTOP || !DESK?.openMixerWindow) return false;
+            return detachMixerWindow({
+              x: Number.isFinite(screenX) ? Math.round(screenX - (Number(offsetX) || 0)) : undefined,
+              y: Number.isFinite(screenY) ? Math.round(screenY - (Number(offsetY) || 0)) : undefined,
+            });
+          },
+        });
+      }else{
+        bindOverlayDrag(panel,head);
+      }
+    }
     if(panel.id==='checkPanel'){
       bindOverlayResize(panel,{minWidth:340,minHeight:200,storageKey:'subtool_panel_size_checkPanel'});
     }else if(panel.id==='mixerPanel'){
@@ -1026,7 +1048,7 @@ function rafLoop(renderVideoSubCallback) {
   try { Media.applyPreviewFade(); } catch (e) {}
   const now = performance.now();
   const meterInterval = getPerformanceProfile().meterIntervalMs || 33;
-  const mixerVisible = Boolean($('mixerPanel')?.classList.contains('show'));
+  const mixerVisible = isMixerVisible();
   if (now - _lastMeterRafAt >= meterInterval) {
     _lastMeterRafAt = now;
     _pendingMeterRefresh = false;
@@ -1293,6 +1315,9 @@ async function initDesktop(){
     });
   }
   if (DESK.onCompareClosed) DESK.onCompareClosed(() => closeSubtitleCompareSession());
+  if (DESK.onMixerCommand) DESK.onMixerCommand(command => handleDetachedMixerCommand(command));
+  if (DESK.onMixerClosed) DESK.onMixerClosed(() => handleDetachedMixerClosed());
+  on('mixer:openProjectSettings', () => AudioRouting.openOutputSettings?.());
   if (DESK.onMacEditAction) {
     const WORKSPACE_MAC_EDIT_MAP = {
       undo: 'undo',

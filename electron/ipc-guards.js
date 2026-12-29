@@ -131,6 +131,7 @@ const BOOLEAN_KEYS = Object.freeze([
   'sceneCutGuides',
   'sceneCutSnap',
   'speechIoSnap',
+  'mixerDetached',
 ]);
 
 const VALID_ASPECT_RATIOS = new Set(['none', '2.39:1', '2.00:1', '1.85:1', '16:9', '4:3', '1:1', '9:16']);

@@ -537,6 +537,7 @@ const State = {
   speechSnapRangeFrames: 12,
   speechLeadInFrames: 2,
   speechTailOutFrames: 4,
+  mixerDetached: false, // 桌面版音量表是否以獨立 OS 視窗彈出（可移至副螢幕或主視窗外）
   previewMode: 'smooth',
   monitorPlaybackRate: 1, // 此次使用期間選定的監看倍率，獨立於片段變速及 JKL 穿梭。
   activeTrackKind: 'sub', // 目前焦點軌道類型：'sub' | 'video' | 'audio'
@@ -663,6 +664,7 @@ function applyConfig(conf) {
     State.speechTailOutFrames = conf.speechTailOutFrames;
   }
   if (conf.previewMode === 'smooth' || conf.previewMode === 'original') State.previewMode = conf.previewMode;
+  if (typeof conf.mixerDetached === 'boolean') State.mixerDetached = conf.mixerDetached;
   if (conf.performanceMode !== undefined) State.performanceMode = normalizePerformanceMode(conf.performanceMode);
   if (conf.waveGain !== undefined) State.waveGain = normalizeWaveGain(conf.waveGain);
 }
@@ -733,6 +735,7 @@ function saveConfig() {
     speechSnapRangeFrames: State.speechSnapRangeFrames,
     speechLeadInFrames: State.speechLeadInFrames,
     speechTailOutFrames: State.speechTailOutFrames,
+    mixerDetached: !!State.mixerDetached,
     previewMode: State.previewMode,
     performanceMode: normalizePerformanceMode(State.performanceMode),
     waveGain: normalizeWaveGain(State.waveGain),

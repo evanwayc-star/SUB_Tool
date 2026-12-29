@@ -47,6 +47,7 @@ const paths = {
   'fwd-1s':'<path d="M5 6l6 6-6 6V6Z M13 6l6 6-6 6V6Z"/>',
   'safe-frame':'<rect x="3" y="4" width="18" height="16" rx="1.5"/><rect x="7" y="7.5" width="10" height="9" rx="0.5" stroke-dasharray="2.5 2"/>',
   clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
+  popout:'<path d="M14 3h7v7 M10 14L21 3 M20 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5"/>',
 };
 
 export function uiIcon(name) {

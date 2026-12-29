@@ -299,7 +299,7 @@ function raiseFloatingPanel(panel) {
   panel.classList.add('panel-front');
 }
 
-export function bindOverlayDrag(panel, handle, place = keepPanelInViewport) {
+export function bindOverlayDrag(panel, handle, place = keepPanelInViewport, { onDragOut = null } = {}) {
   let drag;
   if (panel.matches('.float-panel, .search-dialog')) {
     panel.addEventListener('focusin', () => raiseFloatingPanel(panel));
@@ -317,6 +317,23 @@ export function bindOverlayDrag(panel, handle, place = keepPanelInViewport) {
   });
   handle.addEventListener('pointermove', event => {
     if (event.pointerId !== drag?.pointerId) return;
+    if (typeof onDragOut === 'function') {
+      const margin = 16;
+      const out = event.clientX < -margin || event.clientX > window.innerWidth + margin
+        || event.clientY < -margin || event.clientY > window.innerHeight + margin;
+      if (out) {
+        const snapshot = {
+          screenX: event.screenX,
+          screenY: event.screenY,
+          offsetX: drag.x,
+          offsetY: drag.y,
+        };
+        const pid = drag.pointerId;
+        drag = null;
+        try { if (handle.hasPointerCapture?.(pid)) handle.releasePointerCapture(pid); } catch (_) {}
+        if (onDragOut(snapshot) !== false) return;
+      }
+    }
     place(panel, event.clientX - drag.x, event.clientY - drag.y);
     emit('mpv:sync');
   });

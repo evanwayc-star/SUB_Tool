@@ -1,0 +1,1185 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:;">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>音量表 — SUB TOOL</title>
+  <style>
+    :root {
+      --bg: #0d1017;
+      --panel: #131722;
+      --panel2: #181d29;
+      --panel3: #1f2636;
+      --border: rgba(255,255,255,0.09);
+      --border2: rgba(255,255,255,0.14);
+      --text: #f1f5f9;
+      --text-dim: #94a3b8;
+      --text-faint: #8090a6;
+      --accent: #f59e0b;
+      --accent-hover: #fbbf24;
+      --mx-sans: "Segoe UI Variable Text","Segoe UI","Noto Sans TC","Microsoft JhengHei","PingFang TC",system-ui,sans-serif;
+      --mx-mono: "Cascadia Mono","Consolas","SFMono-Regular",ui-monospace,monospace;
+      --mx-surface: #141822;
+      --mx-bay: #0c0f15;
+      --mx-strip: #171c27;
+      --mx-strip-hover: #1d2331;
+      --mx-thumb-h: 22px;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: var(--mx-surface); color: var(--text);
+      font-family: var(--mx-sans); font-size: 13px;
+      color-scheme: dark; -webkit-font-smoothing: antialiased;
+    }
+    body { display: flex; flex-direction: column; }
+    button { font: inherit; color: inherit; }
+
+    .mx-win-head {
+      flex: 0 0 auto;
+      background: #191e2b;
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+      padding: 8px 12px;
+      display: flex; align-items: center; gap: 6px;
+      user-select: none;
+    }
+    .mx-win-title { font-size: 13px; font-weight: 600; color: var(--text); }
+    .mx-track-count-badge {
+      font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+      padding: 1px 7px; border-radius: 999px;
+      background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.34); color: #bae6fd;
+    }
+    .mx-track-count-badge[hidden] { display: none; }
+    .spacer { flex: 1; }
+    .mx-head-btn {
+      display: inline-flex; align-items: center; gap: 5px; min-block-size: 26px; padding: 0 10px;
+      font-family: var(--mx-sans); font-size: 12px; font-weight: 500; white-space: nowrap;
+      color: #cbd5e1; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 6px; cursor: pointer;
+    }
+    .mx-head-btn:hover { color: #fff; background: rgba(255,255,255,0.1); border-color: rgba(255,255,255,0.22); }
+    .mx-head-btn:focus-visible { border-color: rgba(255,255,255,0.34); color: #fff; outline: none; }
+    .mx-head-btn.on, .mx-head-btn[aria-pressed="true"] {
+      background: rgba(245,158,11,0.18); border-color: rgba(245,158,11,0.5); color: #fef3c7;
+    }
+    .mx-head-btn.dock-btn {
+      background: rgba(56,189,248,0.12); border-color: rgba(56,189,248,0.38); color: #e0f2fe;
+    }
+    .mx-head-btn.dock-btn:hover {
+      background: rgba(56,189,248,0.22); border-color: rgba(125,211,252,0.65); color: #fff;
+    }
+
+    .mx-win-body {
+      flex: 1 1 auto; min-height: 0;
+      padding: 10px 12px 12px;
+      display: flex; flex-direction: column; gap: 8px;
+      overflow: hidden;
+    }
+
+    .mixer-console-deck {
+      flex: 0 0 auto;
+      display: flex; flex-direction: column;
+      background: #10141d; border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; overflow: hidden;
+    }
+    .mixer-monitor-bar {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px;
+      padding: 6px 10px; border-bottom: 1px solid rgba(255,255,255,0.07);
+    }
+    .mixer-monitor-bar[hidden] { display: none; }
+    .mx-mon-groups, .mx-mon-utils { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+    .mx-mon-label { font-size: 11px; font-weight: 600; color: #8b9bb2; letter-spacing: .04em; white-space: nowrap; }
+    .mx-mon-hint { font-size: 11.5px; color: var(--text-dim); }
+    .mx-mon-seg {
+      display: inline-flex; align-items: center; flex-wrap: wrap; gap: 3px 4px; padding: 2px;
+      background: #0a0d13; border: 1px solid rgba(255,255,255,0.08); border-radius: 6px;
+    }
+    .mx-mon-lang-grp {
+      display: inline-flex; align-items: center; gap: 2px; padding: 1px 3px 1px 5px;
+      border-radius: 5px;
+      background: color-mix(in srgb, var(--lang-color, #38bdf8) 10%, rgba(255,255,255,0.02));
+      border: 1px solid color-mix(in srgb, var(--lang-color, #38bdf8) 28%, transparent);
+    }
+    .mx-mon-lang-tag {
+      font-size: 10.5px; font-weight: 700; color: var(--lang-color, #38bdf8); margin-right: 2px; white-space: nowrap;
+      background: transparent; border: 0; padding: 2px 4px; border-radius: 3px; cursor: pointer; line-height: 1.2;
+    }
+    .mx-mon-lang-tag:hover { background: rgba(255,255,255,0.08); filter: brightness(1.18); }
+    .mx-mon-ctrl-tip {
+      display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #cbd5e1;
+      background: rgba(56,189,248,0.08); border: 1px solid rgba(56,189,248,0.24); border-radius: 4px;
+      padding: 2px 7px; white-space: nowrap;
+    }
+    .mx-mon-ctrl-tip kbd {
+      font-family: var(--mx-mono); font-size: 10.5px; font-weight: 700; color: #fde047;
+      background: rgba(250,204,21,0.14); border: 1px solid rgba(250,204,21,0.38); border-radius: 3px;
+      padding: 0 4px; line-height: 1.35;
+    }
+    .mx-mon-pill {
+      display: inline-flex; align-items: center; gap: 5px; min-block-size: 22px; padding: 0 9px;
+      font-family: var(--mx-sans); font-size: 11.5px; font-weight: 500;
+      background: transparent; border: 1px solid transparent; border-radius: 4px;
+      color: #94a3b8; cursor: pointer;
+    }
+    .mx-mon-pill:hover { color: #f8fafc; background: rgba(255,255,255,0.07); }
+    .mx-mon-pill.active { background: rgba(245,158,11,0.18); border-color: rgba(245,158,11,0.48); color: #fef3c7; font-weight: 600; }
+    .mx-mon-pill.is-all:not(.active) { color: #cbd5e1; }
+    .mx-mon-pill.is-muted { opacity: .78; color: #fca5a5; text-decoration: line-through; }
+    .mx-mon-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+    .mx-mon-pill-src { font-size: 10px; font-weight: 600; color: #fde047; opacity: .92; max-width: 124px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mx-grp-source {
+      padding: 2px 7px; font-size: 10.5px; font-weight: 600; color: #fde047;
+      background: rgba(250,204,21,0.06); border-bottom: 1px solid rgba(255,255,255,0.06);
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.45;
+    }
+    .mx-grp-source.is-empty { color: #64748b; background: rgba(15,23,42,0.28); font-weight: 500; }
+    .mx-mon-solo-badge {
+      font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 4px;
+      background: rgba(234,179,8,0.16); border: 1px solid rgba(234,179,8,0.42); color: #fde047;
+    }
+    .mx-mon-util {
+      min-block-size: 24px; padding: 0 8px; font-family: var(--mx-sans); font-size: 11.5px; font-weight: 500;
+      border-radius: 5px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.1);
+      color: #94a3b8; cursor: pointer;
+    }
+    .mx-mon-util:hover { color: #f8fafc; background: rgba(255,255,255,0.09); border-color: rgba(255,255,255,0.2); }
+    .mx-mon-util.on, .mx-mon-util[aria-pressed="true"] {
+      background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.48); color: #e0f2fe;
+    }
+    .mx-mon-util.mx-mon-mono.on, .mx-mon-util.mx-mon-mono[aria-pressed="true"] {
+      background: rgba(245,158,11,0.2); border-color: rgba(245,158,11,0.55); color: #fef3c7;
+    }
+
+    .mixer-toolbar {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+      padding: 6px 10px; background: rgba(255,255,255,0.015);
+    }
+    .mx-bus-scope-tag {
+      display: inline-flex; align-items: center; gap: 5px; margin-right: 2px;
+      font-size: 11px; font-weight: 600; color: #94a3b8; letter-spacing: .03em; white-space: nowrap;
+    }
+    .mx-scope-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); opacity: .85; flex: none; }
+    .mx-tool-group { display: inline-flex; align-items: center; gap: 4px; }
+    .mx-tool-sep { display: inline-block; width: 1px; height: 14px; border-left: 1px solid rgba(255,255,255,0.12); margin: 0 2px; }
+    .mx-tool-btn {
+      flex: 0 0 auto; min-block-size: 24px; line-height: 1.2; padding: 0 9px;
+      font-family: var(--mx-sans); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums;
+      background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.11); color: #e2e8f0; border-radius: 5px;
+      cursor: pointer; user-select: none;
+    }
+    .mx-tool-btn:hover { background: rgba(255,255,255,0.11); border-color: rgba(255,255,255,0.24); color: #fff; }
+    .mx-tool-btn.on, .mx-tool-btn[aria-pressed="true"] {
+      background: #dc2626 !important; color: #fff !important; border-color: #f87171 !important;
+    }
+
+    .mixer-strips {
+      flex: 1 1 auto; min-height: 0;
+      --mx-sb-thumb: #475569;
+      --mx-sb-track: #0f141e;
+      display: flex; gap: 8px; align-items: stretch; overflow-x: auto; overflow-y: auto;
+      padding: 8px 8px 10px; background: var(--mx-bay); border: 1px solid rgba(255,255,255,0.07); border-radius: 8px;
+      scrollbar-color: var(--mx-sb-thumb) var(--mx-sb-track);
+      scrollbar-width: auto;
+    }
+    .empty {
+      margin: auto; color: var(--text-dim); text-align: center; line-height: 1.7; font-size: 13px;
+    }
+
+    .mx-lang-cluster {
+      display: flex; flex-direction: column; gap: 6px; flex: 0 0 auto;
+      padding: 6px; border-radius: 8px;
+      background: color-mix(in srgb, var(--lang-color, #38bdf8) 6%, #121722);
+      border: 1px solid color-mix(in srgb, var(--lang-color, #38bdf8) 32%, rgba(255,255,255,0.08));
+    }
+    .mx-lang-cluster-head {
+      display: flex; align-items: center; gap: 6px; padding: 2px 4px; cursor: pointer; user-select: none;
+      font-size: 11.5px; white-space: nowrap;
+    }
+    .mx-lang-collapse {
+      width: 16px; height: 16px; padding: 0; flex: none; display: inline-flex; align-items: center; justify-content: center;
+      background: transparent; border: 0; border-radius: 3px; color: #94a3b8; cursor: pointer; font-size: 10px;
+    }
+    .mx-lang-collapse:hover { color: #fff; background: rgba(255,255,255,0.1); }
+    .mx-lang-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+    .mx-lang-title { font-weight: 700; color: #f1f5f9; }
+    .mx-lang-meta { margin-left: auto; font-size: 10.5px; color: #94a3b8; font-variant-numeric: tabular-nums; }
+    .mx-lang-cluster-body { display: flex; gap: 8px; align-items: stretch; flex: 1; min-height: 0; }
+
+    .mx-group-section {
+      display: flex; flex-direction: column; flex: 0 0 auto;
+      background: var(--mx-strip); border: 1px solid rgba(255,255,255,0.09); border-radius: 7px;
+      overflow: hidden;
+    }
+    .mx-group-section.is-monitored { border-color: rgba(245,158,11,0.44); }
+    .mx-group-section.is-muted { border-color: rgba(248,113,113,0.45); }
+    .mx-group-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 30px; padding: 4px 7px;
+      background: #1c2230; border-bottom: 1px solid rgba(255,255,255,0.08);
+      font-size: 11.5px; white-space: nowrap; min-width: 0;
+    }
+    .mx-group-section.is-monitored .mx-group-head {
+      background: linear-gradient(to bottom, rgba(245,158,11,0.14), rgba(245,158,11,0.04));
+      border-bottom-color: rgba(245,158,11,0.22);
+    }
+    .mx-grp-info { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 1; }
+    .mx-grp-collapse {
+      width: 16px; height: 16px; padding: 0; flex: none; display: inline-flex; align-items: center; justify-content: center;
+      background: transparent; border: 0; border-radius: 3px; color: #8b9bb2; cursor: pointer; font-size: 10px;
+    }
+    .mx-grp-collapse:hover { color: #fff; background: rgba(255,255,255,0.1); }
+    .mx-grp-dot { width: 6px; height: 6px; border-radius: 50%; flex: none; cursor: pointer; }
+    .mx-grp-title {
+      font-weight: 600; color: #f1f5f9; min-width: 0; max-width: 140px;
+      overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+    }
+    .mx-group-section:not(.is-monitored) .mx-grp-title { color: #94a3b8; }
+    .mx-grp-range {
+      font-size: 10px; font-weight: 500; color: #8b9bb2; font-variant-numeric: tabular-nums;
+      padding: 1px 5px; border-radius: 3px; background: rgba(0,0,0,0.28); border: 1px solid rgba(255,255,255,0.07);
+      flex: none; cursor: pointer;
+    }
+    .mx-grp-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
+    .mx-grp-ms { display: inline-flex; align-items: center; gap: 3px; }
+    .mx-grp-actions .mx-btn { width: 20px; height: 19px; min-height: 19px; flex: none; font-size: 10px; border-radius: 3px; }
+    .mx-grp-vol {
+      display: inline-flex; align-items: center; justify-content: center; min-height: 19px;
+      font-size: 10.5px; font-family: var(--mx-mono); font-weight: 500; font-variant-numeric: tabular-nums;
+      color: #7dd3fc; padding: 0 5px; border-radius: 3px; background: #0d1118;
+      border: 1px solid rgba(255,255,255,0.09); cursor: ns-resize; line-height: 1.2;
+    }
+    .mx-grp-vol:hover { color: #e0f2fe; border-color: rgba(56,189,248,0.55); }
+
+    .mx-group-section.is-single-track:not(.is-collapsed) { width: 90px; flex: 0 0 90px; }
+    .mx-group-section.is-single-track:not(.is-collapsed) .mx-group-head { padding: 4px 6px; }
+    .mx-group-section.is-single-track:not(.is-collapsed) .mx-grp-info { width: 100%; gap: 4px; font-size: 11px; }
+    .mx-group-section.is-single-track:not(.is-collapsed) .mx-grp-title { max-width: none; flex: 1; }
+    .mx-group-section.is-single-track:not(.is-collapsed) .mx-grp-range,
+    .mx-group-section.is-single-track:not(.is-collapsed) .mx-grp-actions { display: none; }
+
+    .mx-group-section.is-double-track:not(.is-collapsed) { width: 178px; flex: 0 0 178px; }
+    .mx-group-section.is-double-track:not(.is-collapsed) .mx-grp-range { display: none; }
+    .mx-group-section.is-double-track:not(.is-collapsed) .mx-grp-title { max-width: 74px; }
+
+    .mx-group-body { display: flex; gap: 0; align-items: stretch; flex: 1; min-height: 0; }
+    .mx-group-collapsed-summary {
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+      min-width: 84px; min-height: 108px; padding: 8px; margin: 6px; border-radius: 5px;
+      background: #1b2130; border: 1px dashed rgba(255,255,255,0.16); cursor: pointer; text-align: center;
+    }
+    .mx-group-collapsed-summary:hover { border-color: var(--accent); background: #222a3d; }
+    .mx-grp-col-count { font-size: 11.5px; font-weight: 600; color: var(--text); }
+    .mx-grp-col-hint { font-size: 10px; color: var(--text-dim); }
+
+    .mx-strip {
+      width: 88px; flex: 0 0 88px;
+      display: flex; flex-direction: column; align-items: stretch;
+      gap: 5px; padding: 7px 6px 6px;
+      background: var(--mx-strip); border-right: 1px solid rgba(255,255,255,0.06);
+      user-select: none; position: relative;
+    }
+    .mx-group-body .mx-strip:last-child { border-right: 0; }
+    .mx-strip:hover { background: var(--mx-strip-hover); }
+    .mx-strip.is-muted { background: rgba(127,29,29,0.12); }
+    .mx-strip.is-muted .mx-fader-track { opacity: 0.4; filter: grayscale(0.85); }
+    .mx-strip.is-muted .mx-fader-val { color: #fca5a5; }
+
+    .mx-btns-row { order: 1; width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+    .mx-btn {
+      width: 100%; height: 21px; min-height: 21px; line-height: 1;
+      display: inline-flex; align-items: center; justify-content: center;
+      background: #11151f; border: 1px solid rgba(255,255,255,0.11); border-radius: 4px;
+      font-size: 10.5px; font-weight: 600; color: #94a3b8; cursor: pointer; padding: 0;
+    }
+    .mx-btn-slot {
+      display: block; width: 100%; height: 21px; border-radius: 4px;
+      background: rgba(0,0,0,0.16); border: 1px solid rgba(255,255,255,0.03);
+    }
+    .mx-btn:hover:not(:disabled) { color: #fff; background: #252d3e; border-color: rgba(255,255,255,0.24); }
+    .mx-mute.on { background: #dc2626 !important; color: #fff !important; border-color: #f87171 !important; }
+    .mx-solo.on { background: #eab308 !important; color: #111318 !important; border-color: #fde047 !important; }
+
+    .mx-meter-fader-area {
+      order: 2; display: flex; align-items: stretch; width: 100%;
+      flex: 1 1 160px; min-height: 112px; margin: 2px 0; gap: 4px; position: relative;
+    }
+    .mx-fader-column { width: 40px; flex: 0 0 40px; display: flex; align-items: stretch; position: relative; }
+    .mx-fader-scale {
+      position: relative; width: 19px; flex-shrink: 0;
+      font-size: 8.5px; font-weight: 500; color: #7e8ea6; font-variant-numeric: tabular-nums;
+      line-height: 1; user-select: none; pointer-events: none;
+    }
+    .mx-fader-scale span { position: absolute; right: 4px; transform: translateY(-50%); white-space: nowrap; }
+    .mx-fader-scale .mx-fs-top { top: calc(var(--mx-thumb-h) / 2); }
+    .mx-fader-scale .mx-fs-unity { top: calc(var(--mx-thumb-h) / 2 + 0.75 * (100% - var(--mx-thumb-h))); color: #e2e8f0; font-weight: 600; }
+    .mx-fader-scale .mx-fs-bot { top: calc(100% - var(--mx-thumb-h) / 2); }
+
+    .mx-fader-track { flex: 1; position: relative; display: flex; justify-content: center; align-items: stretch; touch-action: none; }
+    .mx-fader-ticks {
+      position: absolute; top: calc(var(--mx-thumb-h) / 2); bottom: calc(var(--mx-thumb-h) / 2); left: 0; width: 3px; pointer-events: none;
+      background: repeating-linear-gradient(to bottom, rgba(148,163,184,0.3) 0px, rgba(148,163,184,0.3) 1px, transparent 1px, transparent 14px);
+    }
+    .mx-fader-slot {
+      position: absolute; top: calc(var(--mx-thumb-h) / 2); bottom: calc(var(--mx-thumb-h) / 2);
+      left: 50%; transform: translateX(-50%); width: 4px;
+      background: #090b10; border: 1px solid rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden;
+      box-shadow: inset 0 1px 3px rgba(0,0,0,0.85);
+    }
+    .mx-fader-fill {
+      position: absolute; left: 0; right: 0; bottom: 0; height: var(--fader-pct, 25%);
+      background: linear-gradient(to top, rgba(56,189,248,0.42), rgba(245,158,11,0.58));
+      pointer-events: none;
+    }
+    .mx-strip.is-unmonitored .mx-fader-fill { background: rgba(148,163,184,0.32); }
+    .mx-unity-mark {
+      position: absolute; top: calc(var(--mx-thumb-h) / 2 + 0.75 * (100% - var(--mx-thumb-h)));
+      left: 0; right: 0; height: 1px; transform: translateY(-50%);
+      background: linear-gradient(to right, rgba(245,158,11,0.85) 0%, rgba(245,158,11,0.85) 28%, transparent 28%, transparent 72%, rgba(245,158,11,0.65) 72%, rgba(245,158,11,0.65) 100%);
+      pointer-events: none; z-index: 2;
+    }
+    .mx-fader {
+      -webkit-appearance: none; appearance: none; position: absolute; inset: 0;
+      width: 100%; height: 100%; margin: 0; padding: 0; border: 0; background: transparent;
+      writing-mode: vertical-lr; direction: rtl; cursor: ns-resize; touch-action: none; z-index: 5;
+    }
+    .mx-fader::-webkit-slider-runnable-track { background: transparent; border: 0; }
+    .mx-fader::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 13px; height: var(--mx-thumb-h); border-radius: 3px;
+      background: linear-gradient(to bottom, #4b5568 0%, #323949 16%, #252b38 45%, #f8fafc 45%, #f8fafc 55%, #1f2430 55%, #2a3140 86%, #181c26 100%);
+      border: 1px solid rgba(226,232,240,0.42);
+      box-shadow: 0 2px 5px rgba(0,0,0,0.75), inset 0 1px 0 rgba(255,255,255,0.22);
+      cursor: ns-resize;
+    }
+    .mx-fader:hover::-webkit-slider-thumb {
+      border-color: rgba(248,250,252,0.72);
+      background: linear-gradient(to bottom, #57637a 0%, #3a4356 16%, #2c3342 45%, #fbbf24 45%, #fbbf24 55%, #232936 55%, #313a4b 86%, #1b202b 100%);
+    }
+
+    .mx-meter-column { flex: 1; display: flex; flex-direction: column; align-items: stretch; position: relative; min-width: 0; }
+    .mx-clip-indicators {
+      position: relative; display: flex; height: 5px; margin-bottom: 2px; padding: 0; border: 0;
+      background: transparent; cursor: pointer; width: 12px;
+    }
+    .mx-clip-indicators::before { content: ""; position: absolute; inset: -8px -4px; }
+    .mx-clip-led { width: 100%; height: 5px; border-radius: 1.5px; background: #0a0d13; border: 1px solid rgba(255,255,255,0.12); }
+    .mx-clip-led.clip { background: #ef4444 !important; border-color: #fca5a5 !important; box-shadow: 0 0 6px rgba(239,68,68,0.55); }
+    .mx-single-meter {
+      position: absolute; top: 7px; bottom: 0; left: 0; width: 12px; display: flex;
+      background: #080a0f; border: 1px solid rgba(255,255,255,0.1); border-radius: 2px; padding: 1px; overflow: hidden;
+    }
+    .mx-channel-meter { width: 100%; height: 100%; position: relative; background: #090b10; overflow: hidden; border-radius: 1px; }
+    .mx-bar-bg {
+      position: absolute; inset: 0;
+      background:
+        repeating-linear-gradient(to top, rgba(8,10,15,0.55) 0px, rgba(8,10,15,0.55) 1px, transparent 1px, transparent 3px),
+        linear-gradient(to top, #15803d 0%, #22c55e 52%, #84cc16 68%, #eab308 80%, #f59e0b 90%, #ef4444 96%, #dc2626 100%);
+    }
+    .mx-strip.is-unmonitored .mx-bar-bg {
+      background:
+        repeating-linear-gradient(to top, rgba(8,10,15,0.55) 0px, rgba(8,10,15,0.55) 1px, transparent 1px, transparent 3px),
+        linear-gradient(to top, #334155 0%, #475569 52%, #64748b 70%, #94a3b8 85%, #cbd5e1 100%);
+    }
+    .mx-strip.is-unmonitored .mx-peak { background: #94a3b8; }
+    .mx-strip.is-unmonitored .mx-meter-val:not(.is-silent) { color: #94a3b8; }
+    .mx-mask {
+      position: absolute; top: 0; left: 0; right: 0; height: 100%;
+      background: repeating-linear-gradient(to top, #151a24 0px, #151a24 2px, #080a0f 2px, #080a0f 3px);
+    }
+    .mx-peak {
+      position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+      background: #fde047; opacity: 0; z-index: 3;
+    }
+    .mx-peak.is-active { opacity: 0.95; }
+    .mx-meter-scale {
+      position: absolute; top: 9px; bottom: 2px; left: 13px; right: 0;
+      font-size: 8.5px; font-weight: 500; color: #7e8ea6; font-variant-numeric: tabular-nums;
+      line-height: 1; user-select: none; pointer-events: none;
+    }
+    .mx-meter-scale span { position: absolute; left: 0; right: 0; transform: translateY(-50%); display: flex; align-items: center; justify-content: flex-end; gap: 2px; }
+    .mx-meter-scale span::before { content: ""; position: absolute; left: 0; top: 50%; width: 3px; height: 1px; background: rgba(148,163,184,0.32); }
+    .mx-meter-scale .unity { color: #e2e8f0; font-weight: 600; }
+    .mx-meter-scale .unity::before { background: rgba(226,232,240,0.6); }
+
+    .mx-readout-box { order: 3; width: 100%; display: flex; flex-direction: column; gap: 3px; margin-top: 2px; }
+    .mx-fader-val {
+      order: 1; width: 100%; min-height: 21px; height: 21px; padding: 0 3px;
+      display: flex; align-items: center; justify-content: center;
+      font-family: var(--mx-mono); font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; color: #60a5fa;
+      background: #0d1118; border: 1px solid rgba(255,255,255,0.08); border-radius: 4px;
+      cursor: pointer; user-select: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .mx-fader-val:hover { background: #151c29; border-color: rgba(245,158,11,0.55); color: #f8fafc; }
+    .mx-meter-val {
+      order: 2; width: 100%; height: 14px; display: flex; align-items: center; justify-content: center;
+      font-family: var(--mx-mono); font-size: 9.5px; font-weight: 500; color: #4ade80; font-variant-numeric: tabular-nums;
+      background: transparent; border: 0; border-radius: 3px; user-select: none; white-space: nowrap;
+    }
+    .mx-meter-val.is-silent { color: #64748b; }
+    .mx-meter-val.is-over { color: #fecaca !important; background: rgba(239,68,68,0.24) !important; font-weight: 600; }
+
+    .mx-strip-head {
+      order: 4; width: calc(100% + 12px); margin: 2px -6px -6px; padding: 5px 6px;
+      display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 3px 4px;
+      background: rgba(8,10,16,0.45); border-top: 1px solid rgba(255,255,255,0.07); min-height: 24px;
+    }
+    .mx-bus-label { font-size: 11px; font-weight: 600; color: #e2e8f0; font-variant-numeric: tabular-nums; }
+    .mx-ch-tag {
+      font-size: 9.5px; font-weight: 600; color: #cbd5e1;
+      background: rgba(148,163,184,0.14); border: 1px solid rgba(148,163,184,0.24);
+      padding: 1px 4px; border-radius: 3px; line-height: 1.2;
+    }
+
+    .mixer-unrouted-bar {
+      flex: 0 0 auto;
+      display: flex; flex-direction: column; gap: 6px; padding: 7px 10px;
+      border-radius: 8px; background: rgba(37,99,235,0.12); border: 1px solid rgba(96,165,250,0.34);
+    }
+    .mixer-unrouted-bar[hidden] { display: none; }
+    .mx-unrouted-head { font-size: 11.5px; font-weight: 600; color: #bfdbfe; }
+    .mx-stacked-head { color: #fde68a; margin-top: 2px; }
+    .mx-unrouted-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .mx-unrouted-item {
+      display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 9px;
+      border-radius: 6px; background: rgba(15,23,42,0.72); border: 1px solid rgba(96,165,250,0.28); font-size: 11.5px;
+    }
+    .mx-stacked-item { border-color: rgba(245,158,11,0.38); }
+    .mx-unrouted-name { color: #eff6ff; font-weight: 600; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mx-unrouted-count { color: #fde68a; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .mx-unrouted-cfg {
+      min-block-size: 20px; padding: 0 7px; font-size: 11px; font-weight: 700; border-radius: 4px;
+      background: #2563eb; border: 1px solid #60a5fa; color: #fff; cursor: pointer;
+    }
+    .mx-unrouted-cfg:hover { background: #3b82f6; border-color: #93c5fd; }
+    .mx-unrouted-split {
+      min-block-size: 20px; padding: 0 7px; font-size: 11px; font-weight: 700; border-radius: 4px;
+      background: #b45309; border: 1px solid #fbbf24; color: #fffbeb; cursor: pointer;
+    }
+    .mx-unrouted-split:hover { background: #d97706; border-color: #fef08a; }
+
+    /* 內建 dB 快速輸入彈窗 */
+    .db-dialog-bg {
+      position: fixed; inset: 0; background: rgba(6,9,15,0.64);
+      display: none; align-items: center; justify-content: center; z-index: 100;
+    }
+    .db-dialog-bg.show { display: flex; }
+    .db-dialog {
+      width: min(340px, calc(100vw - 24px));
+      background: #181e2c; border: 1px solid rgba(255,255,255,0.2); border-radius: 10px;
+      padding: 14px; display: flex; flex-direction: column; gap: 10px;
+      box-shadow: 0 18px 42px rgba(0,0,0,0.65);
+    }
+    .db-dialog h3 { margin: 0; font-size: 13.5px; color: #f8fafc; }
+    .db-dialog p { margin: 0; font-size: 11.5px; color: #94a3b8; }
+    .db-dialog input {
+      width: 100%; height: 32px; padding: 0 10px; border-radius: 6px;
+      background: #0d1118; border: 1px solid rgba(255,255,255,0.22); color: #f8fafc;
+      font-family: var(--mx-mono); font-size: 13px;
+    }
+    .db-dialog input:focus { border-color: var(--accent); outline: none; }
+    .db-dialog-foot { display: flex; justify-content: flex-end; gap: 6px; }
+    .db-dialog-foot button {
+      min-block-size: 28px; padding: 0 12px; border-radius: 6px; cursor: pointer; font-size: 12px;
+      border: 1px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.06); color: #e2e8f0;
+    }
+    .db-dialog-foot button.primary {
+      background: var(--accent); border-color: var(--accent); color: #17110a; font-weight: 700;
+    }
+  </style>
+</head>
+<body>
+  <header class="mx-win-head">
+    <span class="mx-win-title">音量表</span>
+    <span class="mx-track-count-badge" id="mixerTrackCountBadge" hidden></span>
+    <span class="spacer"></span>
+    <button type="button" class="mx-head-btn" id="btnPinTop" aria-pressed="false" title="切換視窗最上層置頂">置頂</button>
+    <button type="button" class="mx-head-btn" id="btnProjectSettings" title="切換至主視窗並開啟專案音軌設定">專案音軌設定</button>
+    <button type="button" class="mx-head-btn dock-btn" id="btnDockBack" title="關閉獨立視窗並收回主視窗內顯示">收回主視窗</button>
+  </header>
+  <main class="mx-win-body">
+    <div class="mixer-console-deck">
+      <div class="mixer-monitor-bar" id="mixerMonitorBar" hidden></div>
+      <div class="mixer-toolbar" role="toolbar" aria-label="專案混音總線工具（套用至監聽與匯出）">
+        <span class="mx-bus-scope-tag" title="以下推子與靜音設定會同時套用至監聽與匯出交付"><span class="mx-scope-dot" aria-hidden="true"></span>匯出混音</span>
+        <div class="mx-tool-group" role="group" aria-label="全體增益微調">
+          <button type="button" class="mx-tool-btn" id="btnZeroFaders" title="所有推子回歸 0.0 dB (Unity)">0 dB 歸零</button>
+          <button type="button" class="mx-tool-btn" id="btnStepDown" title="全體音訊軌音量 −1 dB">−1 dB</button>
+          <button type="button" class="mx-tool-btn" id="btnStepUp" title="全體音訊軌音量 +1 dB">+1 dB</button>
+        </div>
+        <span class="mx-tool-sep" role="separator" aria-orientation="vertical"></span>
+        <div class="mx-tool-group" role="group" aria-label="全體靜音與重設">
+          <button type="button" class="mx-tool-btn" id="btnMuteAll" aria-pressed="false" title="切換所有音訊軌靜音／取消靜音（同時套用至匯出）">全靜音</button>
+          <button type="button" class="mx-tool-btn" id="btnReset" title="完整重設所有軌道音量為 0 dB 並取消靜音">重設</button>
+        </div>
+      </div>
+    </div>
+    <div class="mixer-strips" id="mixerStrips">
+      <div class="empty">正在載入音量表…</div>
+    </div>
+    <div class="mixer-unrouted-bar" id="mixerUnroutedBar" hidden></div>
+  </main>
+
+  <div class="db-dialog-bg" id="dbDialogBg" role="dialog" aria-modal="true" aria-labelledby="dbDialogTitle">
+    <form class="db-dialog" id="dbDialogForm">
+      <h3 id="dbDialogTitle">設定音量</h3>
+      <p id="dbDialogHint">輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2</p>
+      <input type="text" id="dbDialogInput" autocomplete="off" spellcheck="false">
+      <div class="db-dialog-foot">
+        <button type="button" id="dbDialogCancel">取消</button>
+        <button type="submit" class="primary">套用</button>
+      </div>
+    </form>
+  </div>
+
+  <script>
+  (() => {
+    const api = window.subtool;
+    const METER_FLOOR_DB = -60;
+    const METER_TICKS_DB = [0, -3, -6, -12, -24, -36, -48, -60];
+    const MAX_FADER_DB = 20 * Math.log10(4);
+    const send = (cmd) => api?.sendCommand?.(cmd);
+
+    let lastState = null;
+    let activeDragBusId = null;
+    let stripMap = new Map();
+    let dbDialogCallback = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(str) {
+      return String(str ?? '')
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function volumeToDbText(volume) {
+      if (!volume || volume <= 0) return '-∞ dB';
+      const db = 20 * Math.log10(volume);
+      if (Math.abs(db) < 0.05) return '0.0 dB';
+      return (db > 0 ? '+' : '') + db.toFixed(1) + ' dB';
+    }
+
+    function volumeFromDb(db) {
+      if (db <= -60 + 0.0001) return 0;
+      const volume = Math.min(4, Math.pow(10, Math.min(MAX_FADER_DB, db) / 20));
+      return Number(volume.toFixed(volume < 0.01 ? 8 : 4));
+    }
+
+    function meterHeight(db) {
+      return Math.max(0, Math.min(100, (db - METER_FLOOR_DB) / -METER_FLOOR_DB * 100));
+    }
+
+    function openDbDialog(title, hint, initialValue, onSubmit) {
+      dbDialogCallback = onSubmit;
+      $('dbDialogTitle').textContent = title;
+      $('dbDialogHint').textContent = hint;
+      const input = $('dbDialogInput');
+      input.value = initialValue || '';
+      $('dbDialogBg').classList.add('show');
+      input.focus();
+      input.select();
+    }
+
+    function closeDbDialog() {
+      dbDialogCallback = null;
+      $('dbDialogBg').classList.remove('show');
+    }
+
+    $('dbDialogCancel').onclick = () => closeDbDialog();
+    $('dbDialogBg').addEventListener('click', (e) => {
+      if (e.target === $('dbDialogBg')) closeDbDialog();
+    });
+    $('dbDialogForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const cb = dbDialogCallback;
+      const val = $('dbDialogInput').value;
+      closeDbDialog();
+      if (cb) cb(val);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && $('dbDialogBg').classList.contains('show')) {
+        e.preventDefault();
+        closeDbDialog();
+      }
+    });
+
+    $('btnPinTop').onclick = () => {
+      const next = !lastState?.alwaysOnTop;
+      send({ type: 'set-always-on-top', value: next });
+    };
+    $('btnProjectSettings').onclick = () => send({ type: 'open-project-settings' });
+    $('btnDockBack').onclick = () => send({ type: 'dock' });
+    $('btnZeroFaders').onclick = () => send({ type: 'mixer-zero-faders' });
+    $('btnStepDown').onclick = () => send({ type: 'mixer-adjust-all-db', delta: -1 });
+    $('btnStepUp').onclick = () => send({ type: 'mixer-adjust-all-db', delta: 1 });
+    $('btnMuteAll').onclick = () => send({ type: 'mixer-mute-all' });
+    $('btnReset').onclick = () => send({ type: 'mixer-reset' });
+
+    const stripsWrap = $('mixerStrips');
+    stripsWrap.addEventListener('wheel', (e) => {
+      if (e.target?.closest?.('.mx-fader, .mx-fader-val, .mx-grp-vol, input, select')) return;
+      if (stripsWrap.scrollWidth <= stripsWrap.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        stripsWrap.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    }, { passive: false });
+
+    function buildStripEl(stripData) {
+      const el = document.createElement('div');
+      const busId = String(stripData.id);
+      el.className = `mx-strip${stripData.muted ? ' is-muted' : ''}${stripData.monitored ? '' : ' is-unmonitored'}`;
+      el.dataset.busId = busId;
+
+      // M / S
+      const btnsRow = document.createElement('div');
+      btnsRow.className = 'mx-btns-row';
+      const muteBtn = document.createElement('button');
+      muteBtn.type = 'button';
+      muteBtn.className = `mx-btn mx-mute${stripData.muted ? ' on' : ''}`;
+      muteBtn.textContent = 'M';
+      muteBtn.setAttribute('aria-pressed', String(!!stripData.muted));
+      muteBtn.title = stripData.muted ? `取消靜音 ${stripData.label}` : `靜音 ${stripData.label}`;
+      muteBtn.onclick = () => send({ type: 'bus-mute', busId });
+      btnsRow.appendChild(muteBtn);
+
+      if (stripData.allowSolo) {
+        const soloBtn = document.createElement('button');
+        soloBtn.type = 'button';
+        soloBtn.className = `mx-btn mx-solo${stripData.solo ? ' on' : ''}`;
+        soloBtn.textContent = 'S';
+        soloBtn.setAttribute('aria-pressed', String(!!stripData.solo));
+        soloBtn.title = stripData.solo ? `取消獨奏 ${stripData.label}` : `獨奏 ${stripData.label}`;
+        soloBtn.onclick = () => send({ type: 'bus-solo', busId });
+        btnsRow.appendChild(soloBtn);
+      } else {
+        const slot = document.createElement('span');
+        slot.className = 'mx-btn-slot';
+        slot.setAttribute('aria-hidden', 'true');
+        btnsRow.appendChild(slot);
+      }
+      el.appendChild(btnsRow);
+
+      // Fader + Meter
+      const mfArea = document.createElement('div');
+      mfArea.className = 'mx-meter-fader-area';
+
+      const faderCol = document.createElement('div');
+      faderCol.className = 'mx-fader-column';
+      const fScale = document.createElement('div');
+      fScale.className = 'mx-fader-scale';
+      fScale.setAttribute('aria-hidden', 'true');
+      fScale.innerHTML = '<span class="mx-fs-top">+12</span><span class="mx-fs-unity">0</span><span class="mx-fs-bot">-∞</span>';
+      faderCol.appendChild(fScale);
+
+      const fTrack = document.createElement('div');
+      fTrack.className = 'mx-fader-track';
+      const vol = Number(stripData.volume) || 0;
+      const pct = Math.max(0, Math.min(100, (vol / 4) * 100));
+      fTrack.style.setProperty('--fader-pct', pct.toFixed(1) + '%');
+      fTrack.innerHTML = '<div class="mx-fader-ticks" aria-hidden="true"></div><div class="mx-fader-slot" aria-hidden="true"><div class="mx-fader-fill"></div></div><div class="mx-unity-mark" aria-hidden="true"></div>';
+
+      const fader = document.createElement('input');
+      fader.type = 'range';
+      fader.className = 'mx-fader';
+      fader.min = '0';
+      fader.max = '4';
+      fader.step = '0.01';
+      fader.value = String(vol);
+      fader.setAttribute('aria-label', `${stripData.label} 音量推子`);
+      fader.title = `${stripData.label} 音量（雙擊歸零 0.0 dB；滾輪 ±0.5 dB）`;
+      fTrack.appendChild(fader);
+      faderCol.appendChild(fTrack);
+      mfArea.appendChild(faderCol);
+
+      // Meter column
+      const mCol = document.createElement('div');
+      mCol.className = 'mx-meter-column';
+      const clipBtn = document.createElement('button');
+      clipBtn.type = 'button';
+      clipBtn.className = 'mx-clip-indicators';
+      clipBtn.title = '削波指示（點擊清除）';
+      const led = document.createElement('span');
+      led.className = 'mx-clip-led';
+      clipBtn.appendChild(led);
+      mCol.appendChild(clipBtn);
+
+      const meterBox = document.createElement('div');
+      meterBox.className = 'mx-single-meter';
+      const chMeter = document.createElement('div');
+      chMeter.className = 'mx-channel-meter';
+      const barBg = document.createElement('div');
+      barBg.className = 'mx-bar-bg';
+      const mask = document.createElement('div');
+      mask.className = 'mx-mask';
+      const peak = document.createElement('div');
+      peak.className = 'mx-peak';
+      chMeter.append(barBg, mask, peak);
+      meterBox.appendChild(chMeter);
+      mCol.appendChild(meterBox);
+
+      const mScale = document.createElement('div');
+      mScale.className = 'mx-meter-scale';
+      mScale.setAttribute('aria-hidden', 'true');
+      for (const tickDb of METER_TICKS_DB) {
+        const sp = document.createElement('span');
+        sp.style.bottom = meterHeight(tickDb).toFixed(1) + '%';
+        if (tickDb === 0) sp.className = 'unity';
+        sp.textContent = String(tickDb);
+        mScale.appendChild(sp);
+      }
+      mCol.appendChild(mScale);
+      mfArea.appendChild(mCol);
+      el.appendChild(mfArea);
+
+      // Readouts
+      const readout = document.createElement('div');
+      readout.className = 'mx-readout-box';
+      const faderVal = document.createElement('button');
+      faderVal.type = 'button';
+      faderVal.className = 'mx-fader-val';
+      faderVal.textContent = stripData.dbText;
+      faderVal.title = '點擊輸入目標 dB；滾輪微調 ±0.5 dB；雙擊歸零 (0.0 dB)';
+      const meterVal = document.createElement('div');
+      meterVal.className = 'mx-meter-val is-silent';
+      meterVal.textContent = '-∞';
+      readout.append(faderVal, meterVal);
+      el.appendChild(readout);
+
+      // Footer
+      const foot = document.createElement('div');
+      foot.className = 'mx-strip-head';
+      const lbl = document.createElement('span');
+      lbl.className = 'mx-bus-label';
+      lbl.textContent = stripData.label;
+      foot.appendChild(lbl);
+      if (stripData.channelTag) {
+        const tag = document.createElement('span');
+        tag.className = 'mx-ch-tag';
+        tag.textContent = stripData.channelTag;
+        foot.appendChild(tag);
+      }
+      el.appendChild(foot);
+
+      // Interactive fader events
+      const updateLocalFader = (v) => {
+        const clamped = Math.max(0, Math.min(4, Number(v) || 0));
+        fader.value = String(clamped);
+        fTrack.style.setProperty('--fader-pct', Math.max(0, Math.min(100, (clamped / 4) * 100)).toFixed(1) + '%');
+        faderVal.textContent = volumeToDbText(clamped);
+      };
+
+      fader.addEventListener('pointerdown', () => { activeDragBusId = busId; });
+      fader.addEventListener('input', () => {
+        const v = Number(fader.value);
+        updateLocalFader(v);
+        send({ type: 'bus-volume-preview', busId, volume: v });
+      });
+      const finishDrag = () => {
+        if (activeDragBusId !== busId) return;
+        activeDragBusId = null;
+        send({ type: 'bus-volume-commit', busId, volume: Number(fader.value) });
+      };
+      fader.addEventListener('change', finishDrag);
+      fader.addEventListener('pointerup', finishDrag);
+      fader.addEventListener('pointercancel', finishDrag);
+      fader.addEventListener('dblclick', (e) => {
+        e.preventDefault();
+        activeDragBusId = null;
+        updateLocalFader(1.0);
+        send({ type: 'bus-volume-reset', busId });
+      });
+
+      const onWheelDb = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const step = e.deltaY < 0 ? 0.5 : -0.5;
+        const curV = Number(fader.value) || 0;
+        const curDb = curV <= 0 ? -60 : 20 * Math.log10(curV);
+        const nextV = volumeFromDb(Math.max(-60, Math.min(MAX_FADER_DB, curDb + step)));
+        updateLocalFader(nextV);
+        send({ type: 'bus-volume-wheel', busId, step });
+      };
+      fader.addEventListener('wheel', onWheelDb, { passive: false });
+      faderVal.addEventListener('wheel', onWheelDb, { passive: false });
+      faderVal.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        updateLocalFader(1.0);
+        send({ type: 'bus-volume-reset', busId });
+      });
+      faderVal.addEventListener('click', (e) => {
+        if (e.detail > 1) return;
+        openDbDialog(`${stripData.label} 音量`, '輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2', faderVal.textContent, (val) => {
+          send({ type: 'bus-volume-db-string', busId, input: val });
+        });
+      });
+
+      clipBtn.onclick = () => {
+        led.classList.remove('clip');
+        meterVal.classList.remove('is-over');
+        send({ type: 'bus-clear-clip', busId });
+      };
+
+      stripMap.set(busId, { mask, peak, led, valEl: meterVal, fader, fTrack, faderVal });
+      return el;
+    }
+
+    function buildGroupEl(grp) {
+      const sec = document.createElement('div');
+      sec.className = `mx-group-section${grp.sizeClass || ''}${grp.isEffectivelyMonitored ? ' is-monitored' : ''}${grp.isMuted ? ' is-muted' : ''}${grp.collapsed ? ' is-collapsed' : ''}`;
+      sec.dataset.groupId = grp.id;
+
+      const head = document.createElement('div');
+      head.className = 'mx-group-head';
+      head.innerHTML =
+        `<div class="mx-grp-info">` +
+          `<button type="button" class="mx-grp-collapse" aria-expanded="${!grp.collapsed}" title="${grp.collapsed ? '展開群組逐軌推子' : '摺疊群組'}">${grp.collapsed ? '▸' : '▾'}</button>` +
+          `<span class="mx-grp-dot" style="background:${esc(grp.dotColor)}" title="${grp.isEffectivelyMonitored ? '目前監聽中' : '點擊切換監聽此群組'}"></span>` +
+          `<span class="mx-grp-title" title="${esc(grp.fullName)} (${esc(grp.rangeText)}) — 點擊切換監聽；Ctrl+點擊疊聽">${esc(grp.displayTitle)}</span>` +
+          `<span class="mx-grp-range">${esc(grp.rangeText)}</span>` +
+        `</div>` +
+        `<div class="mx-grp-actions">` +
+          `<span class="mx-grp-ms">` +
+            `<button type="button" class="mx-btn mx-grp-mute${grp.isMuted ? ' on' : ''}" aria-pressed="${!!grp.isMuted}" title="${grp.isMuted ? '取消靜音群組' : '靜音群組'} ${esc(grp.fullName)}（同時套用至匯出）">M</button>` +
+            (grp.showGroupSolo ? `<button type="button" class="mx-btn mx-grp-solo${grp.isSolo ? ' on' : ''}" aria-pressed="${!!grp.isSolo}" title="${grp.isSolo ? '取消獨奏群組' : '獨奏群組'} ${esc(grp.fullName)}">S</button>` : '') +
+          `</span>` +
+          `<button type="button" class="mx-grp-vol" title="點擊輸入群組目標 dB；滾輪微調 ±0.5 dB；雙擊歸零 (0.0 dB)">${esc(grp.dbText)}</button>` +
+        `</div>`;
+
+      head.querySelector('.mx-grp-collapse').onclick = () => send({ type: 'group-toggle-collapse', groupId: grp.id });
+      for (const el of head.querySelectorAll('.mx-grp-dot,.mx-grp-title,.mx-grp-range')) {
+        el.onclick = (e) => {
+          e.stopPropagation();
+          send({ type: 'monitor-group', groupId: grp.id, toggleLayer: !!(e.ctrlKey || e.metaKey) });
+        };
+      }
+      head.querySelector('.mx-grp-mute').onclick = () => send({ type: 'group-mute', groupId: grp.id });
+      const soloEl = head.querySelector('.mx-grp-solo');
+      if (soloEl) soloEl.onclick = () => send({ type: 'group-solo', groupId: grp.id });
+
+      const volEl = head.querySelector('.mx-grp-vol');
+      volEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (e.detail > 1) return;
+        openDbDialog(`${grp.fullName} 群組音量`, '輸入目標 dB（-6、0、2）；相對增減用 +2、+=1.5、-=2', grp.dbText, (val) => {
+          send({ type: 'group-volume-db-string', groupId: grp.id, input: val });
+        });
+      });
+      volEl.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        send({ type: 'group-volume-wheel', groupId: grp.id, step: e.deltaY < 0 ? 0.5 : -0.5 });
+      }, { passive: false });
+      volEl.addEventListener('dblclick', (e) => {
+        e.stopPropagation();
+        send({ type: 'group-volume-reset', groupId: grp.id });
+      });
+
+      sec.appendChild(head);
+      if (grp.showSourceBar) {
+        const srcBar = document.createElement('div');
+        srcBar.className = `mx-grp-source${grp.sourceShort ? '' : ' is-empty'}`;
+        srcBar.title = grp.sourceFull ? `來源素材：${grp.sourceFull}` : '此群組尚未接入素材檔案';
+        srcBar.textContent = grp.sourceShort || '未接線素材';
+        sec.appendChild(srcBar);
+      }
+      if (!grp.collapsed) {
+        const body = document.createElement('div');
+        body.className = 'mx-group-body';
+        for (const s of grp.strips) body.appendChild(buildStripEl(s));
+        sec.appendChild(body);
+      } else {
+        const summary = document.createElement('div');
+        summary.className = 'mx-group-collapsed-summary';
+        summary.innerHTML = `<span class="mx-grp-col-count">${grp.memberCount} 軌已摺疊</span><span class="mx-grp-col-hint">點擊展開逐軌推子與電平表</span>`;
+        summary.onclick = () => send({ type: 'group-toggle-collapse', groupId: grp.id });
+        sec.appendChild(summary);
+      }
+      return sec;
+    }
+
+    function renderMonitorBar(state) {
+      const bar = $('mixerMonitorBar');
+      if (!state.busCount) {
+        bar.innerHTML = '';
+        bar.hidden = true;
+        return;
+      }
+      bar.hidden = false;
+      bar.innerHTML = '';
+
+      const pillsWrap = document.createElement('div');
+      pillsWrap.className = 'mx-mon-groups';
+      const label = document.createElement('span');
+      label.className = 'mx-mon-label';
+      label.textContent = '監聽';
+      label.title = '切換預覽耳機／喇叭監聽的音軌群組，不影響匯出交付；按住 Ctrl 點選可多組疊聽';
+      pillsWrap.appendChild(label);
+
+      const mon = state.monitorBar;
+      if (mon && mon.hasGroups) {
+        const seg = document.createElement('div');
+        seg.className = 'mx-mon-seg';
+        seg.setAttribute('role', 'group');
+        for (const bucket of mon.buckets) {
+          let host = seg;
+          if (mon.useLangBuckets) {
+            const cluster = document.createElement('span');
+            cluster.className = 'mx-mon-lang-grp';
+            cluster.style.setProperty('--lang-color', bucket.color || '#38bdf8');
+            const tag = document.createElement('button');
+            tag.type = 'button';
+            tag.className = 'mx-mon-lang-tag';
+            tag.textContent = bucket.shortLabel || bucket.label;
+            tag.title = `點選監聽「${bucket.label}」；按住 Ctrl 點選可整類增加／取消疊聽`;
+            tag.onclick = (e) => send({
+              type: 'monitor-lang-bucket',
+              langKey: bucket.key,
+              toggleLayer: !!(e.ctrlKey || e.metaKey),
+            });
+            cluster.appendChild(tag);
+            seg.appendChild(cluster);
+            host = cluster;
+          }
+          for (const p of bucket.items) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `mx-mon-pill${p.active ? ' active' : ''}${p.isAll ? ' is-all' : ''}${p.muted ? ' is-muted' : ''}`;
+            btn.setAttribute('aria-pressed', String(!!p.selected));
+            btn.title = `${p.name}（點選切換監聽；Ctrl+點選可增加多組疊聽）${p.sourceFull ? `\n來源：${p.sourceFull}` : ''}`;
+            btn.innerHTML = `<span class="mx-mon-dot" style="background:${esc(p.dotColor)}" aria-hidden="true"></span><span>${esc(p.name)}</span>${p.sourceShort ? `<span class="mx-mon-pill-src">${esc(p.sourceShort)}</span>` : ''}`;
+            btn.onclick = (e) => send({ type: 'monitor-group', groupId: p.id, toggleLayer: !!(e.ctrlKey || e.metaKey) });
+            host.appendChild(btn);
+          }
+        }
+        const allBtn = document.createElement('button');
+        allBtn.type = 'button';
+        allBtn.className = `mx-mon-pill mx-mon-all${mon.mode === 'all' ? ' active' : ''}`;
+        allBtn.setAttribute('aria-pressed', String(mon.mode === 'all'));
+        allBtn.textContent = '全部';
+        allBtn.title = '同時監聽全部未靜音音軌群組';
+        allBtn.onclick = () => send({ type: 'monitor-all' });
+        seg.appendChild(allBtn);
+        pillsWrap.appendChild(seg);
+
+        if (mon.groupCount > 1) {
+          const tip = document.createElement('span');
+          tip.className = 'mx-mon-ctrl-tip';
+          tip.innerHTML = `按住 <kbd>${state.isMac ? '⌘' : 'Ctrl'}</kbd> 點選可增加監聽類別`;
+          pillsWrap.appendChild(tip);
+        }
+      } else {
+        const hint = document.createElement('span');
+        hint.className = 'mx-mon-hint';
+        hint.textContent = '全軌監聽（尚未設定音軌群組）';
+        pillsWrap.appendChild(hint);
+      }
+
+      if (mon?.soloBadgeText) {
+        const badge = document.createElement('span');
+        badge.className = 'mx-mon-solo-badge';
+        badge.textContent = mon.soloBadgeText;
+        pillsWrap.appendChild(badge);
+      }
+      bar.appendChild(pillsWrap);
+
+      const utilWrap = document.createElement('div');
+      utilWrap.className = 'mx-mon-utils';
+      const mkUtil = (text, title, active, cls, cmd) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = `mx-mon-util ${cls}${active ? ' on' : ''}`;
+        b.setAttribute('aria-pressed', String(!!active));
+        b.textContent = text;
+        b.title = title;
+        b.onclick = () => send(cmd);
+        return b;
+      };
+      utilWrap.appendChild(mkUtil('Mono', 'Mono Check：將監聽左右聲道折疊為單聲道（不影響輸出交付）', !!mon?.monoCheck, 'mx-mon-mono', { type: 'toggle-mono-check' }));
+      if ((mon?.groupCount || 0) > 1) {
+        utilWrap.appendChild(mkUtil('跟隨字幕語言', '切換字幕軌時自動切換監聽同語言主音訊群組', !!mon?.followSubtitleLanguage, 'mx-mon-follow', { type: 'toggle-follow-subtitle' }));
+        utilWrap.appendChild(mkUtil(mon.filterOnlyMonitored ? '僅監聽群組' : '顯示全部軌', '切換僅顯示目前監聽的群組或全部專案音軌', !!mon.filterOnlyMonitored, 'mx-mon-filter', { type: 'toggle-filter-monitored' }));
+        utilWrap.appendChild(mkUtil(mon.allCollapsed ? '展開全部' : '摺疊全部', mon.allCollapsed ? '展開所有音軌群組' : '摺疊所有音軌群組', !!mon.allCollapsed, 'mx-mon-collapse-all', { type: 'toggle-collapse-all' }));
+      }
+      bar.appendChild(utilWrap);
+    }
+
+    function renderUnrouted(state) {
+      const bar = $('mixerUnroutedBar');
+      const unrouted = state.unrouted || [];
+      const stacked = state.stacked || [];
+      if (!unrouted.length && !stacked.length) {
+        bar.hidden = true;
+        bar.innerHTML = '';
+        return;
+      }
+      bar.hidden = false;
+      bar.innerHTML = '';
+      if (unrouted.length) {
+        const head = document.createElement('div');
+        head.className = 'mx-unrouted-head';
+        head.textContent = '尚有未配置至專案音軌的素材（不佔音量表推子，點「配置」即可加入）：';
+        bar.appendChild(head);
+        const list = document.createElement('div');
+        list.className = 'mx-unrouted-list';
+        for (const item of unrouted) {
+          const chip = document.createElement('div');
+          chip.className = 'mx-unrouted-item';
+          chip.innerHTML = `<span class="mx-unrouted-name" title="${esc(item.name)}">${esc(item.name)}</span><span class="mx-unrouted-count">${esc(item.detail)}</span>`;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'mx-unrouted-cfg';
+          btn.textContent = '配置';
+          btn.onclick = () => send({ type: 'open-source-routing', sourceId: item.sourceId });
+          chip.appendChild(btn);
+          list.appendChild(chip);
+        }
+        bar.appendChild(list);
+      }
+      if (stacked.length) {
+        const head = document.createElement('div');
+        head.className = 'mx-unrouted-head mx-stacked-head';
+        head.textContent = '偵測到獨立音檔與其他素材共用相同專案軌（音量表僅顯示同一組推子）：';
+        bar.appendChild(head);
+        const list = document.createElement('div');
+        list.className = 'mx-unrouted-list';
+        for (const item of stacked) {
+          const chip = document.createElement('div');
+          chip.className = 'mx-unrouted-item mx-stacked-item';
+          chip.innerHTML = `<span class="mx-unrouted-name" title="${esc(item.name)}">${esc(item.name)}</span><span class="mx-unrouted-count">${esc(item.detail)}</span>`;
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'mx-unrouted-split';
+          btn.textContent = '拆分至獨立軌';
+          btn.onclick = () => send({ type: 'split-stacked-source', sourceId: item.sourceId });
+          chip.appendChild(btn);
+          list.appendChild(chip);
+        }
+        bar.appendChild(list);
+      }
+    }
+
+    function renderState(state) {
+      if (!state || typeof state !== 'object') return;
+      lastState = state;
+
+      // Update header badge & pin state
+      const badge = $('mixerTrackCountBadge');
+      badge.textContent = state.busCount ? `${state.busCount} 軌` : '';
+      badge.hidden = !state.busCount;
+
+      const pinBtn = $('btnPinTop');
+      pinBtn.classList.toggle('on', !!state.alwaysOnTop);
+      pinBtn.setAttribute('aria-pressed', String(!!state.alwaysOnTop));
+
+      // Update mute-all button
+      const muteBtn = $('btnMuteAll');
+      muteBtn.textContent = state.allMuted ? '取消靜音' : '全靜音';
+      muteBtn.setAttribute('aria-pressed', String(!!state.allMuted));
+      muteBtn.classList.toggle('on', !!state.allMuted);
+
+      // If actively dragging a fader, avoid tearing down the DOM mid-drag
+      if (activeDragBusId) return;
+
+      const prevScrollLeft = stripsWrap.scrollLeft;
+      const prevScrollTop = stripsWrap.scrollTop;
+
+      renderMonitorBar(state);
+      stripMap = new Map();
+      stripsWrap.innerHTML = '';
+
+      if (!state.busCount) {
+        stripsWrap.innerHTML = '<div class="empty">尚未建立專案音軌。<br>匯入影音或在專案音軌設定中新增音軌。</div>';
+        renderUnrouted(state);
+        return;
+      }
+
+      if (state.layoutMode === 'flat') {
+        for (const s of state.flatStrips || []) stripsWrap.appendChild(buildStripEl(s));
+      } else if (state.layoutMode === 'lang-clusters') {
+        for (const cluster of state.langClusters || []) {
+          const cEl = document.createElement('div');
+          cEl.className = `mx-lang-cluster${cluster.collapsed ? ' is-collapsed' : ''}`;
+          cEl.style.setProperty('--lang-color', cluster.color || '#38bdf8');
+          const head = document.createElement('div');
+          head.className = 'mx-lang-cluster-head';
+          head.innerHTML =
+            `<button type="button" class="mx-lang-collapse" aria-expanded="${!cluster.collapsed}">${cluster.collapsed ? '▸' : '▾'}</button>` +
+            `<span class="mx-lang-dot" style="background:${esc(cluster.color || '#38bdf8')}" aria-hidden="true"></span>` +
+            `<span class="mx-lang-title">${esc(cluster.label)}</span>` +
+            `<span class="mx-lang-meta">${cluster.groupCount}組 · ${cluster.channelCount}軌</span>`;
+          const toggle = () => send({ type: 'lang-toggle-collapse', langKey: cluster.key });
+          head.querySelector('.mx-lang-collapse').onclick = (e) => { e.stopPropagation(); toggle(); };
+          head.onclick = toggle;
+          cEl.appendChild(head);
+          if (!cluster.collapsed) {
+            const body = document.createElement('div');
+            body.className = 'mx-lang-cluster-body';
+            for (const grp of cluster.groups) body.appendChild(buildGroupEl(grp));
+            cEl.appendChild(body);
+          } else {
+            const sum = document.createElement('div');
+            sum.className = 'mx-group-collapsed-summary';
+            sum.innerHTML = `<span class="mx-grp-col-count">${cluster.groupCount} 組 / ${cluster.channelCount} 軌</span><span class="mx-grp-col-hint">點擊展開「${esc(cluster.label)}」</span>`;
+            sum.onclick = toggle;
+            cEl.appendChild(sum);
+          }
+          stripsWrap.appendChild(cEl);
+        }
+      } else {
+        for (const grp of state.groups || []) stripsWrap.appendChild(buildGroupEl(grp));
+      }
+
+      if (state.unassignedStrips && state.unassignedStrips.length) {
+        const sec = document.createElement('div');
+        sec.className = 'mx-group-section mx-group-unassigned';
+        const head = document.createElement('div');
+        head.className = 'mx-group-head';
+        head.innerHTML = `<span class="mx-grp-title">未編組音軌</span><span class="mx-grp-range">${state.unassignedStrips.length} 軌</span>`;
+        sec.appendChild(head);
+        const body = document.createElement('div');
+        body.className = 'mx-group-body';
+        for (const s of state.unassignedStrips) body.appendChild(buildStripEl(s));
+        sec.appendChild(body);
+        stripsWrap.appendChild(sec);
+      }
+
+      renderUnrouted(state);
+      stripsWrap.scrollLeft = prevScrollLeft;
+      stripsWrap.scrollTop = prevScrollTop;
+    }
+
+    function applyLevels(frames) {
+      if (!Array.isArray(frames)) return;
+      for (const f of frames) {
+        const entry = stripMap.get(String(f.id));
+        if (!entry) continue;
+        if (entry.mask && entry._lastMask !== f.mask) {
+          entry._lastMask = f.mask;
+          entry.mask.style.height = f.mask;
+        }
+        if (entry.peak && entry._lastPeak !== f.peak) {
+          entry._lastPeak = f.peak;
+          entry.peak.style.bottom = f.peak;
+        }
+        if (entry.peak) entry.peak.classList.toggle('is-active', !!f.peakActive);
+        if (entry.led) entry.led.classList.toggle('clip', !!f.clipped);
+        if (entry.valEl) {
+          if (entry._lastDbText !== f.dbText) {
+            entry._lastDbText = f.dbText;
+            entry.valEl.textContent = f.dbText;
+            entry.valEl.classList.toggle('is-silent', !!f.isSilent);
+          }
+          if (entry._lastTitle !== f.title) {
+            entry._lastTitle = f.title;
+            entry.valEl.title = f.title || '';
+          }
+          entry.valEl.classList.toggle('is-over', !!f.isOver);
+        }
+      }
+    }
+
+    api?.onState?.(renderState);
+    api?.onLevels?.(applyLevels);
+  })();
+  </script>
+</body>
+</html>

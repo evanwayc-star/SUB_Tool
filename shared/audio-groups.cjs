@@ -1089,7 +1089,16 @@ function formatDistinctiveSourceName(name, allNames = [], { maxLen = 28 } = {}) 
       if (cut >= 10 && cut < text.length - 3) {
         const tail = text.slice(cut).replace(/^[_\-\s/\\]+/, '');
         if (tail.length >= 4) {
-          return tail.length + 1 > maxLen ? `…${tail.slice(0, maxLen - 1)}` : `…${tail}`;
+          if (tail.length + 1 > maxLen) {
+            const extMatch = /\.([A-Za-z0-9]{2,5})$/.exec(tail);
+            const ext = extMatch ? extMatch[0] : '';
+            if (ext && maxLen >= ext.length + 7) {
+              const keep = maxLen - 2 - ext.length;
+              return `…${tail.slice(0, keep)}…${ext}`;
+            }
+            return `…${tail.slice(0, maxLen - 1)}`;
+          }
+          return `…${tail}`;
         }
       }
     }

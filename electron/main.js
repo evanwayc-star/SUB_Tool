@@ -48,6 +48,7 @@ const { createMpvHost } = require('./mpv-host');
 const { createProcessMonitor } = require('./process-monitor');
 const { createMediaIntakeRuntime, createMediaIngestCoordinator, createSourceWaveformCoordinator, sourceAudioClockFilter } = require('./media-intake-runtime');
 const { createCompareWindow } = require('./compare-window');
+const { createMixerWindow } = require('./mixer-window');
 const { createMediaProbe } = require('./media-probe');
 const { createClipFrameCache, validateClipFrameRequest } = require('./clip-frame-cache');
 const { createClipAudioCache, validateReverseAudioRequest } = require('./clip-audio-cache');
@@ -240,6 +241,7 @@ function createWindow() {
       _mainHiddenForQueue = false;
     }
     if (typeof compareWindow !== 'undefined') compareWindow.close?.();
+    if (typeof mixerWindow !== 'undefined') mixerWindow.close?.();
     mpvHost.dispose();
     if (typeof localVisionGpu !== 'undefined' && localVisionGpu) void localVisionGpu.stop();
   });
@@ -332,6 +334,7 @@ ipcMain.handle('app:close', event => {
     }
   }
   if (typeof compareWindow !== 'undefined') compareWindow.close?.();
+  if (typeof mixerWindow !== 'undefined') mixerWindow.close?.();
   _allowMainWindowClose = true;
   try { mainWin.close(); } finally { _allowMainWindowClose = false; }
   if (shouldQuit && process.platform === 'darwin') app.quit();
@@ -3157,4 +3160,48 @@ ipcMain.on('compare:command', (event, command) => {
 ipcMain.on('sync-compare-window', (event, payload) => {
   if (!isMainWindowSender(event)) return;
   compareWindow.sync(payload);
+});
+
+/* ===== 獨立音量表視窗 =====
+   讓多軌混音器可移出主視窗外或放置於副螢幕，狀態與音訊計算仍由主 renderer 單一權威持有。 */
+const mixerWindow = createMixerWindow({
+  createWindow: options => new BrowserWindow(options),
+  document: path.join(__dirname, 'mixer.html'),
+  preload: path.join(__dirname, 'mixer-preload.js'),
+  protectWindow: (window, options) => localResourceServer.protectApplicationWindow(window, options),
+  onClosed: () => safeWinSend(mainWin, 'mixer:closed'),
+});
+
+ipcMain.on('open-mixer-window', (event, payload) => {
+  if (!isMainWindowSender(event)) return;
+  mixerWindow.open(payload);
+});
+
+ipcMain.on('close-mixer-window', (event) => {
+  if (!isMainWindowSender(event)) return;
+  mixerWindow.close();
+});
+
+ipcMain.on('sync-mixer-state', (event, payload) => {
+  if (!isMainWindowSender(event)) return;
+  mixerWindow.syncState(payload);
+});
+
+ipcMain.on('sync-mixer-levels', (event, levels) => {
+  if (!isMainWindowSender(event)) return;
+  mixerWindow.syncLevels(levels);
+});
+
+ipcMain.on('mixer:command', (event, command) => {
+  if (!mixerWindow.isSender(event?.sender) || !command || typeof command !== 'object') return;
+  if (command.type === 'set-always-on-top') {
+    mixerWindow.setAlwaysOnTop(!!command.value);
+    return;
+  }
+  if ((command.type === 'open-project-settings' || command.type === 'open-source-routing') && mainWin && !mainWin.isDestroyed()) {
+    if (mainWin.isMinimized?.()) mainWin.restore?.();
+    mainWin.show?.();
+    mainWin.focus?.();
+  }
+  safeWinSend(mainWin, 'mixer:command', command);
 });

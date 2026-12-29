@@ -122,6 +122,8 @@ describe('Batch A 深度稽核修復回歸測試', () => {
         ['onPaddleServerProgress', 'ocr:server-model-progress', { percent: 0.8 }],
         ['onCompareCommand', 'compare:command', { type: 'seek', time: 1.5 }],
         ['onCompareClosed', 'compare:closed', undefined],
+        ['onMixerCommand', 'mixer:command', { type: 'dock' }],
+        ['onMixerClosed', 'mixer:closed', undefined],
         ['onAppRequestClose', 'app:request-close', undefined],
         ['onMacEditAction', 'app:mac-edit-action', 'undo'],
         ['onOpenFile', 'app:open-file', 'C:/test.subtool'],
@@ -179,6 +181,19 @@ describe('Batch A 深度稽核修復回歸測試', () => {
       unsubCompare();
       comparePreload.emitter.emit('compare:update-data', { sender: {} }, { revision: 4 });
       expect(compareUpdates).toHaveLength(1);
+
+      // mixer-preload
+      const mixerPreload = loadPreloadInVm('electron/mixer-preload.js', 'subtool');
+      expect(typeof mixerPreload.api.onState('not-fn')).toBe('function');
+      expect(typeof mixerPreload.api.onLevels('not-fn')).toBe('function');
+      const mixerStates = [];
+      const unsubMixerState = mixerPreload.api.onState(d => mixerStates.push(d));
+      expect(unsubMixerState).not.toBe(mixerPreload.ipcRenderer);
+      mixerPreload.emitter.emit('mixer:state', { sender: {} }, { busCount: 8 });
+      expect(mixerStates).toEqual([{ busCount: 8 }]);
+      unsubMixerState();
+      mixerPreload.emitter.emit('mixer:state', { sender: {} }, { busCount: 10 });
+      expect(mixerStates).toHaveLength(1);
 
       // queue-preload
       const queuePreload = loadPreloadInVm('electron/queue-preload.js', 'queueAPI');
@@ -1233,8 +1248,8 @@ describe('Batch A 深度稽核修復回歸測試', () => {
     });
   });
 
-  describe('[L-6] compare.html 與 queue.html 嚴格 CSP 標頭', () => {
-    it.each(['electron/compare.html', 'electron/queue.html'])('%s 包含完整嚴格 Content-Security-Policy meta 標籤', relPath => {
+  describe('[L-6] compare.html、mixer.html 與 queue.html 嚴格 CSP 標頭', () => {
+    it.each(['electron/compare.html', 'electron/mixer.html', 'electron/queue.html'])('%s 包含完整嚴格 Content-Security-Policy meta 標籤', relPath => {
       const html = fs.readFileSync(path.join(ROOT, relPath), 'utf8');
       const dom = new JSDOM(html);
       try {

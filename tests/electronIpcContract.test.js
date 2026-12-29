@@ -414,7 +414,7 @@ describe('Electron invoke interface', () => {
     expect(invoke).toHaveBeenCalledWith('fs:writeScreenshot', { path:'C:/Project/Shot-001.jpg', b64:'image', token:'owner-token' });
   });
   it('preload 暴露的每一條 invoke channel 都有主程序 handler', () => {
-    const preloadSources = ['preload.js', 'queue-preload.js', 'compare-preload.js']
+    const preloadSources = ['preload.js', 'queue-preload.js', 'compare-preload.js', 'mixer-preload.js']
       .map(file => fs.readFileSync(path.join(ROOT, 'electron', file), 'utf8'));
     const main = fs.readFileSync(path.join(ROOT, 'electron', 'main.js'), 'utf8');
     const invoked = new Set(preloadSources.flatMap(source =>
@@ -425,7 +425,7 @@ describe('Electron invoke interface', () => {
   });
 
   it('preload 的同步查詢都有主程序 on handler', () => {
-    const preloadSources = ['preload.js', 'queue-preload.js', 'compare-preload.js']
+    const preloadSources = ['preload.js', 'queue-preload.js', 'compare-preload.js', 'mixer-preload.js']
       .map(file => fs.readFileSync(path.join(ROOT, 'electron', file), 'utf8'));
     const main = fs.readFileSync(path.join(ROOT, 'electron/main.js'), 'utf8');
     const sent = new Set(preloadSources.flatMap(source =>

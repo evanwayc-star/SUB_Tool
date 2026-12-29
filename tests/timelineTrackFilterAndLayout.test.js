@@ -75,6 +75,21 @@ describe('時間軸音軌展開空間、軌道篩選按鈕、寬捲軸與視窗�
     expect(h).toBe(400);
   });
 
+  it('無字幕軌（如 M&E 語言序列）時 audioViewportH 不強留 32px 字幕空帶，且 #tlAtracks 不因 1px border-top 或 scrollbar-gutter 產生假捲軸', () => {
+    const meRows = [{ y0: 0, h: 26 }, { y0: 26, h: 48 }, { y0: 74, h: 48 }]; // 總高 122px
+    // layerH = 164, RULER_H = 36, vHeight = 0, DIVIDER = 6 → avail = 122px，應完整展開至 122px 而非被 avail-32=90 截斷
+    expect(L.audioViewportH(meRows, 164, 0, { subContentH: 0, trackFilter: 'all' })).toBe(122);
+    expect(L.audioViewportH(meRows, 164, 0, { subContentH: 0, trackFilter: 'all', customAudioH: 300 })).toBe(122);
+
+    const css = readFileSync('src/styles.css', 'utf8');
+    const aRule = css.match(/#tlAtracks\s*\{([^}]+)\}/)?.[1] || '';
+    const subRule = css.match(/\.tl-tracks\s*\{([^}]+)\}/)?.[1] || '';
+    expect(aRule).not.toMatch(/border-top\s*:/);
+    expect(aRule).toContain('box-shadow:inset 0 1px 0');
+    expect(aRule).not.toContain('scrollbar-gutter');
+    expect(subRule).not.toContain('scrollbar-gutter');
+  });
+
   it('軌道表頭具備「音軌」與「字幕」篩選按鈕，可切換只顯示音軌、只顯示字幕軌與恢復全部，且不汙染專案未儲存狀態', () => {
     const tlLayer = document.getElementById('tlLayer');
     Object.defineProperty(tlLayer, 'clientHeight', { configurable: true, value: 460 });

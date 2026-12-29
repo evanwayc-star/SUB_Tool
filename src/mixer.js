@@ -10,10 +10,10 @@
 /* SUB Tool — 專案音訊軌混音器（A1…A64 bus ＋ 群組分區與監聽控制） */
 import { $ } from './dom.js';
 import { escapeHTML } from './util.js';
-import { State } from './state.js';
+import { State, IS_DESKTOP, DESK, saveConfig } from './state.js';
 import { Media } from './media.js';
 import { emit, on } from './events.js';
-import { showToast, promptModal, keepPanelInViewport } from './ui.js';
+import { showToast, promptModal, keepPanelInViewport, togglePanel, closePanel } from './ui.js';
 import { History } from './history.js';
 import { Project } from './project.js';
 import { beginTimelineTrackEdit } from './timeline-edit-transaction.js';
@@ -92,6 +92,22 @@ function levelToDbText(level) {
 
 /* 混音器檢視模式：是否僅顯示目前監聽群組（64 軌專案極為實用） */
 let _filterOnlyMonitored = false;
+/* 桌面版獨立 OS 視窗狀態：彈出後主視窗內 #mixerPanel 關閉，由主行程 mixerWindow 承載 */
+let _detachedMixerOpen = false;
+
+function mixerDeskBridge(){
+  return (typeof window !== 'undefined' && window.subtool) || DESK || null;
+}
+function isMixerVisible(){
+  return Boolean($('mixerPanel')?.classList.contains('show')) || _detachedMixerOpen;
+}
+function syncMixerToggleExpanded(){
+  const open = isMixerVisible();
+  if (typeof document === 'undefined') return;
+  document.querySelectorAll('[data-act="mixer"]').forEach(btn => {
+    btn.setAttribute('aria-expanded', String(open));
+  });
+}
 
 /* bus 提交後通知下游；音量預覽由 track edit 的 onApply 只套增益。
    事件的訂閱端與來由見 docs/技術架構說明.md §5 的事件表。 */
@@ -213,7 +229,7 @@ function bindBusRow(row,bus,index){
 function renderAudioTracks(){
   const list=$('atList');
   if(!list){
-    if($('mixerPanel')?.classList.contains('show')) renderMixer();
+    if(isMixerVisible()) renderMixer();
     return;
   }
   cancelVolumeEdits(list);
@@ -241,7 +257,7 @@ function renderAudioTracks(){
   if(!buses.length){
     if(hint && !panelVisible) hint.textContent='尚未建立專案音訊軌';
     renderAudioSources();
-    if($('mixerPanel')?.classList.contains('show')) renderMixer();
+    if(isMixerVisible()) renderMixer();
     return;
   }
   if(hint && !panelVisible) hint.textContent=`${buses.length} 條專案音訊軌`;
@@ -260,7 +276,7 @@ function renderAudioTracks(){
     });
   }
   renderAudioSources();
-  if($('mixerPanel')?.classList.contains('show')) renderMixer();
+  if(isMixerVisible()) renderMixer();
 }
 
 /* 浮動混音器不再以 Media source 切換為控制面；wave 的來源選擇仍保留，
@@ -384,6 +400,11 @@ function renderMonitorBar(){
     seg.className = 'mx-mon-seg';
     seg.setAttribute('role', 'group');
     seg.setAttribute('aria-label', '監聽群組選擇（Ctrl+點選可疊聽）');
+    const nameCounts = new Map();
+    for (const g of groups) {
+      const n = formatAudioGroupName(g);
+      nameCounts.set(n, (nameCounts.get(n) || 0) + 1);
+    }
     const useLangBuckets = shouldGroupAudioByLanguage(groups);
     const buckets = useLangBuckets ? groupAudioItemsByLanguage(groups) : [{ key: '', items: groups }];
     for(const bucket of buckets){
@@ -428,14 +449,16 @@ function renderMonitorBar(){
         const name = formatAudioGroupName(group);
         const isSelected = monitor.mode === 'all' || selectedIds.has(id);
         const langInfo = group.language ? audioLanguageInfo(group.language) : null;
+        const srcInfo = describeGroupSourceFiles(group, { maxLen: 14 });
+        const showPillSrc = srcInfo.count > 0 && (nameCounts.get(name) || 0) > 1;
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `mini mx-mon-pill${monitor.mode === 'group' && selectedIds.has(id) ? ' active' : ''}${monitor.mode === 'all' ? ' is-all' : ''}${group.muted ? ' is-muted' : ''}`;
         btn.dataset.monitorGroupId = id;
         btn.setAttribute('aria-pressed', String(isSelected));
-        btn.title = `${name}（點選切換監聽；Ctrl+點選可增加多組疊聽）`;
+        btn.title = `${name}（點選切換監聽；Ctrl+點選可增加多組疊聽）${srcInfo.count ? `\n來源：${srcInfo.fullText}` : ''}`;
         const dotColor = langInfo?.color || '#f59e0b';
-        btn.innerHTML = `<span class="mx-mon-dot" style="background:${dotColor}" aria-hidden="true"></span><span>${escapeHTML(name)}</span>`;
+        btn.innerHTML = `<span class="mx-mon-dot" style="background:${dotColor}" aria-hidden="true"></span><span>${escapeHTML(name)}</span>${showPillSrc ? `<span class="mx-mon-pill-src">${escapeHTML(srcInfo.shortText)}</span>` : ''}`;
         btn.onclick = (e) => {
           selectMonitorGroup(id, { toggleLayer: !!(e.ctrlKey || e.metaKey) });
         };
@@ -575,7 +598,7 @@ function syncMonitorToSubtitleTrack({ silent = false } = {}){
   Media.applyGains();
   emit('timeline:invalidate');
   if(!silent) showToast(`已跟隨字幕切換監聽：${formatAudioGroupName(preferred)}`);
-  if($('mixerPanel')?.classList.contains('show')) renderMixer();
+  if(isMixerVisible()) renderMixer();
   return true;
 }
 on('subtitle:trackChanged', () => syncMonitorToSubtitleTrack());
@@ -1022,6 +1045,53 @@ function groupFeederSourceIds(group) {
   return feeders;
 }
 
+function mixerSourceNameMap() {
+  const map = new Map();
+  const register = (item, fallback, primaryKey) => {
+    if (!item) return;
+    const label = item.name || fallback;
+    for (const key of [primaryKey, item.audioSourceId, item.audioSrc, item.id]) {
+      if (key && !map.has(key)) map.set(key, label);
+    }
+  };
+  for (const clip of Array.isArray(State.clips) ? State.clips : []) {
+    if (!clip || clip.audioDetached || clip.type === 'image') continue;
+    const sid = clip.audioSourceId || clip.audioSrc || (clip.primary ? 'video' : (`clip:${clip.id}`));
+    register(clip, '影片音訊', sid);
+  }
+  const externals = typeof Media?.externalAudio?.list === 'function' ? Media.externalAudio.list() : [];
+  for (const ext of Array.isArray(externals) ? externals : []) {
+    if (!ext) continue;
+    const sid = ext.audioSourceId || ext.audioSrc || ext.id;
+    register(ext, '外掛音檔', sid);
+  }
+  for (const ext of Array.isArray(State.externalAudioState) ? State.externalAudioState : []) {
+    if (!ext) continue;
+    const sid = ext.audioSourceId || ext.audioSrc || ext.id;
+    register(ext, '外掛音檔', sid);
+  }
+  for (const [sid, sm] of Object.entries(State.audioProject?.sourceMaps || {})) {
+    if (!map.has(sid) && sm?.sourceName) map.set(sid, sm.sourceName);
+  }
+  return map;
+}
+
+function describeGroupSourceFiles(group, { maxLen = 24 } = {}) {
+  const feederIds = groupFeederSourceIds(group);
+  if (!feederIds.length) return { count: 0, shortText: '', fullText: '' };
+  const nameById = mixerSourceNameMap();
+  const allNames = Object.keys(State.audioProject?.sourceMaps || {})
+    .filter(sid => State.audioProject.sourceMaps[sid]?.channels?.length)
+    .map(sid => nameById.get(sid) || sid);
+  const fullNames = feederIds.map(sid => nameById.get(sid) || sid);
+  const shortNames = fullNames.map(n => formatDistinctiveSourceName(n, allNames, { maxLen }) || n);
+  return {
+    count: feederIds.length,
+    shortText: shortNames.join(' + '),
+    fullText: fullNames.join(' + '),
+  };
+}
+
 function separateStackedSourceToNewTracks(item) {
   if (!item?.sourceId || !State.audioProject) return false;
   const adapter = AudioRoutingModel.createProjectAdapter(State.audioProject);
@@ -1127,9 +1197,10 @@ function bindMixerHorizontalWheel(wrap) {
 }
 
 function renderMixer(){
-  const wrap=$('mixerStrips'); if(!wrap)return;
+  const wrap=$('mixerStrips'); if(!wrap){ if(_detachedMixerOpen) syncDetachedMixerState(); return; }
   bindMixerHorizontalWheel(wrap);
-  const isOpen=Boolean($('mixerPanel')?.classList.contains('show'));
+  const panelOpen=Boolean($('mixerPanel')?.classList.contains('show'));
+  const isOpen=panelOpen || _detachedMixerOpen;
   const preserveLevels=!(isOpen && !_mixerPanelOpen && !Media.playing);
   _mixerPanelOpen=isOpen;
   if(isOpen) emit('ticker:wake');
@@ -1242,6 +1313,7 @@ function renderMixer(){
     const visibleGroups = _filterOnlyMonitored && monitor.mode === 'group' && monitoredIds.size
       ? groups.filter(g => monitoredIds.has(String(g.id)))
       : groups;
+    const anyGroupHasSource = visibleGroups.some(g => groupFeederSourceIds(g).length > 0);
 
     const buildGroupSection = (group, { clusterLangLabel = '' } = {}) => {
       const gid = String(group.id || '');
@@ -1407,6 +1479,15 @@ function renderMixer(){
 
       section.appendChild(head);
 
+      if (anyGroupHasSource) {
+        const srcInfo = describeGroupSourceFiles(group, { maxLen: members.length <= 2 ? 22 : 42 });
+        const srcBar = document.createElement('div');
+        srcBar.className = `mx-grp-source${srcInfo.count ? '' : ' is-empty'}`;
+        srcBar.title = srcInfo.count ? `來源素材：${srcInfo.fullText}` : '此群組尚未接入素材檔案';
+        srcBar.textContent = srcInfo.count ? srcInfo.shortText : '未接線素材';
+        section.appendChild(srcBar);
+      }
+
       if (!group.collapsed) {
         const body = document.createElement('div');
         body.className = 'mx-group-body';
@@ -1520,14 +1601,15 @@ function renderMixer(){
     bodyEl.scrollTop = prevBodyScrollTop;
   }
 
-  if (isOpen) {
+  if (panelOpen) {
     const panel = $('mixerPanel');
     if (panel) keepPanelInViewport(panel);
   }
+  if (_detachedMixerOpen) syncDetachedMixerState();
 
   // 同步 bus 通知可能重繪數次；只接回本次被移除的控制焦點，不搶走其他外部控制的焦點。
   if (ownsFocus?.() && restoreFocus && focusedEl && !focusedEl.isConnected && document.activeElement === document.body
-    && $('mixerPanel')?.classList.contains('show')) {
+    && panelOpen) {
     restoreFocus()?.focus({ preventScroll: true });
   }
 }
@@ -1733,9 +1815,9 @@ async function mixerAdjustAllDb(deltaInput){
 let _nativeMeterCleared = false;
 
 function updateMeters(){
-  const panel=$('mixerPanel');
-  if(!panel||!panel.classList.contains('show')||!_meterStrips.length){
-    if(!panel||!panel.classList.contains('show')) _mixerPanelOpen=false;
+  const visible = isMixerVisible();
+  if(!visible||!_meterStrips.length){
+    if(!visible) _mixerPanelOpen=false;
     if(!_nativeMeterCleared){ Media.clearNativeMeter?.(); _nativeMeterCleared=true; }
     for(const strip of _meterStrips){
       strip.level=0; strip.peakH=0; strip.peakT=0;
@@ -1748,6 +1830,7 @@ function updateMeters(){
   const interpretation=Media.projectAudioInterpretation({metering:true});
   const samples=new Map();
   let anyActive=!!Media.playing;
+  const detachedFrames = _detachedMixerOpen ? [] : null;
 
   for(const strip of _meterStrips){
     const measured=State.muted?{level:0}:_busLevel(_busRouteStates(interpretation,strip.bus),strip.bus.id,samples);
@@ -1772,7 +1855,8 @@ function updateMeters(){
       strip._lastPeak = nextPeak;
       strip.peak.style.bottom = nextPeak;
     }
-    strip.peak?.classList.toggle('is-active', (strip.peakH || 0) > 0.2);
+    const peakActive = (strip.peakH || 0) > 0.2;
+    strip.peak?.classList.toggle('is-active', peakActive);
 
     if(strip.level > 0 || (strip.peakH || 0) > 0) anyActive = true;
 
@@ -1781,14 +1865,16 @@ function updateMeters(){
       if(strip.led) strip.led.classList.add('clip');
     }
 
+    const dbText = measured.level===null?'—':levelToDbText(maxLevel);
+    const nextTitle = measured.reason||'';
+    const isSilent = dbText === '-∞' || dbText === '—';
+    const isOver = maxLevel >= 0.999 || !!strip.clipped;
     if(strip.valEl){
-      const dbText = measured.level===null?'—':levelToDbText(maxLevel);
       if(strip._lastDbText !== dbText){
         strip._lastDbText = dbText;
         strip.valEl.textContent = dbText;
-        strip.valEl.classList.toggle('is-silent', dbText === '-∞' || dbText === '—');
+        strip.valEl.classList.toggle('is-silent', isSilent);
       }
-      const nextTitle = measured.reason||'';
       if(strip._lastTitle !== nextTitle){
         strip._lastTitle = nextTitle;
         strip.valEl.title = nextTitle;
@@ -1799,8 +1885,581 @@ function updateMeters(){
         strip.valEl.classList.remove('is-over');
       }
     }
+    if(detachedFrames){
+      detachedFrames.push({
+        id: String(strip.bus.id || ''),
+        mask: nextMask,
+        peak: nextPeak,
+        peakActive,
+        clipped: !!strip.clipped,
+        dbText,
+        isSilent,
+        isOver,
+        title: nextTitle,
+      });
+    }
+  }
+  if(detachedFrames && detachedFrames.length){
+    mixerDeskBridge()?.syncMixerLevels?.(detachedFrames);
   }
   return anyActive;
+}
+
+function buildDetachedMixerSnapshot(){
+  const buses = projectBuses();
+  const groups = projectGroups();
+  if (groups.length <= 1) _filterOnlyMonitored = false;
+  const monitor = currentMonitor();
+  const monitorMap = computeProjectMonitorMap(State.audioProject);
+  const isStripMonitored = (bus) => {
+    const info = monitorMap.get(String(bus?.id || ''));
+    return info ? !!info.audible : !bus?.muted;
+  };
+  const anyBusSolo = buses.some(bus => !!bus.solo);
+  const anyGroupSolo = !anyBusSolo && groups.some(group => !!group.solo);
+  const selectedIds = new Set(monitor.mode === 'group' ? monitor.groupIds : []);
+  const monitoredIds = new Set(monitor.mode === 'group' ? monitor.groupIds : groups.map(g => String(g.id)));
+  const multiGroupMonitored = monitor.mode === 'all' || monitoredIds.size > 1;
+  const busIndexById = new Map(buses.map((bus, index) => [String(bus.id), { bus, index }]));
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+
+  const serializeStrip = (bus, index, { channelTag = '', allowSolo = true } = {}) => ({
+    id: String(bus.id || ''),
+    index,
+    label: busLabel(bus, index),
+    channelTag,
+    muted: !!bus.muted,
+    solo: !!bus.solo,
+    allowSolo: !!allowSolo,
+    monitored: isStripMonitored(bus),
+    volume: busVolume(bus),
+    dbText: volumeToDbText(busVolume(bus)),
+  });
+
+  const useLangBuckets = shouldGroupAudioByLanguage(groups);
+  const monNameCounts = new Map();
+  for (const g of groups) {
+    const n = formatAudioGroupName(g);
+    monNameCounts.set(n, (monNameCounts.get(n) || 0) + 1);
+  }
+  const monBucketsRaw = useLangBuckets ? groupAudioItemsByLanguage(groups) : [{ key: '', label: '', shortLabel: '', color: '#38bdf8', items: groups }];
+  const monitorBar = {
+    hasGroups: groups.length > 0,
+    groupCount: groups.length,
+    mode: monitor.mode,
+    useLangBuckets,
+    monoCheck: !!monitor.monoCheck,
+    followSubtitleLanguage: !!monitor.followSubtitleLanguage,
+    filterOnlyMonitored: !!_filterOnlyMonitored,
+    allCollapsed: groups.length > 0 && groups.every(g => !!g.collapsed),
+    soloBadgeText: anyBusSolo ? '單軌獨奏' : (anyGroupSolo ? '群組獨奏' : ''),
+    buckets: monBucketsRaw.map(b => ({
+      key: b.key || '',
+      label: b.label || '',
+      shortLabel: b.shortLabel || b.label || '',
+      color: b.color || '#38bdf8',
+      items: (b.items || []).map(group => {
+        const id = String(group.id || '');
+        const name = formatAudioGroupName(group);
+        const langInfo = group.language ? audioLanguageInfo(group.language) : null;
+        const srcInfo = describeGroupSourceFiles(group, { maxLen: 14 });
+        return {
+          id,
+          name,
+          sourceShort: (monNameCounts.get(name) || 0) > 1 ? srcInfo.shortText : '',
+          sourceFull: srcInfo.fullText,
+          active: monitor.mode === 'group' && selectedIds.has(id),
+          isAll: monitor.mode === 'all',
+          selected: monitor.mode === 'all' || selectedIds.has(id),
+          muted: !!group.muted,
+          dotColor: langInfo?.color || '#f59e0b',
+        };
+      }),
+    })),
+  };
+
+  const assignedBusIds = new Set();
+  for (const g of groups) {
+    for (const bid of g.busIds || []) assignedBusIds.add(String(bid));
+  }
+
+  const anyGroupHasSource = groups.some(g => groupFeederSourceIds(g).length > 0);
+  const serializeGroup = (group, { clusterLangLabel = '' } = {}) => {
+    const gid = String(group.id || '');
+    const fullName = formatAudioGroupName(group);
+    const displayTitle = clusterLangLabel && fullName.endsWith(`-${clusterLangLabel}`) && fullName.length > clusterLangLabel.length + 1
+      ? fullName.slice(0, -(clusterLangLabel.length + 1))
+      : fullName;
+    const shortLabels = uiChannelLabels(group.layout || 'mono', group.channelOrder, { short: true });
+    const members = (group.busIds || [])
+      .map((bid, chIdx) => {
+        const entry = busIndexById.get(String(bid));
+        if (!entry) return null;
+        return { ...entry, channelTag: shortLabels[chIdx] || `Ch${chIdx + 1}` };
+      })
+      .filter(Boolean);
+    if (!members.length) return null;
+
+    const isSelectedGroup = monitor.mode === 'all' || monitoredIds.has(gid);
+    const isEffectivelyMonitored = anyBusSolo
+      ? members.some(m => !!m.bus.solo)
+      : anyGroupSolo
+        ? !!group.solo
+        : isSelectedGroup;
+    const langInfo = group.language ? audioLanguageInfo(group.language) : null;
+    const feederIds = groupFeederSourceIds(group);
+    const allFeedersMuted = feederIds.length > 0 && feederIds.every(isAudioSourceMutedById);
+    const isMuted = !!group.muted || (members.length > 0 && members.every(m => !!m.bus.muted)) || allFeedersMuted;
+    const isSolo = !!group.solo || members.some(m => !!m.bus.solo);
+    const rangeText = members.length === 1
+      ? `A${members[0].index + 1}`
+      : `A${members[0].index + 1}–A${members[members.length - 1].index + 1}`;
+    const sizeClass = members.length === 1 ? ' is-single-track' : (members.length === 2 ? ' is-double-track' : '');
+    const srcInfo = anyGroupHasSource ? describeGroupSourceFiles(group, { maxLen: members.length <= 2 ? 22 : 42 }) : { count: 0, shortText: '', fullText: '' };
+
+    return {
+      id: gid,
+      fullName,
+      displayTitle,
+      rangeText,
+      sizeClass,
+      showSourceBar: anyGroupHasSource,
+      sourceShort: srcInfo.shortText,
+      sourceFull: srcInfo.fullText,
+      dotColor: langInfo?.color || (isEffectivelyMonitored ? '#f59e0b' : '#64748b'),
+      isEffectivelyMonitored,
+      isMuted,
+      isSolo,
+      showGroupSolo: multiGroupMonitored && isSelectedGroup,
+      collapsed: !!group.collapsed,
+      memberCount: members.length,
+      dbText: volumeToDbText(groupVolume(group)),
+      strips: members.map(m => serializeStrip(m.bus, m.index, { channelTag: m.channelTag, allowSolo: isSelectedGroup })),
+    };
+  };
+
+  let layoutMode = 'flat';
+  let flatStrips = [];
+  let langClusters = [];
+  let serializedGroups = [];
+  if (!groups.length) {
+    layoutMode = 'flat';
+    flatStrips = buses.map((bus, idx) => serializeStrip(bus, idx, { allowSolo: true }));
+  } else {
+    const visibleGroups = _filterOnlyMonitored && monitor.mode === 'group' && monitoredIds.size
+      ? groups.filter(g => monitoredIds.has(String(g.id)))
+      : groups;
+    if (shouldGroupAudioByLanguage(visibleGroups)) {
+      layoutMode = 'lang-clusters';
+      const buckets = groupAudioItemsByLanguage(visibleGroups);
+      langClusters = buckets.map(bucket => {
+        const collapsed = !!State.audioLanguageCollapsed?.[bucket.key];
+        const grpList = bucket.items.map(g => serializeGroup(g, { clusterLangLabel: bucket.label || '' })).filter(Boolean);
+        return {
+          key: bucket.key,
+          label: bucket.label,
+          color: bucket.color || '#38bdf8',
+          collapsed,
+          groupCount: bucket.items.length,
+          channelCount: bucket.channelCount,
+          groups: grpList,
+        };
+      }).filter(c => c.groups.length > 0 || c.collapsed);
+    } else {
+      layoutMode = 'groups';
+      serializedGroups = visibleGroups.map(g => serializeGroup(g)).filter(Boolean);
+    }
+  }
+
+  const unassignedStrips = !_filterOnlyMonitored
+    ? buses
+        .map((bus, index) => ({ bus, index }))
+        .filter(({ bus }) => !assignedBusIds.has(String(bus.id)))
+        .map(({ bus, index }) => serializeStrip(bus, index, { allowSolo: true }))
+    : [];
+
+  const { unrouted, stacked } = collectMixerSourceAlerts();
+  return {
+    busCount: buses.length,
+    allMuted: buses.length > 0 && buses.every(b => !!b.muted),
+    isMac,
+    monitorBar,
+    layoutMode,
+    flatStrips,
+    langClusters,
+    groups: serializedGroups,
+    unassignedStrips,
+    unrouted: unrouted.map(item => ({
+      sourceId: item.sourceId,
+      name: item.displayName || item.name,
+      detail: item.routedChannels > 0
+        ? `剩 ${item.unconfiguredChannels}/${item.totalChannels} 聲道未配置`
+        : `${item.unconfiguredChannels} 聲道未配置`,
+    })),
+    stacked: stacked.map(item => ({
+      sourceId: item.sourceId,
+      name: item.displayName || item.name,
+      detail: `與 ${item.sharedWithName} 共用 ${item.busRange}`,
+    })),
+  };
+}
+
+function syncDetachedMixerState(){
+  if (!_detachedMixerOpen) return;
+  mixerDeskBridge()?.syncMixerState?.(buildDetachedMixerSnapshot());
+}
+
+function detachMixerWindow(bounds = null){
+  const bridge = mixerDeskBridge();
+  if (!bridge?.openMixerWindow) {
+    showToast('獨立音量表視窗僅支援桌面版');
+    return false;
+  }
+  closePanel('mixerPanel');
+  _detachedMixerOpen = true;
+  if (!State.mixerDetached) {
+    State.mixerDetached = true;
+    saveConfig();
+  }
+  renderMixer();
+  const payload = buildDetachedMixerSnapshot();
+  if (bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)) {
+    payload.bounds = { x: Math.round(bounds.x), y: Math.round(bounds.y) };
+  }
+  bridge.openMixerWindow(payload);
+  syncMixerToggleExpanded();
+  emit('ticker:wake');
+  return true;
+}
+
+function dockMixerWindow({ reopenPanel = true } = {}){
+  const bridge = mixerDeskBridge();
+  if (State.mixerDetached) {
+    State.mixerDetached = false;
+    saveConfig();
+  }
+  if (_detachedMixerOpen) {
+    _detachedMixerOpen = false;
+    bridge?.closeMixerWindow?.();
+  }
+  if (reopenPanel) {
+    const panel = $('mixerPanel');
+    if (panel && !panel.classList.contains('show')) togglePanel('mixerPanel');
+    renderMixer();
+  }
+  syncMixerToggleExpanded();
+}
+
+function toggleMixer(){
+  const bridge = mixerDeskBridge();
+  if (_detachedMixerOpen) {
+    _detachedMixerOpen = false;
+    bridge?.closeMixerWindow?.();
+    syncMixerToggleExpanded();
+    return;
+  }
+  if (IS_DESKTOP && State.mixerDetached && bridge?.openMixerWindow) {
+    _detachedMixerOpen = true;
+    renderMixer();
+    bridge.openMixerWindow(buildDetachedMixerSnapshot());
+    syncMixerToggleExpanded();
+    emit('ticker:wake');
+    return;
+  }
+  togglePanel('mixerPanel');
+  renderMixer();
+  syncMixerToggleExpanded();
+}
+
+function handleDetachedMixerClosed(){
+  if (!_detachedMixerOpen) return;
+  _detachedMixerOpen = false;
+  syncMixerToggleExpanded();
+}
+
+function handleDetachedMixerCommand(cmd){
+  if (!cmd || typeof cmd !== 'object') return;
+  const buses = projectBuses();
+  const groups = projectGroups();
+  const findBus = (busId) => {
+    const idx = buses.findIndex(b => String(b.id) === String(busId));
+    return idx >= 0 ? { bus: buses[idx], index: idx } : null;
+  };
+  const findGroup = (groupId) => groups.find(g => String(g.id) === String(groupId)) || null;
+
+  switch (cmd.type) {
+    case 'dock':
+      dockMixerWindow({ reopenPanel: true });
+      return;
+    case 'open-project-settings':
+      emit('mixer:openProjectSettings');
+      return;
+    case 'open-source-routing': {
+      const { unrouted, stacked } = collectMixerSourceAlerts();
+      const item = [...unrouted, ...stacked].find(it => String(it.sourceId) === String(cmd.sourceId));
+      if (item?.isExternal) window.AudioRouting?.openForSource?.(item.sourceId);
+      else if (item?.clipId) window.AudioRouting?.openForClip?.(item.clipId);
+      else if (cmd.sourceId) window.AudioRouting?.openForSource?.(String(cmd.sourceId));
+      return;
+    }
+    case 'split-stacked-source': {
+      const { stacked } = collectMixerSourceAlerts();
+      const item = stacked.find(it => String(it.sourceId) === String(cmd.sourceId));
+      if (item) separateStackedSourceToNewTracks(item);
+      return;
+    }
+    case 'mixer-zero-faders':
+      mixerZeroFaders();
+      return;
+    case 'mixer-adjust-all-db':
+      void mixerAdjustAllDb(Number(cmd.delta));
+      return;
+    case 'mixer-mute-all':
+      mixerMuteAll();
+      return;
+    case 'mixer-reset':
+      mixerReset();
+      return;
+    case 'monitor-group':
+      selectMonitorGroup(String(cmd.groupId || ''), { toggleLayer: !!cmd.toggleLayer });
+      return;
+    case 'monitor-lang-bucket': {
+      const buckets = groupAudioItemsByLanguage(groups);
+      const bucket = buckets.find(b => b.key === cmd.langKey);
+      if (!bucket) return;
+      const bucketIds = bucket.items.map(g => String(g.id || '')).filter(Boolean);
+      if (!bucketIds.length) return;
+      const cur = ensureProjectMonitor();
+      if (cmd.toggleLayer) {
+        const next = new Set(cur.mode === 'group' ? cur.groupIds : groups.map(g => String(g.id)));
+        const allSelected = bucketIds.every(gid => next.has(gid));
+        if (allSelected && next.size > bucketIds.length) bucketIds.forEach(gid => next.delete(gid));
+        else bucketIds.forEach(gid => next.add(gid));
+        State.audioProject.monitor = normalizeMonitorState({ ...cur, mode: 'group', groupIds: [...next] }, groups);
+        pruneSoloForMonitor(State.audioProject.monitor, groups, buses);
+        showToast(`疊聽類別：${bucket.label}`);
+        notifyMonitorChange('group', State.audioProject.monitor);
+      } else {
+        const preferred = bucket.items.find(g => !String(g.role || '').endsWith('ME') && g.role !== 'HI' && g.role !== 'VI-N') || bucket.items[0];
+        if (preferred?.id) selectMonitorGroup(String(preferred.id), { toggleLayer: false });
+      }
+      return;
+    }
+    case 'monitor-all': {
+      const cur = ensureProjectMonitor();
+      State.audioProject.monitor = normalizeMonitorState({ ...cur, mode: 'all' }, groups);
+      showToast('監聽模式：全部音軌群組');
+      notifyMonitorChange('mode', 'all');
+      return;
+    }
+    case 'toggle-mono-check': {
+      const cur = ensureProjectMonitor();
+      cur.monoCheck = !cur.monoCheck;
+      showToast(cur.monoCheck ? '已開啟 Mono Check（單聲道相位檢查）' : '已恢復立體聲監聽');
+      notifyMonitorChange('monoCheck', cur.monoCheck);
+      return;
+    }
+    case 'toggle-follow-subtitle': {
+      const cur = ensureProjectMonitor();
+      cur.followSubtitleLanguage = !cur.followSubtitleLanguage;
+      showToast(cur.followSubtitleLanguage ? '監聽將跟隨字幕軌語言自動切換' : '已關閉監聽跟隨字幕語言');
+      if (cur.followSubtitleLanguage) syncMonitorToSubtitleTrack({ silent: true });
+      notifyMonitorChange('followSubtitleLanguage', cur.followSubtitleLanguage);
+      return;
+    }
+    case 'toggle-filter-monitored':
+      _filterOnlyMonitored = !_filterOnlyMonitored;
+      renderMixer();
+      return;
+    case 'toggle-collapse-all': {
+      const next = !groups.every(g => !!g.collapsed);
+      for (const g of groups) g.collapsed = next;
+      renderMixer();
+      return;
+    }
+    case 'lang-toggle-collapse': {
+      const key = String(cmd.langKey || '');
+      if (!key) return;
+      if (!State.audioLanguageCollapsed || typeof State.audioLanguageCollapsed !== 'object') State.audioLanguageCollapsed = {};
+      if (State.audioLanguageCollapsed[key]) delete State.audioLanguageCollapsed[key];
+      else State.audioLanguageCollapsed[key] = true;
+      renderMixer();
+      emit('timeline:invalidate');
+      return;
+    }
+    case 'group-toggle-collapse': {
+      const group = findGroup(cmd.groupId);
+      if (!group) return;
+      group.collapsed = !group.collapsed;
+      renderMixer();
+      return;
+    }
+    case 'group-mute': {
+      const group = findGroup(cmd.groupId);
+      if (!group) return;
+      const name = formatAudioGroupName(group);
+      const members = (group.busIds || []).map(bid => buses.find(b => String(b.id) === String(bid))).filter(Boolean);
+      const feederIds = groupFeederSourceIds(group);
+      const allFeedersMuted = feederIds.length > 0 && feederIds.every(isAudioSourceMutedById);
+      const isGroupMuted = !!group.muted || (members.length > 0 && members.every(b => !!b.muted)) || allFeedersMuted;
+      const next = !isGroupMuted;
+      group.muted = next;
+      if (!next) {
+        for (const b of members) b.muted = false;
+        for (const sid of feederIds) unmuteAudioSourceById(sid);
+      }
+      notifyBusChange(null, 'groupMuted', { groupId: String(group.id), muted: next });
+      emit('history:record', `${next ? '靜音群組' : '取消靜音群組'}：${name}`);
+      showToast(next ? `${name} 已靜音` : `${name} 已取消靜音`);
+      refreshBusViews();
+      return;
+    }
+    case 'group-solo': {
+      const group = findGroup(cmd.groupId);
+      if (!group) return;
+      const name = formatAudioGroupName(group);
+      const members = (group.busIds || []).map(bid => buses.find(b => String(b.id) === String(bid))).filter(Boolean);
+      const isGroupSolo = !!group.solo || members.some(b => !!b.solo);
+      const next = !isGroupSolo;
+      group.solo = next;
+      if (!next) for (const b of members) b.solo = false;
+      notifyBusChange(null, 'groupSolo', { groupId: String(group.id), solo: next });
+      emit('history:record', `${next ? '獨奏群組' : '取消獨奏群組'}：${name}`);
+      showToast(next ? `${name} 已開啟群組獨奏` : `${name} 已取消群組獨奏`);
+      refreshBusViews();
+      return;
+    }
+    case 'group-volume-wheel': {
+      const group = findGroup(cmd.groupId);
+      if (!group || !captureGroupOwnership(group)()) return;
+      const step = Number(cmd.step) > 0 ? 0.5 : -0.5;
+      const curVol = groupVolume(group);
+      const curDb = curVol <= 0 ? -60 : 20 * Math.log10(curVol);
+      const nextVol = volumeFromDb(Math.max(-60, Math.min(MAX_FADER_DB, curDb + step)));
+      if (nextVol === curVol) return;
+      group.volume = nextVol;
+      notifyBusChange(null, 'groupVolume', { groupId: String(group.id), volume: group.volume });
+      const nextOwner = History.recordCoalesced(`調整群組音量：${formatAudioGroupName(group)}`, _groupWheelOwners.get(group) || null);
+      if (nextOwner) _groupWheelOwners.set(group, nextOwner);
+      else _groupWheelOwners.delete(group);
+      refreshBusViews();
+      return;
+    }
+    case 'group-volume-reset': {
+      const group = findGroup(cmd.groupId);
+      if (!group || !captureGroupOwnership(group)()) return;
+      _groupWheelOwners.delete(group);
+      group.volume = 1.0;
+      notifyBusChange(null, 'groupVolume', { groupId: String(group.id), volume: 1.0 });
+      emit('history:record', `重設群組音量：${formatAudioGroupName(group)}`);
+      showToast(`${formatAudioGroupName(group)} 群組音量已歸零 (0.0 dB)`);
+      refreshBusViews();
+      return;
+    }
+    case 'group-volume-db-string': {
+      const group = findGroup(cmd.groupId);
+      if (!group || !captureGroupOwnership(group)()) return;
+      const raw = String(cmd.input ?? '').trim().toLowerCase().replace(/db|分貝/g, '').trim();
+      if (!raw) return;
+      const curVol = groupVolume(group);
+      const currentDb = curVol <= 0 ? -60 : 20 * Math.log10(curVol);
+      let targetDb = NaN;
+      if (raw === '-inf' || raw === '-∞' || raw === 'inf' || raw === 'mute') targetDb = -60;
+      else if (raw.startsWith('+=') || raw.startsWith('-=')) {
+        const d = parseFloat(raw.slice(2));
+        if (!isNaN(d)) targetDb = raw.startsWith('+=') ? currentDb + d : currentDb - d;
+      } else if (raw.startsWith('+') && !isNaN(parseFloat(raw.slice(1)))) {
+        targetDb = currentDb + parseFloat(raw.slice(1));
+      } else if (!isNaN(parseFloat(raw))) {
+        targetDb = parseFloat(raw);
+      }
+      if (isNaN(targetDb)) { showToast('請輸入有效的 dB 數值（例如 -6、0、+2 或 -inf）'); return; }
+      const nextVol = volumeFromDb(Math.max(-60, Math.min(MAX_FADER_DB, targetDb)));
+      if (nextVol === curVol) return;
+      _groupWheelOwners.delete(group);
+      group.volume = nextVol;
+      notifyBusChange(null, 'groupVolume', { groupId: String(group.id), volume: group.volume });
+      emit('history:record', `設定群組音量：${formatAudioGroupName(group)} (${volumeToDbText(group.volume)})`);
+      refreshBusViews();
+      return;
+    }
+    case 'bus-mute': {
+      const hit = findBus(cmd.busId);
+      if (!hit) return;
+      hit.bus.muted = !hit.bus.muted;
+      notifyBusChange(hit.bus, 'muted', hit.bus.muted);
+      recordBusHistory(hit.bus.muted ? '靜音音訊軌' : '取消靜音音訊軌', hit.bus, hit.index);
+      showToast(hit.bus.muted ? `${busLabel(hit.bus, hit.index)} 已靜音` : `${busLabel(hit.bus, hit.index)} 已取消靜音`);
+      refreshBusViews();
+      return;
+    }
+    case 'bus-solo': {
+      const hit = findBus(cmd.busId);
+      if (!hit) return;
+      hit.bus.solo = !hit.bus.solo;
+      notifyBusChange(hit.bus, 'solo', hit.bus.solo);
+      recordBusHistory(hit.bus.solo ? '獨奏音訊軌' : '取消獨奏音訊軌', hit.bus, hit.index);
+      showToast(hit.bus.solo ? `${busLabel(hit.bus, hit.index)} 已開啟獨奏` : `${busLabel(hit.bus, hit.index)} 已取消獨奏`);
+      refreshBusViews();
+      return;
+    }
+    case 'bus-volume-preview': {
+      const hit = findBus(cmd.busId);
+      if (!hit) return;
+      const clamped = Math.max(0, Math.min(4, Number(cmd.volume) || 0));
+      const edit = volumeEdits.get(hit.bus) || beginBusVolumeEdit(hit.bus, hit.index, null, '調整音訊軌音量');
+      edit?.preview(clamped);
+      return;
+    }
+    case 'bus-volume-commit': {
+      const hit = findBus(cmd.busId);
+      if (!hit) return;
+      const clamped = Math.max(0, Math.min(4, Number(cmd.volume) || 0));
+      const edit = volumeEdits.get(hit.bus) || beginBusVolumeEdit(hit.bus, hit.index, null, '調整音訊軌音量');
+      if (edit?.commit(clamped)) refreshBusViews();
+      else syncDetachedMixerState();
+      return;
+    }
+    case 'bus-volume-reset': {
+      const hit = findBus(cmd.busId);
+      if (!hit) return;
+      const edit = volumeEdits.get(hit.bus) || beginBusVolumeEdit(hit.bus, hit.index, null, '重設音訊軌音量');
+      if (edit?.commit(1.0)) {
+        showToast(`${busLabel(hit.bus, hit.index)} 音量已歸零 (0.0 dB)`);
+        refreshBusViews();
+      }
+      return;
+    }
+    case 'bus-volume-wheel': {
+      const hit = findBus(cmd.busId);
+      if (!hit) return;
+      const step = Number(cmd.step) > 0 ? 0.5 : -0.5;
+      const curVol = busVolume(hit.bus);
+      const curDb = curVol <= 0 ? -60 : 20 * Math.log10(curVol);
+      const nextVol = volumeFromDb(Math.max(-60, Math.min(MAX_FADER_DB, curDb + step)));
+      if (nextVol === curVol) return;
+      const edit = beginBusVolumeEdit(hit.bus, hit.index, null, '調整音訊軌音量');
+      if (edit?.commit(nextVol)) refreshBusViews();
+      return;
+    }
+    case 'bus-volume-db-string': {
+      const hit = findBus(cmd.busId);
+      if (!hit) return;
+      applyDbStringToBus(hit.bus, cmd.input, hit.index);
+      return;
+    }
+    case 'bus-clear-clip': {
+      const stripObj = _meterStrips.find(s => String(s.bus?.id) === String(cmd.busId));
+      if (stripObj) {
+        stripObj.clipped = false;
+        stripObj.led?.classList.remove('clip');
+        stripObj.valEl?.classList.remove('is-over');
+      }
+      return;
+    }
+    default:
+      return;
+  }
 }
 
 function clearMeterStrips(){ _meterStrips=[]; }
@@ -1809,6 +2468,12 @@ export {
   renderAudioTracks,
   renderAudioSources,
   renderMixer,
+  isMixerVisible,
+  toggleMixer,
+  detachMixerWindow,
+  dockMixerWindow,
+  handleDetachedMixerCommand,
+  handleDetachedMixerClosed,
   mixerReset,
   mixerMuteAll,
   mixerZeroFaders,
