@@ -174,30 +174,6 @@ jobs:
       - name: 安裝依賴
         run: npm ci
 
-      - name: 準備並驗證 arm64 FFmpeg/FFprobe
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$(uname -m)" == "arm64" ]]; then
-            npm run native:prepare:mac
-          else
-            echo "目前為 Intel macOS ($(uname -m))，跨架構下載並核對 darwin-arm64 FFmpeg/FFprobe..."
-            rm -f node_modules/ffmpeg-static/ffmpeg* node_modules/@derhuerst/ffprobe-static/ffprobe*
-            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/ffmpeg-static/install.js
-            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/@derhuerst/ffprobe-static/install.js
-            mkdir -p electron/ffmpeg/darwin-arm64
-            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
-            cp node_modules/ffmpeg-static/ffmpeg.LICENSE electron/ffmpeg/darwin-arm64/ffmpeg.LICENSE
-            cp node_modules/ffmpeg-static/ffmpeg.README electron/ffmpeg/darwin-arm64/ffmpeg.README
-            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
-            cp node_modules/@derhuerst/ffprobe-static/ffprobe.LICENSE electron/ffmpeg/darwin-arm64/ffprobe.LICENSE
-            cp node_modules/@derhuerst/ffprobe-static/ffprobe.README electron/ffmpeg/darwin-arm64/ffprobe.README
-            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
-            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffmpeg | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
-            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffprobe | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
-          fi
-          node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
-
       - name: 設定鎖定版本 Rust 1.100.0
         run: |
           rustup toolchain install 1.100.0 --profile minimal
@@ -217,8 +193,44 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-cargo-1.100.0-
             ${{ runner.os }}-cargo-1.100.0-
 
+      - name: 準備原生引擎離線測試用主機 FFmpeg/FFprobe
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            npm run native:prepare:mac
+          else
+            mkdir -p electron/ffmpeg/darwin-arm64
+            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
+            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
+          fi
+
       - name: 離線測試畫面文字辨識原生引擎
         run: npm run test:card-vision
+
+      - name: 準備並驗證打包用 arm64 FFmpeg/FFprobe
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" != "arm64" ]]; then
+            echo "目前為 Intel macOS ($(uname -m))，替換為打包專用 darwin-arm64 FFmpeg/FFprobe..."
+            rm -rf electron/ffmpeg/darwin-arm64
+            rm -f node_modules/ffmpeg-static/ffmpeg* node_modules/@derhuerst/ffprobe-static/ffprobe*
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/ffmpeg-static/install.js
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/@derhuerst/ffprobe-static/install.js
+            mkdir -p electron/ffmpeg/darwin-arm64
+            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
+            cp node_modules/ffmpeg-static/ffmpeg.LICENSE electron/ffmpeg/darwin-arm64/ffmpeg.LICENSE
+            cp node_modules/ffmpeg-static/ffmpeg.README electron/ffmpeg/darwin-arm64/ffmpeg.README
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.LICENSE electron/ffmpeg/darwin-arm64/ffprobe.LICENSE
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.README electron/ffmpeg/darwin-arm64/ffprobe.README
+            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffmpeg | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffprobe | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+          fi
+          node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
 
       - name: 建置 Apple Silicon Mac 封裝 (.dmg)
         shell: bash
@@ -344,30 +356,6 @@ jobs:
       - name: 安裝依賴
         run: npm ci
 
-      - name: 準備並驗證 arm64 FFmpeg/FFprobe
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ "$(uname -m)" == "arm64" ]]; then
-            npm run native:prepare:mac
-          else
-            echo "目前為 Intel macOS ($(uname -m))，跨架構下載並核對 darwin-arm64 FFmpeg/FFprobe..."
-            rm -f node_modules/ffmpeg-static/ffmpeg* node_modules/@derhuerst/ffprobe-static/ffprobe*
-            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/ffmpeg-static/install.js
-            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/@derhuerst/ffprobe-static/install.js
-            mkdir -p electron/ffmpeg/darwin-arm64
-            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
-            cp node_modules/ffmpeg-static/ffmpeg.LICENSE electron/ffmpeg/darwin-arm64/ffmpeg.LICENSE
-            cp node_modules/ffmpeg-static/ffmpeg.README electron/ffmpeg/darwin-arm64/ffmpeg.README
-            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
-            cp node_modules/@derhuerst/ffprobe-static/ffprobe.LICENSE electron/ffmpeg/darwin-arm64/ffprobe.LICENSE
-            cp node_modules/@derhuerst/ffprobe-static/ffprobe.README electron/ffmpeg/darwin-arm64/ffprobe.README
-            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
-            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffmpeg | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
-            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffprobe | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
-          fi
-          node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
-
       - name: 設定鎖定版本 Rust 1.100.0
         run: |
           rustup toolchain install 1.100.0 --profile minimal
@@ -387,8 +375,44 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-cargo-1.100.0-
             ${{ runner.os }}-cargo-1.100.0-
 
+      - name: 準備原生引擎離線測試用主機 FFmpeg/FFprobe
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            npm run native:prepare:mac
+          else
+            mkdir -p electron/ffmpeg/darwin-arm64
+            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
+            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
+          fi
+
       - name: 離線測試畫面文字辨識原生引擎
         run: npm run test:card-vision
+
+      - name: 準備並驗證打包用 arm64 FFmpeg/FFprobe
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" != "arm64" ]]; then
+            echo "目前為 Intel macOS ($(uname -m))，替換為打包專用 darwin-arm64 FFmpeg/FFprobe..."
+            rm -rf electron/ffmpeg/darwin-arm64
+            rm -f node_modules/ffmpeg-static/ffmpeg* node_modules/@derhuerst/ffprobe-static/ffprobe*
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/ffmpeg-static/install.js
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/@derhuerst/ffprobe-static/install.js
+            mkdir -p electron/ffmpeg/darwin-arm64
+            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
+            cp node_modules/ffmpeg-static/ffmpeg.LICENSE electron/ffmpeg/darwin-arm64/ffmpeg.LICENSE
+            cp node_modules/ffmpeg-static/ffmpeg.README electron/ffmpeg/darwin-arm64/ffmpeg.README
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.LICENSE electron/ffmpeg/darwin-arm64/ffprobe.LICENSE
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.README electron/ffmpeg/darwin-arm64/ffprobe.README
+            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffmpeg | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffprobe | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+          fi
+          node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
 
       - name: 建置 Apple Silicon Mac 封裝 (.dmg)
         shell: bash
