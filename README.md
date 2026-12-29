@@ -11,7 +11,7 @@
 | 平台 | 支援範圍 |
 | --- | --- |
 | Windows x64 | 安裝包內建 FFmpeg、FFprobe、mpv、光碟工具與離線 OCR；支援全部交付格式。 |
-| macOS Apple Silicon | 原生 arm64 DMG／ZIP，含 FFmpeg／FFprobe、Rust 畫面辨識與 VideoToolbox；不含 DVD／BD ISO 與航空 DMPES。[Mac 說明](docs/開發與驗證.md#apple-silicon-本機測試版) |
+| macOS Apple Silicon | 原生 arm64 DMG，含 FFmpeg／FFprobe、Rust 畫面辨識與 VideoToolbox；不含 DVD／BD ISO 與航空 DMPES。[Mac 說明](docs/開發與驗證.md#apple-silicon-本機測試版) |
 | 網頁版 | 適合輕量剪輯與字幕檔進出；MXF／MOV、多聲道、Proxy 與正式交付請用桌面版。 |
 
 原始碼啟動（Node.js 24）：

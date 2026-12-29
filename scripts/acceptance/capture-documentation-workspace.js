@@ -301,14 +301,28 @@ function buildShowcaseSeedExpression() {
         height: 36,
       })),
       groups: [
-        { id: 'g1', name: '5.1-FM', role: '5.1fm', layout: '5.1', language: 'zho', busIds: ['ab1', 'ab2', 'ab3', 'ab4', 'ab5', 'ab6'] },
-        { id: 'g2', name: '2.0-FM', role: '2.0fm', layout: 'stereo', language: 'zho', busIds: ['ab7', 'ab8'] },
+        { id: 'g1', name: '5.1FM-國語', role: '5.1FM', layout: '5.1', language: 'cmn', busIds: ['ab1', 'ab2', 'ab3', 'ab4', 'ab5', 'ab6'] },
+        { id: 'g2', name: '2.0FM-國語', role: '2.0FM', layout: 'stereo', language: 'cmn', busIds: ['ab7', 'ab8'] },
       ],
       sourceMaps: {
         'docs-src-1': {
-          sourceGroups: [
-            { id: 'sg1', name: '5.1-FM', role: '5.1fm', layout: '5.1', language: 'zho', channels: [0, 1, 2, 3, 4, 5] },
-            { id: 'sg2', name: '2.0-FM', role: '2.0fm', layout: 'stereo', language: 'zho', channels: [6, 7] },
+          groups: [
+            {
+              id: 'sg-1',
+              name: '5.1FM-國語',
+              role: '5.1FM',
+              layout: '5.1',
+              language: 'cmn',
+              channels: [0, 1, 2, 3, 4, 5].map(s => ({ sourceStream: s, sourceChannel: 0 })),
+            },
+            {
+              id: 'sg-2',
+              name: '2.0FM-國語',
+              role: '2.0FM',
+              layout: 'stereo',
+              language: 'cmn',
+              channels: [6, 7].map(s => ({ sourceStream: s, sourceChannel: 0 })),
+            },
           ],
           channels: Array.from({ length: 8 }, (_, streamIdx) => ({
             sourceStream: streamIdx,
@@ -321,8 +335,8 @@ function buildShowcaseSeedExpression() {
       },
       exportLayout: {
         streams: [
-          { id: 'out1', name: '5.1-FM', role: '5.1fm', layout: '5.1', language: 'zho', busIds: ['ab1', 'ab2', 'ab3', 'ab4', 'ab5', 'ab6'] },
-          { id: 'out2', name: '2.0-FM', role: '2.0fm', layout: 'stereo', language: 'zho', busIds: ['ab7', 'ab8'] },
+          { id: 'out1', name: '5.1FM-國語', role: '5.1FM', layout: '5.1', language: 'cmn', busIds: ['ab1', 'ab2', 'ab3', 'ab4', 'ab5', 'ab6'] },
+          { id: 'out2', name: '2.0FM-國語', role: '2.0FM', layout: 'stereo', language: 'cmn', busIds: ['ab7', 'ab8'] },
         ],
       },
     };
@@ -553,15 +567,10 @@ async function captureDocumentationWorkspace(
     if (audioRoutingPath) {
       fs.mkdirSync(path.dirname(audioRoutingPath), { recursive: true });
       const modalRect = await client.evaluate(`(async () => {
-        const btn = document.querySelector('#tlGutterAtracks .agtrack-channel .agch-route');
+        const btn = document.querySelector('#tlGutterAtracks .agtrack-group .audio-config-btn, #tlGutterAtracks .agtrack-channel .agch-route');
         if (!btn) return null;
         btn.click();
         await new Promise(r => setTimeout(r, 250));
-        const presetBtn = document.querySelector('.audio-sg-preset-btn');
-        if (presetBtn) {
-          presetBtn.click();
-          await new Promise(r => setTimeout(r, 250));
-        }
         const box = document.querySelector('#modalBg .modal');
         if (!box) return null;
         const r = box.getBoundingClientRect();

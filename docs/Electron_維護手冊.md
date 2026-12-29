@@ -18,11 +18,11 @@ Renderer 經 `contextBridge` 呼叫 `electron/main.js`（以下模組皆位於 `
 | 授權、檔案與設定 | `file-authority.js`、`ipc-guards.js`、`project-file-authority-engine.js`、`file-commit-coordinator.js`、`file-content-evidence.js`、`native-file-dialog.js`、`directory-output.js`、`style-directory-import.js`、`screenshot-output.js`、`settings-file.js`、`project-draft-store.js`、`local-resource.js` |
 | 探測、intake 與波形 | `mother-source-evidence.js`、`media-probe.js`、`media-source-clock.js`、`media-intake-runtime.js`、`source-waveform-{task,worker}.js`、`continuous-source-waveform.js`、`continuous-waveform-cache.js`、`waveform-display-peaks.js`、`clip-{frame,audio}-cache.js` |
 | 音訊、語音與辨識 | `native-audio-meter.js`、`audio-normalization-runtime.js`、`audio-effect-cache.js`、`vocal-waveform-runtime.js`、`speech-audio-{reader,compressor}.js`、`scene-cut-runtime.js`、`{frame,screen}-text-runtime.js`、`local-{screen-text-engine,vision-gpu}.js`、`vision-opencv-ops.js`、`hybrid-cloud-ocr.js`、`paddle-server-models.js`、`card-vision/` |
-| 視窗、mpv 與交付 | `mpv-{host,window-region,audio-mix}.js`、`compare-window.js`、`macos-menu.js`、`delivery-{consent,preparation,runner,verification,space}.js`、`export-{plan,queue,watchdog,lease,artifact}.js`、`ffmpeg-execution-engine.js`、`queue-store.js`、`owned-output-handle.js`、`process-monitor.js`、`diagnostic-log.js` |
+| 視窗、mpv 與交付 | `mpv-{host,window-region,audio-mix}.js`、`mixer-window.js`、`compare-window.js`、`macos-menu.js`、`delivery-{consent,preparation,runner,verification,space}.js`、`export-{plan,queue,watchdog,lease,artifact}.js`、`ffmpeg-execution-engine.js`、`queue-store.js`、`owned-output-handle.js`、`process-monitor.js`、`diagnostic-log.js` |
 
 ## 2. 安全與檔案能力
 
-全視窗強制 `contextIsolation: true`、`nodeIntegration: false`、`webSecurity: true`，所有輔助視窗（`compareWindow`、`queueWin`、`queue-confirmation`、`mpv` 的 `hostWin`／`guideWin`）皆啟用 `sandbox: true` 與 CSP；主行程依 `isMainWindowSender`／`isQueueWindowSender`、實體路徑與 `FileAuthority` 重核，renderer 字串不具提權效力。
+全視窗強制 `contextIsolation: true`、`nodeIntegration: false`、`webSecurity: true`，所有輔助視窗（`mixerWindow`、`compareWindow`、`queueWin`、`queue-confirmation`、`mpv` 的 `hostWin`／`guideWin`）皆啟用 `sandbox: true` 與 CSP；主行程依 `isMainWindowSender`／`isQueueWindowSender`、實體路徑與 `FileAuthority` 重核，renderer 字串不具提權效力。
 
 - **拖放與本機 URL**：經 `webUtils.getPathForFile()` 取路徑；媒體走 `fs:authorizeDroppedFile`，專案走 `project:openDroppedFile` 由 main 讀取可信 bytes；樣式目錄拒絕 symlink／junction。`subtool-local:` 隨機 token 每次核對 `canExposeFileURL()`，內部暫存文件於視窗關閉時呼叫 `revokeInternalDocument()` 撤銷。
 - **原子提交與不分大小寫卷宗互斥**：`export-lease.js` 探測目標目錄是否為不分大小寫卷宗（Windows NTFS、macOS 預設 APFS），並與 `export-queue.js`、`file-commit-coordinator.js`、`directory-output.js` 共用正規化摺疊鍵，阻擋大小寫別名並行寫入或覆寫（Linux 區分大小寫卷宗維持精確區分）。寫檔皆以 `wx`/`wx+` 建暫存、`fsync/close` 驗 SHA-256 後同目錄 rename。
@@ -30,7 +30,7 @@ Renderer 經 `contextBridge` 呼叫 `electron/main.js`（以下模組皆位於 `
 
 ## 3. Preload／IPC 介面
 
-所有 preload（[preload.js](../electron/preload.js)、[queue-preload.js](../electron/queue-preload.js)、[compare-preload.js](../electron/compare-preload.js)）的 `on*` 監聽器一律驗證回呼型別並回傳 `() => ipcRenderer.removeListener(...)` 取消函式，絕不暴露 `ipcRenderer` 或 Electron event。
+所有 preload（[preload.js](../electron/preload.js)、[mixer-preload.js](../electron/mixer-preload.js)、[queue-preload.js](../electron/queue-preload.js)、[compare-preload.js](../electron/compare-preload.js)）的 `on*` 監聽器一律驗證回呼型別並回傳 `() => ipcRenderer.removeListener(...)` 取消函式，絕不暴露 `ipcRenderer` 或 Electron event。
 
 | 類別 | 核心介面 |
 |---|---|
