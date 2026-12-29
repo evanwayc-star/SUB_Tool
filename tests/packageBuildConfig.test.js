@@ -8,14 +8,24 @@ const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.me
 const discTools = JSON.parse(readFileSync(new URL('../electron/disc-tools.json', import.meta.url), 'utf8'));
 const retiredOcrFiles = ['screen-text-worker.py', 'ocr-requirements.txt'];
 const electronSourceFilter = ['**/*', '!ffmpeg/**', ...retiredOcrFiles.map(file => '!' + file),
-  '!card-vision/**', '!frame-ocr/scripts/**', '!frame-ocr/paddle/**', '!mpv/**', '!disc/**'];
+  '!card-vision/**', '!frame-ocr/paddle/**', '!mpv/**', '!disc/**'];
 const ortBrowserExclusions = packageJson.build.win.files.filter(rule => typeof rule === 'string' && rule.startsWith('!'));
 
-it('單格離線 OCR worker 可在封裝外載入 WASM、語言與文字系統模型', () => {
-  expect(packageJson.build.asarUnpack).toContain('electron/frame-text-worker.js');
-  expect(packageJson.build.extraResources.map(item=>item.to)).toEqual(expect.arrayContaining([
-    'frame-ocr/tesseract.js-core','frame-ocr/@tesseract.js-data','frame-ocr/scripts','frame-ocr/paddle',
+it('本機離線 PP-OCRv5 + OpenCV 引擎在封裝外載入 ONNX 模型、字典與授權聲明，不含已淘汰的 Tesseract', () => {
+  expect(packageJson.build.asarUnpack).toEqual(expect.arrayContaining([
+    'electron/frame-text-paddle.js',
+    'electron/vision-opencv-ops.js',
+    'electron/gpu-vision-host.html',
   ]));
+  expect(packageJson.build.asarUnpack).not.toContain('electron/frame-text-worker.js');
+  const resourceDestinations = packageJson.build.extraResources.map(item => item.to);
+  expect(resourceDestinations).toEqual(expect.arrayContaining([
+    'frame-ocr/THIRD_PARTY_NOTICES.txt',
+    'frame-ocr/paddle',
+  ]));
+  expect(resourceDestinations).not.toContain('frame-ocr/tesseract.js-core');
+  expect(resourceDestinations).not.toContain('frame-ocr/@tesseract.js-data');
+  expect(resourceDestinations).not.toContain('frame-ocr/scripts');
 });
 
 it('ORT 僅剔除 Vite 已內嵌的瀏覽器發行檔、外部後端副本與 source maps，且實際相依的 WebGPU/Node WASM 全數保留並解包', () => {

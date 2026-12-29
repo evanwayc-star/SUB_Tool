@@ -189,12 +189,16 @@ function assertLayout(value) {
     const wide = await layout(client);
     assertLayout(wide);
     assert.deepEqual({provider:wide.provider,model:wide.model,sourceLang:wide.sourceLang,width:wide.width,rate:wide.rate,smart:wide.smart},
-      {provider:'openai',model:'gpt-5.4',sourceLang:'auto',width:'1920',rate:'10',smart:true});
-    assert.equal(wide.keyType,'password');
+      {provider:'local',model:'ppocr-v5-gpu',sourceLang:'auto',width:'1920',rate:'10',smart:true});
     assert.equal(wide.modelTag,'SELECT');
-    assert.deepEqual(wide.modelOptions,['gpt-5.4-mini','gpt-5.4','__custom__']);
-    assert.ok(!wide.customVisible && wide.customDisabled,'預設模型應隱藏並停用自訂欄位');
+    assert.deepEqual(wide.modelOptions,[...SCREEN_TEXT_MODELS.local]);
+    assert.ok(!wide.customVisible && wide.customDisabled,'預設本機模型應隱藏並停用自訂欄位');
     await capture(client,screenshots.wide);
+    await selectOption(client,'#ocrProvider','openai');
+    const wideCloud = await layout(client);
+    assert.equal(wideCloud.keyType,'password');
+    assert.deepEqual(wideCloud.modelOptions,['gpt-5.4-mini','gpt-5.4','__custom__']);
+    assert.ok(!wideCloud.customVisible && wideCloud.customDisabled,'預設雲端模型應隱藏並停用自訂欄位');
     await clickControl(client,'#ocrPlan');
     await waitFor(()=>client.evaluate("document.getElementById('ocrPreviewImage').naturalWidth > 0 && /不同畫格.*待送.*本次新增 0 請求/u.test(document.getElementById('ocrPlanInfo').textContent)"),'未輸入金鑰也能在本機預覽並估計取樣');
     const estimate=await client.evaluate("document.getElementById('ocrPlanInfo').textContent");

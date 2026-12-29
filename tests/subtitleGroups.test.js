@@ -172,6 +172,11 @@ describe('時間軸字幕分組渲染、摺疊、只看此組與混音器監聽�
     const heads = [...document.querySelectorAll('#tlGutterTracks .tl-subgrp-head')];
     expect(heads).toHaveLength(3);
     expect(heads.map(h => h.querySelector('.tl-subgrp-name').textContent)).toEqual(['CH_國語', 'CH_英語', 'EN_英語']);
+    expect(heads.map(h => h.querySelector('.tl-subgrp-meta').textContent)).toEqual(['6軌·國語', '6軌·英語', '6軌·英語']);
+    const trackBadges = [...document.querySelectorAll('#tlGutterTracks .tl-gtrack .glang')].map(b => b.textContent);
+    expect(trackBadges[0]).toBe('繁中/國語');
+    expect(trackBadges[6]).toBe('繁中/英語');
+    expect(trackBadges[12]).toBe('英文/英語');
     expect(document.querySelectorAll('#tlGutterTracks .tl-gtrack')).toHaveLength(18);
     expect(document.querySelectorAll('#tlTracks .cue-block')).toHaveLength(3);
 

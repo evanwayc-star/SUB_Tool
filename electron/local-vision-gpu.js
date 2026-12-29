@@ -190,9 +190,9 @@ parentPort.on('message', async msg => {
     const lines = [];
     for (const rect of boxes) {
       let best = await recognizeCrop(image, rect, primaryMode, modelVariant);
-      if (sourceLang === 'auto' && (!best.text || best.confidence < 0.80)) {
+      if (sourceLang === 'auto' && (!best.text || best.confidence < 0.93)) {
         const ko = await recognizeCrop(image, rect, 'korean', 'mobile');
-        if (ko.text && /\\p{Script=Hangul}/u.test(ko.text) && ko.confidence > best.confidence + 0.04) {
+        if (ko.text && /\\p{Script=Hangul}/u.test(ko.text) && ko.confidence > best.confidence + 0.03) {
           best = ko;
         }
       }
@@ -294,8 +294,8 @@ function createLocalVisionGpuEngine({
     const hostHtml = path.join(unpackedElectronDir, 'gpu-vision-host.html');
     const paddleDir = resolvePaddleDir(resourcesDir);
     const serverDir = resolveServerPaddleDir(serverPaddleDir);
-    const paddleJsPath = path.join(unpackedElectronDir, 'frame-text-paddle.js');
-    const opencvJsPath = path.join(unpackedElectronDir, 'vision-opencv-ops.js');
+    const paddleJsPath = resolveUnpackedPath(require.resolve('./frame-text-paddle.js'));
+    const opencvJsPath = resolveUnpackedPath(require.resolve('./vision-opencv-ops.js'));
     let ortWebgpuPath;
     try {
       ortWebgpuPath = resolveUnpackedPath(require.resolve('onnxruntime-web/webgpu', { paths: [__dirname] }));
@@ -519,21 +519,23 @@ function createLocalVisionGpuEngine({
           nonHangulHighConf = 0;
         }
 
-        async function recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue, modelVariant = 'mobile') {
+        async function recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue, modelVariant = 'mobile', singleFrame = false) {
           let best = await recognizeCrop(image, rect, primaryMode, modelVariant);
-          if (best.text && best.confidence >= 0.88) {
+          const fastAccept = singleFrame && sourceLang === 'auto' ? 0.94 : 0.88;
+          if (best.text && best.confidence >= fastAccept) {
             if (!/\\p{Script=Hangul}/u.test(best.text)) nonHangulHighConf++;
             return best;
           }
 
-          // 自動語言模式下，智慧探測韓文：若影片已確認含韓文則積極比對；若連續多句皆為高信心非韓文字幕，僅於極低信心時探測
+          // 自動語言模式下，智慧探測韓文：單張 OCR 積極比對短韓文；批次掃描若已確認連續多句高信心非韓文字幕，僅於低信心時探測
+          const koProbeMaxConf = singleFrame ? 0.94 : 0.80;
           const shouldProbeKorean = sourceLang === 'auto'
-            && (!best.text || best.confidence < 0.80)
-            && (best.confidence >= 0.22 || rect.h >= 16)
-            && (hangulHits > 0 || nonHangulHighConf < 6 || best.confidence < 0.58);
+            && (!best.text || best.confidence < koProbeMaxConf)
+            && (singleFrame || ((best.confidence >= 0.22 || rect.h >= 16)
+              && (hangulHits > 0 || nonHangulHighConf < 6 || best.confidence < 0.58)));
           if (shouldProbeKorean) {
             const ko = await recognizeCrop(image, rect, 'korean', 'mobile');
-            if (ko.text && /\\p{Script=Hangul}/u.test(ko.text) && ko.confidence > best.confidence + 0.04) {
+            if (ko.text && /\\p{Script=Hangul}/u.test(ko.text) && ko.confidence > best.confidence + (singleFrame ? 0.03 : 0.04)) {
               best = ko;
               if (ko.confidence >= 0.72) hangulHits++;
               if (best.confidence >= 0.88) return best;
@@ -641,7 +643,7 @@ function createLocalVisionGpuEngine({
               continue;
             }
 
-            const line = await recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue, modelVariant);
+            const line = await recognizeLineWithOpenCvRescue(image, rect, primaryMode, sourceLang, smartRescue, modelVariant, !cacheable);
             recognizedCount++;
             const validLine = (line.text && /[\\p{L}\\p{N}]/u.test(line.text) && line.confidence >= 0.72) ? line : null;
             if (validLine) lines.push(validLine);
@@ -726,8 +728,8 @@ function createLocalVisionGpuEngine({
       workerData: {
         paddleDir: resolvePaddleDir(resourcesDir),
         serverPaddleDir: resolveServerPaddleDir(serverPaddleDir),
-        paddleJsPath: path.join(unpackedElectronDir, 'frame-text-paddle.js'),
-        opencvJsPath: path.join(unpackedElectronDir, 'vision-opencv-ops.js'),
+        paddleJsPath: resolveUnpackedPath(require.resolve('./frame-text-paddle.js')),
+        opencvJsPath: resolveUnpackedPath(require.resolve('./vision-opencv-ops.js')),
       },
     });
     worker.on('message', payload => {

@@ -305,7 +305,7 @@ export function buildSubtitleGroups(tracks) {
     const subLabel = grp.subtitleLanguage ? subtitleLanguageLabel(grp.subtitleLanguage) : '';
     const audLabel = grp.audioLanguage ? audioLanguageLabel(grp.audioLanguage) : '';
     let metaLabel = '';
-    if (audLabel) metaLabel = `${audLabel}音`;
+    if (audLabel) metaLabel = audLabel;
     else if (subLabel) metaLabel = subLabel;
     return { ...grp, subLabel, audLabel, metaLabel };
   });

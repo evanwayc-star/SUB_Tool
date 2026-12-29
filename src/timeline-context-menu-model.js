@@ -206,6 +206,8 @@ export function buildAudioClipMenu(context, actions = {}) {
     waveOptions = [],
     selectedWave = 'mix',
     waveGain = 1,
+    canHideTrack = false,
+    hiddenPeersCount = 0,
   } = context || {};
 
   const items = [heading(`${external ? '🎵' : '🔊'} ${name}`)];
@@ -233,6 +235,8 @@ export function buildAudioClipMenu(context, actions = {}) {
   appendGroup(items, [
     action('hard_limiter', `${AUDIO_BALANCE_ICON} 音訊平衡`, actions.openHardLimiter),
     action('audio_routing', '🎧 音訊配線…', actions.openAudioRouting),
+    canHideTrack ? action('hide_audio_lane', '👁 在時間軸隱藏此音軌（不影響匯出）', actions.hideAudioLane) : null,
+    hiddenPeersCount > 0 ? action('restore_hidden_audio_lanes', `👁 恢復顯示已隱藏音軌（${hiddenPeersCount} 組）`, actions.restoreHiddenAudioLanes) : null,
   ]);
   appendGroup(items, waveformItems(waveOptions, selectedWave, actions));
   appendGroup(items, [waveGainMenuItem(waveGain, actions)]);
@@ -255,6 +259,8 @@ export function buildAudioTrackMenu(context, actions = {}) {
     selectedWave = 'mix',
     waveSourceCount = 1,
     waveGain = 1,
+    canHideTrack = false,
+    hiddenPeersCount = 0,
   } = context || {};
 
   const items = [heading(`${external ? '🎵' : '🔊'} ${name}`)];
@@ -265,6 +271,8 @@ export function buildAudioTrackMenu(context, actions = {}) {
   appendGroup(items, [
     action('hard_limiter', `${AUDIO_BALANCE_ICON} 音訊平衡`, actions.openHardLimiter),
     action('audio_routing', '🎧 音訊配線…', actions.openAudioRouting),
+    canHideTrack ? action('hide_audio_lane', '👁 在時間軸隱藏此音軌（不影響匯出）', actions.hideAudioLane) : null,
+    hiddenPeersCount > 0 ? action('restore_hidden_audio_lanes', `👁 恢復顯示已隱藏音軌（${hiddenPeersCount} 組）`, actions.restoreHiddenAudioLanes) : null,
   ]);
   appendGroup(items, waveformItems(waveOptions, selectedWave, actions,waveSourceCount>1?'整列各片段':'此素材'));
   appendGroup(items, [waveGainMenuItem(waveGain, actions)]);

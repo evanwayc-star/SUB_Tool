@@ -201,10 +201,20 @@ it('空選區不送件，編碼中返回會丟棄舊資料並保留框選',async
   expect(commitPlayheadOcrCue).not.toHaveBeenCalled();
 });
 
-it('可切換本機 PP-OCRv5 GPU／Tesseract 與雲端 OpenAI／Gemini 模型，共用並儲存 API 金鑰',async()=>{
+it('預設選取 PP-OCRv5 + OpenCV 視覺增強，不含已淘汰的 Tesseract，並可切換極速單通與雲端 OpenAI／Gemini 模型共用 API 金鑰',async()=>{
   await openPlayheadOcr();
   await Promise.resolve();
   await Promise.resolve();
+
+  // 0. 首次開啟預設為本機離線 PP-OCRv5 + OpenCV，選單僅保留 PP-OCRv5 系列模型
+  expect(el('playheadOcrProvider').value).toBe('local');
+  expect(el('playheadOcrModel').value).toBe('ppocr-v5-gpu');
+  expect(Array.from(el('playheadOcrModel').options, o => o.value)).toEqual([
+    'ppocr-v5-gpu',
+    'ppocr-v5-server',
+    'ppocr-v5-fast',
+  ]);
+  expect(el('playheadOcrModel').textContent).not.toMatch(/Tesseract/i);
 
   // 1. 切換本機 GPU 極速單通
   el('playheadOcrProvider').value = 'local';

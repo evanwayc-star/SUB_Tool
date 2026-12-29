@@ -1984,4 +1984,118 @@ describe('輸出語言多選與拖曳排序、音量表 Ctrl 多選提示與無�
     State.timelineSequences = [];
     State.activeSequenceId = 'seq1';
   });
+
+  it('同語言多組音軌支援「只看監聽」（跟隨監聽切換）與單組「眼睛」隱藏／一鍵及右鍵勾選恢復，不佔時間軸高度且不影響配線匯出', () => {
+    State.clips = [{
+      id: 'clip-main',
+      name: 'The_Land_of_Sometimes_20FM+20ME+51FM+51ME.mov',
+      path: 'D:/DCP/Land.mov',
+      in: 0,
+      out: 30,
+      dur: 30,
+      offset: 0,
+      vtrack: 0,
+      primary: true,
+      audioSrc: 'video',
+      audioSourceId: 'asset-mov',
+    }];
+    const extAssets = [{
+      id: 'ext-en-wav',
+      name: 'The_Land_of_Sometimes_20FM.wav',
+      path: 'D:/DCP/Land_20FM.wav',
+      audioSrc: 'ext:en-wav',
+      audioSourceId: 'asset-en-wav',
+      in: 0,
+      out: 30,
+      dur: 30,
+      offset: 0,
+      enabled: true,
+      kind: 'external-audio',
+    }];
+    const extSpy = vi.spyOn(Media.externalAudio, 'list').mockReturnValue(extAssets);
+    try {
+      State.audioHiddenLanes = {};
+      State.audioOnlyMonitoredByLang = {};
+      State.audioProject = normalizeAudioProject({
+        mode: 'manual',
+        buses: Array.from({ length: 10 }, (_, idx) => ({ id: `ab${idx + 1}`, name: `音訊軌 ${idx + 1}` })),
+        sourceMaps: {
+          'asset-en-wav': {
+            channels: [
+              { sourceStream: 0, sourceChannel: 0, enabled: true, gain: 1, busIds: ['ab1'] },
+              { sourceStream: 0, sourceChannel: 1, enabled: true, gain: 1, busIds: ['ab2'] },
+            ],
+            groups: [{ id: 'sg-wav', role: '2.0FM', layout: 'stereo', language: 'eng', name: '2.0FM-英語', channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }] }],
+          },
+          'asset-mov': {
+            channels: Array.from({ length: 8 }, (_, idx) => ({
+              sourceStream: 0,
+              sourceChannel: idx,
+              enabled: true,
+              gain: 1,
+              busIds: [`ab${idx + 3}`],
+            })),
+            groups: [
+              { id: 'sg-mov-20', role: '2.0FM', layout: 'stereo', language: 'eng', name: '2.0FM-英語', channels: [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }] },
+              { id: 'sg-mov-51', role: '5.1FM', layout: '5.1', language: 'eng', name: '5.1FM-英語', channels: Array.from({ length: 6 }, (_, i) => ({ sourceStream: 0, sourceChannel: i + 2 })) },
+            ],
+          },
+        },
+        exportLayout: {
+          streams: [
+            { id: 'grp-wav-20', role: '2.0FM', language: 'eng', layout: 'stereo', name: '2.0FM-英語', busIds: ['ab1', 'ab2'] },
+            { id: 'grp-mov-20', role: '2.0FM', language: 'eng', layout: 'stereo', name: '2.0FM-英語', busIds: ['ab3', 'ab4'] },
+            { id: 'grp-mov-51', role: '5.1FM', language: 'eng', layout: '5.1', name: '5.1FM-英語', busIds: ['ab5', 'ab6', 'ab7', 'ab8', 'ab9', 'ab10'] },
+          ],
+        },
+        monitor: { mode: 'group', groupIds: ['grp-wav-20'] },
+      });
+
+      Timeline.drawTimeline();
+      expect(document.querySelectorAll('#tlGutterAtracks .agtrack-group')).toHaveLength(3);
+      expect(document.querySelectorAll('#tlAtracks .audio-group-row')).toHaveLength(3);
+
+      // 1. 點擊標題列「只看監聽」：只保留亮藍燈監聽中的 A1–A2（wav），隱藏其餘 2 組且時間軸列同步收起
+      const monOnlyBtn = document.querySelector('#tlGutterAtracks .tl-audlang-mon-only');
+      expect(monOnlyBtn).not.toBeNull();
+      expect(monOnlyBtn.getAttribute('aria-pressed')).toBe('false');
+      monOnlyBtn.click();
+
+      const afterMonOnly = [...document.querySelectorAll('#tlGutterAtracks .agtrack-group')];
+      expect(afterMonOnly).toHaveLength(1);
+      expect(afterMonOnly[0].dataset.audioGroupId).toBe('grp-wav-20');
+      expect(document.querySelectorAll('#tlAtracks .audio-group-row')).toHaveLength(1);
+      expect(document.querySelector('#tlGutterAtracks .tl-audlang-meta')?.textContent).toBe('1/3組·2軌');
+
+      // 2. 切換監聽至 5.1FM（A5–A10）時，「只看監聽」自動跟隨顯示 5.1FM（1/3組·6軌）
+      State.audioProject.monitor = { mode: 'group', groupIds: ['grp-mov-51'] };
+      Timeline.drawTimeline();
+      const followed = [...document.querySelectorAll('#tlGutterAtracks .agtrack-group')];
+      expect(followed).toHaveLength(1);
+      expect(followed[0].dataset.audioGroupId).toBe('grp-mov-51');
+      expect(document.querySelector('#tlGutterAtracks .tl-audlang-meta')?.textContent).toBe('1/3組·6軌');
+
+      // 3. 再點一次「只看監聽」關閉：3 組完整恢復
+      document.querySelector('#tlGutterAtracks .tl-audlang-mon-only').click();
+      expect(document.querySelectorAll('#tlGutterAtracks .agtrack-group')).toHaveLength(3);
+
+      // 4. 點擊單一組別上的「眼睛」隱藏 A3–A4 與 A5–A10，標題列出現「👁 1/3組」恢復按鈕；底層匯出配線完全不變
+      document.querySelector('#tlGutterAtracks .agtrack-group[data-audio-group-id="grp-mov-20"] .aggrp-eye').click();
+      document.querySelector('#tlGutterAtracks .agtrack-group[data-audio-group-id="grp-mov-51"] .aggrp-eye').click();
+      expect(document.querySelectorAll('#tlGutterAtracks .agtrack-group')).toHaveLength(1);
+      expect(document.querySelectorAll('#tlAtracks .audio-group-row')).toHaveLength(1);
+      expect(State.audioProject.exportLayout.streams).toHaveLength(3);
+      expect(State.audioProject.buses).toHaveLength(10);
+
+      const restoreBtn = document.querySelector('#tlGutterAtracks .tl-audlang-restore');
+      expect(restoreBtn?.textContent).toContain('1/3組');
+      restoreBtn.click();
+      expect(document.querySelectorAll('#tlGutterAtracks .agtrack-group')).toHaveLength(3);
+      expect(document.querySelectorAll('#tlAtracks .audio-group-row')).toHaveLength(3);
+    } finally {
+      State.audioHiddenLanes = {};
+      State.audioOnlyMonitoredByLang = {};
+      extSpy.mockRestore();
+    }
+  });
 });

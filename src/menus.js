@@ -7,7 +7,17 @@ import { State, isSel, setSelection, deselect, IS_DESKTOP } from './state.js';
 import { Media, Wave } from './media.js';
 import { selectCue, refreshSelectionUI, filteredSubtitleCues, enterSwapMode, deleteSelected } from './subtitles.js';
 import { addCue, addCueRelative, clearSelectedCuesTime, shiftTextsDown, shiftTextsUp, swapAdjacentCues, mergeAdjacentCues, copyCues, pasteCues } from './subtitle-model.js';
-import { moveSelectedToTrack, moveSelectedToNewTrack, trackFromY, tracksTop, drawTimeline, selectExternalAudioClip } from './timeline-renderer.js';
+import {
+  moveSelectedToTrack,
+  moveSelectedToNewTrack,
+  trackFromY,
+  tracksTop,
+  drawTimeline,
+  selectExternalAudioClip,
+  hideTimelineAudioLane,
+  restoreHiddenAudioLanes,
+  hiddenAudioLaneSummary,
+} from './timeline-renderer.js';
 import { xToTime } from './timeline-interaction-engine.js';
 import { selectClip, fitClipToStage, crossfadeWithPrev, captureClipEdit, setClipDuration, setClipSpeed, clipFreezeTarget, setClipFreeze, setClipFade, resetClipTrim } from './clip-model.js';
 import { Seq } from './sequence.js';
@@ -784,6 +794,9 @@ function tlContextMenuHandler(e){
       : (source || State.clips?.find(c => c.id === assetId || c.primary || c.audioSrc === 'video') || State.clips?.[0]);
     const hasLimiter = Boolean(resolvedTarget?.hasAudioLimiter || audioEl.classList.contains('has-limiter'));
     const limiterLabel = resolvedTarget?.audioLimiterLabel || '';
+    const clipLaneId = audioEl.closest('[data-audio-lane-id]')?.dataset.audioLaneId || '';
+    const clipLangKey = audioEl.closest('[data-audio-lang-key]')?.dataset.audioLangKey || null;
+    const clipHideInfo = hiddenAudioLaneSummary(clipLangKey);
     showAudioCtx(e,context,[],(wave,selectWave)=>buildAudioClipMenu({
       name:sourceName,
       external,
@@ -796,6 +809,8 @@ function tlContextMenuHandler(e){
       waveGain:State.waveGain,
       hasLimiter,
       limiterLabel,
+      canHideTrack:Boolean(clipLaneId),
+      hiddenPeersCount:clipHideInfo.hiddenCount,
     },{
       revealSource:()=>revealSourceInFolder(filePath),
       openSpeechRecognition:()=>openSpeechRecognitionDialog(recognitionSource),
@@ -812,6 +827,8 @@ function tlContextMenuHandler(e){
       splitAtPlayhead:()=>runExternalAudioMenuAction('splitExternalAudio',[assetId,playhead]),
       toggleAudio:()=>runExternalAudioMenuAction('toggleExternalAudioEnabled',[assetId]),
       openAudioRouting:()=>AudioRouting.openForSource(sourceId),
+      hideAudioLane:()=>hideTimelineAudioLane(clipLaneId, audioEl.dataset.audioGroupName || sourceName),
+      restoreHiddenAudioLanes:()=>restoreHiddenAudioLanes(clipLangKey),
       selectWave,
       setWaveGain: value => emit('timeline:waveGain', value),
       removeAudio:()=>runExternalAudioMenuAction('removeExternalAudio',[assetId],{clearSelection:true}),
@@ -829,6 +846,9 @@ function tlContextMenuHandler(e){
     const resolvedTrackTarget=source;
     const hasLimiter = Boolean(resolvedTrackTarget?.hasAudioLimiter);
     const limiterLabel = resolvedTrackTarget?.audioLimiterLabel || '';
+    const rowLaneId = audioRow.dataset.audioLaneId || '';
+    const rowLangKey = audioRow.dataset.audioLangKey || null;
+    const rowHideInfo = hiddenAudioLaneSummary(rowLangKey);
     showAudioCtx(e,context,waveSourceIds,(wave,selectWave)=>buildAudioTrackMenu({
       name:sourceName,
       external,
@@ -840,6 +860,8 @@ function tlContextMenuHandler(e){
       waveGain:State.waveGain,
       hasLimiter,
       limiterLabel,
+      canHideTrack:Boolean(rowLaneId),
+      hiddenPeersCount:rowHideInfo.hiddenCount,
     },{
       revealSource:()=>revealSourceInFolder(filePath),
       openHardLimiter:()=>openHardLimiterDialog({
@@ -851,6 +873,8 @@ function tlContextMenuHandler(e){
         isPrimary:!external,
       }),
       openAudioRouting:()=>AudioRouting.openForSource(sourceId),
+      hideAudioLane:()=>hideTimelineAudioLane(rowLaneId, audioRow.dataset.audioGroupName || sourceName),
+      restoreHiddenAudioLanes:()=>restoreHiddenAudioLanes(rowLangKey),
       selectWave,
       setWaveGain: value => emit('timeline:waveGain', value),
     }));

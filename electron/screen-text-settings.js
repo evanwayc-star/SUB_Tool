@@ -19,8 +19,12 @@ function validateScreenTextOptions(input = {}) {
   const { provider = DEFAULTS.provider, sourceLang = DEFAULTS.sourceLang, sampleFps = DEFAULTS.sampleFps,
     frameWidth = DEFAULTS.frameWidth, smartAccuracy = DEFAULTS.smartAccuracy } = input;
   if (!Object.hasOwn(DEFAULT_MODELS, provider)) throw new Error('請選擇本機離線、混合高精度、OpenAI 或 Google Gemini');
-  const model = input.model ?? DEFAULT_MODELS[provider];
+  const rawModel = input.model ?? DEFAULT_MODELS[provider];
+  const model = (provider === 'local' && (rawModel === 'auto' || rawModel === 'tesseract'))
+    ? DEFAULT_MODELS.local
+    : rawModel;
   if (typeof model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(model)) throw new Error('請輸入有效的視覺模型名稱');
+  if (provider === 'local' && !SCREEN_TEXT_MODELS.local.includes(model)) throw new Error('請選擇有效的本機辨識模型');
   if (!['auto', 'ko', 'ja', 'zh', 'en'].includes(sourceLang)) throw new Error('請選擇有效的來源語言');
   if (!Number.isFinite(sampleFps) || sampleFps < 0.1 || sampleFps > SCREEN_TEXT_MAX_SAMPLE_FPS) {
     throw new Error(`每秒取樣數必須介於 0.1 與 ${SCREEN_TEXT_MAX_SAMPLE_FPS}`);

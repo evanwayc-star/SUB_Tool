@@ -26,12 +26,15 @@ function fixture(env = {}) {
 }
 
 describe('畫面辨識私有設定', () => {
-  it('新設定與直接工作預設使用最高解析度、取樣率與旗艦，遷移記號不離開設定檔', () => {
+  it('新設定與直接工作預設使用本機 PP-OCRv5 + OpenCV、最高解析度與取樣率，遷移記號不離開設定檔', () => {
     const { store } = fixture();
-    const expected = { provider:'openai', model:'gpt-5.4', sourceLang:'auto', sampleFps:10,
+    const expected = { provider:'local', model:'ppocr-v5-gpu', sourceLang:'auto', sampleFps:10,
       frameWidth:1920, smartAccuracy:true };
     expect(store.get()).toEqual({ ...expected, hasApiKey:{ openai:false, gemini:false } });
     expect(validateScreenTextOptions({ qualityDefaultsVersion:999 })).toEqual(expected);
+    expect(validateScreenTextOptions({ provider:'local', model:'tesseract' }).model).toBe('ppocr-v5-gpu');
+    expect(validateScreenTextOptions({ provider:'local', model:'auto' }).model).toBe('ppocr-v5-gpu');
+    expect(validateScreenTextOptions({ provider:'openai' }).model).toBe('gpt-5.4');
     expect(validateScreenTextOptions({ provider:'gemini' }).model).toBe('gemini-3.8-flash');
   });
 
@@ -98,7 +101,7 @@ describe('畫面辨識私有設定', () => {
     const { store, configDir } = fixture({ OPENAI_API_KEY: 'env-secret', GEMINI_API_KEY: 'env-gemini' });
     expect(store.get().hasApiKey).toEqual({ openai: true, gemini: true });
     expect(store.apiKey('openai')).toBe('env-secret');
-    store.save({ apiKey: 'saved-secret' });
+    store.save({ provider: 'openai', apiKey: 'saved-secret' });
     expect(store.apiKey('openai')).toBe('saved-secret');
     expect(readFileSync(path.join(configDir, 'screen-text-settings.json'), 'utf8')).not.toContain('env-secret');
   });
@@ -106,16 +109,16 @@ describe('畫面辨識私有設定', () => {
   it('系統加密不可用或只有明文backend時拒絕儲存金鑰', () => {
     const { store, safeStorage } = fixture();
     safeStorage.isEncryptionAvailable = () => false;
-    expect(() => store.save({ apiKey: 'secret' })).toThrow('安全儲存');
+    expect(() => store.save({ provider: 'openai', apiKey: 'secret' })).toThrow('安全儲存');
     safeStorage.isEncryptionAvailable = () => true;
     safeStorage.getSelectedStorageBackend = () => 'basic_text';
-    expect(() => store.save({ apiKey: 'secret' })).toThrow('安全儲存');
+    expect(() => store.save({ provider: 'openai', apiKey: 'secret' })).toThrow('安全儲存');
   });
 
   it('未知欄位不落盤，非法設定不破壞已存金鑰', () => {
     const { store, configDir } = fixture();
-    store.save({ apiKey: 'original-secret', outputDir: 'foreign', ffmpeg: 'foreign' });
-    expect(() => store.save({ sourceLang: 'unknown', apiKey: 'replacement' })).toThrow();
+    store.save({ provider: 'openai', apiKey: 'original-secret', outputDir: 'foreign', ffmpeg: 'foreign' });
+    expect(() => store.save({ provider: 'openai', sourceLang: 'unknown', apiKey: 'replacement' })).toThrow();
     expect(store.apiKey('openai')).toBe('original-secret');
     expect(readFileSync(path.join(configDir, 'screen-text-settings.json'), 'utf8')).not.toContain('foreign');
   });

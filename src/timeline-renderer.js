@@ -707,7 +707,7 @@ function openSubtitleTrackLanguagePicker(meta){
     return head+rest+`<option value="__custom__"${cur&&!isPreset?' selected':''}>其他自己標注…</option>`;
   };
   const autoSubHint=parsed.subtitleLanguage?`自動（依軌名：${subtitleLanguageLabel(parsed.subtitleLanguage)}）`:'自動／未指定';
-  const autoAudHint=parsed.audioLanguage?`自動（依軌名：${audioLanguageLabel(parsed.audioLanguage)}音）`:'自動（同字幕語言）';
+  const autoAudHint=parsed.audioLanguage?`自動（依軌名：${audioLanguageLabel(parsed.audioLanguage)}）`:'自動（同字幕語言）';
   const autoGrpHint=parsed.group?`自動依軌名歸組（${parsed.group}）`:'自動依軌名歸組（目前未歸組）';
   const grpOpts=[
     `<option value="__auto__"${curGroupVal==='__auto__'?' selected':''}>${escapeHTML(autoGrpHint)}</option>`,
@@ -1462,6 +1462,191 @@ export function selectTimelineLanguageTab(langCode, { announce = true } = {}){
   return { tab: validTab, time: nowTime, timecode: tcLabel };
 }
 
+function topAudioItemLaneId(item){
+  if(!item) return '';
+  if(item.itemKind==='project-group') return `group:${item.group.id}`;
+  if(item.itemKind==='source-group') return `${item.lane.laneId}:sg:${item.sg.id}`;
+  return String(item.lane?.laneId || item.lane?.sourceId || '');
+}
+
+function topAudioItemSummary(item, buses){
+  const laneId = topAudioItemLaneId(item);
+  const channelCount = Array.isArray(item?.busIds) && item.busIds.length
+    ? item.busIds.length
+    : (Number(item?.channelCount) > 0 ? Number(item.channelCount) : 1);
+  if(item.itemKind === 'project-group'){
+    const label = formatAudioGroupName(item.group);
+    const range = busRangeLabel(buses, item.busIds);
+    const primarySource = item.groupEntries?.[0]?.source || null;
+    const srcName = primarySource?.name || '';
+    const shortSrc = (item.laneCount >= 2 && srcName)
+      ? formatDistinctiveSourceName(srcName, item.allLaneNames || [], { maxLen: 22 })
+      : '';
+    const detail = [range, shortSrc].filter(Boolean).join(' · ');
+    return { laneId, label, detail, channelCount };
+  }
+  if(item.itemKind === 'source-group'){
+    const label = formatAudioGroupName(item.sg);
+    const { chRange, busRange } = sourceGroupRangeInfo(item.sg, item.sourceMap, buses);
+    const srcName = item.sourceName || item.lane?.label || '';
+    const shortSrc = (item.allLaneNames?.length >= 2 && srcName)
+      ? formatDistinctiveSourceName(srcName, item.allLaneNames, { maxLen: 22 })
+      : '';
+    const detail = [busRange ? `${chRange}→${busRange}` : chRange, shortSrc].filter(Boolean).join(' · ');
+    return { laneId, label, detail, channelCount };
+  }
+  const srcLabel = item.lane?.label || item.sourceName || '音訊素材';
+  const shortLabel = formatDistinctiveSourceName(srcLabel, item.allLaneNames || [], { maxLen: 28 });
+  return { laneId, label: shortLabel || srcLabel, detail: '', channelCount };
+}
+
+function isTopAudioItemMonitored(item, { monitor, monGroupSet, monitoredBusSet, buses }){
+  if(!monitor || monitor.mode === 'all') return true;
+  if(item.itemKind === 'project-group'){
+    return Boolean(monGroupSet?.has(String(item.group.id)) || item.group?.solo);
+  }
+  if(item.itemKind === 'source-group'){
+    const { mappedBusIds } = sourceGroupRangeInfo(item.sg, item.sourceMap, buses);
+    return mappedBusIds.length > 0 && mappedBusIds.some(bid => monitoredBusSet.has(String(bid)));
+  }
+  const routed = (item.sourceMap?.channels || [])
+    .filter(r => r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.length);
+  if(!routed.length) return true;
+  return routed.some(r => r.busIds.some(bid => monitoredBusSet.has(String(bid))));
+}
+
+export function hideTimelineAudioLane(laneId, label = ''){
+  const key = typeof laneId === 'string' ? laneId.trim() : '';
+  if(!key) return false;
+  if(!State.audioHiddenLanes || typeof State.audioHiddenLanes !== 'object') State.audioHiddenLanes = {};
+  State.audioHiddenLanes[key] = true;
+  if(State.activeTrackKind === 'audio' && String(State.activeAudioTrackId) === key){
+    State.activeAudioTrackId = null;
+  }
+  drawTimeline();
+  showToast(label
+    ? `已在時間軸隱藏「${label}」（點分組標題列可恢復，不影響配線與匯出）`
+    : '已在時間軸隱藏此音軌（點分組標題列可恢復，不影響配線與匯出）');
+  return true;
+}
+
+export function toggleTimelineAudioLaneHidden(laneId, { bucketKey = '' } = {}){
+  const key = typeof laneId === 'string' ? laneId.trim() : '';
+  if(!key) return false;
+  if(!State.audioHiddenLanes || typeof State.audioHiddenLanes !== 'object') State.audioHiddenLanes = {};
+  const bKey = bucketKey || '';
+  if(bKey && State.audioOnlyMonitoredByLang?.[bKey]){
+    // 若使用者於右鍵清單中手動勾選單一音軌，轉換為顯式個別顯示／隱藏設定，確保點擊未監聽軌也能立即打開檢視
+    const { buses, primaryGroups, monitor, monGroupSet, topItems: unfiltered } = buildUnfilteredTimelineAudioTopItems();
+    const visibleTopItems = filterAudioTopItemsForLanguageTab(unfiltered, State.timelineLangTab);
+    const buckets = groupAudioItemsByLanguage(visibleTopItems);
+    const bucket = buckets.find(b => (b.key || 'lang:__none__') === bKey);
+    const monitoredBusSet = new Set();
+    if(monitor && monitor.mode === 'group'){
+      for(const g of primaryGroups){
+        if(monGroupSet?.has(String(g.id)) || g.solo){
+          for(const bid of g.busIds || []) monitoredBusSet.add(String(bid));
+        }
+      }
+    }
+    if(bucket){
+      for(const it of bucket.items){
+        const id = topAudioItemLaneId(it);
+        if(!id) continue;
+        const mon = isTopAudioItemMonitored(it, { monitor, monGroupSet, monitoredBusSet, buses });
+        const wasVis = mon && !State.audioHiddenLanes[id];
+        if(wasVis) delete State.audioHiddenLanes[id];
+        else State.audioHiddenLanes[id] = true;
+      }
+    }
+    delete State.audioOnlyMonitoredByLang[bKey];
+  }
+  if(State.audioHiddenLanes[key]) delete State.audioHiddenLanes[key];
+  else State.audioHiddenLanes[key] = true;
+  drawTimeline();
+  return !State.audioHiddenLanes[key];
+}
+
+export function toggleAudioLangOnlyMonitored(langKey, langLabel = ''){
+  const key = (typeof langKey === 'string' && langKey.trim()) ? langKey.trim() : 'lang:__none__';
+  if(!State.audioOnlyMonitoredByLang || typeof State.audioOnlyMonitoredByLang !== 'object'){
+    State.audioOnlyMonitoredByLang = {};
+  }
+  const next = !State.audioOnlyMonitoredByLang[key];
+  if(next){
+    State.audioOnlyMonitoredByLang[key] = true;
+    // 啟用「只看監聽」時清除該分組內先前的個別隱藏標記，讓檢視純粹跟隨目前監聽對象（●）
+    const { topItems: unfiltered } = buildUnfilteredTimelineAudioTopItems();
+    for(const bucket of groupAudioItemsByLanguage(unfiltered)){
+      if((bucket.key || 'lang:__none__') !== key) continue;
+      for(const it of bucket.items){
+        const id = topAudioItemLaneId(it);
+        if(id && State.audioHiddenLanes?.[id]) delete State.audioHiddenLanes[id];
+      }
+    }
+    if(State.audioLanguageCollapsed?.[key]) delete State.audioLanguageCollapsed[key];
+    showToast(langLabel ? `「${langLabel}」已切換為只顯示監聽中音軌` : '已切換為只顯示監聽中音軌');
+  }else{
+    delete State.audioOnlyMonitoredByLang[key];
+    showToast(langLabel ? `已恢復顯示「${langLabel}」全部音軌` : '已恢復顯示全部音軌');
+  }
+  drawTimeline();
+  return next;
+}
+
+export function restoreHiddenAudioLanes(langKey = null, langLabel = ''){
+  const targetKey = typeof langKey === 'string' && langKey.trim() ? langKey.trim() : null;
+  if(!targetKey){
+    State.audioHiddenLanes = {};
+    State.audioOnlyMonitoredByLang = {};
+    drawTimeline();
+    showToast('已恢復顯示全部已隱藏音軌');
+    return true;
+  }
+  if(State.audioOnlyMonitoredByLang?.[targetKey]) delete State.audioOnlyMonitoredByLang[targetKey];
+  const { topItems: unfiltered } = buildUnfilteredTimelineAudioTopItems();
+  for(const bucket of groupAudioItemsByLanguage(unfiltered)){
+    if((bucket.key || 'lang:__none__') !== targetKey) continue;
+    for(const it of bucket.items){
+      const id = topAudioItemLaneId(it);
+      if(id && State.audioHiddenLanes?.[id]) delete State.audioHiddenLanes[id];
+    }
+  }
+  if(State.audioLanguageCollapsed?.[targetKey]) delete State.audioLanguageCollapsed[targetKey];
+  drawTimeline();
+  showToast(langLabel ? `已恢復顯示「${langLabel}」全部音軌` : '已恢復顯示此分組全部音軌');
+  return true;
+}
+
+export function hiddenAudioLaneSummary(langKey = null){
+  const { buses, primaryGroups, monitor, monGroupSet, topItems: unfiltered } = buildUnfilteredTimelineAudioTopItems();
+  const topItems = filterAudioTopItemsForLanguageTab(unfiltered, State.timelineLangTab);
+  const buckets = groupAudioItemsByLanguage(topItems);
+  const monitoredBusSet = new Set();
+  if(monitor && monitor.mode === 'group'){
+    for(const g of primaryGroups){
+      if(monGroupSet?.has(String(g.id)) || g.solo){
+        for(const bid of g.busIds || []) monitoredBusSet.add(String(bid));
+      }
+    }
+  }
+  let hiddenCount = 0;
+  let anyOnlyMonitored = false;
+  for(const bucket of buckets){
+    const bKey = bucket.key || 'lang:__none__';
+    if(langKey && bKey !== langKey) continue;
+    const onlyMon = Boolean(State.audioOnlyMonitoredByLang?.[bKey]) && bucket.items.length >= 2;
+    if(onlyMon) anyOnlyMonitored = true;
+    for(const it of bucket.items){
+      const id = topAudioItemLaneId(it);
+      const mon = isTopAudioItemMonitored(it, { monitor, monGroupSet, monitoredBusSet, buses });
+      const vis = (!onlyMon || mon) && !State.audioHiddenLanes?.[id];
+      if(!vis) hiddenCount++;
+    }
+  }
+  return { hiddenCount, anyOnlyMonitored };
+}
+
 function audioRowLayout(){
   let y0=0;
   const rows=[];
@@ -1473,38 +1658,77 @@ function audioRowLayout(){
     topItems: unfilteredTopItems,
   } = buildUnfilteredTimelineAudioTopItems();
   const topItems = filterAudioTopItemsForLanguageTab(unfilteredTopItems, State.timelineLangTab);
+  const monitoredBusSet = new Set();
+  if(monitor && monitor.mode === 'group'){
+    for(const g of primaryGroups){
+      if(monGroupSet?.has(String(g.id)) || g.solo){
+        for(const bid of g.busIds || []) monitoredBusSet.add(String(bid));
+      }
+    }
+  }
 
-  // 統一跨所有專案群組、素材編組與獨立音檔依發音語言分組（英語／國語／粵語／國際音等）
+  // 統一跨所有專案群組、素材編組與獨立音檔依發音語言分組（英語／國語／粵語／M&E 等）
   const hasStructured=topItems.some(it=>it.itemKind!=='source');
-  const langBuckets=shouldGroupAudioByLanguage(topItems) ? groupAudioItemsByLanguage(topItems) : null;
-  const useLangHeaders=Boolean(langBuckets && (hasStructured || langBuckets.length>=2));
-  const buckets=useLangHeaders ? langBuckets : [{ key:'', items:topItems }];
+  const rawBuckets=groupAudioItemsByLanguage(topItems);
+  const useLangHeaders=Boolean(shouldGroupAudioByLanguage(topItems) && (hasStructured || rawBuckets.length>=2));
+  const anyUnassignedHidden=rawBuckets.some(b=>{
+    const bKey=b.key||'lang:__none__';
+    if(b.language) return false;
+    if(State.audioOnlyMonitoredByLang?.[bKey] && b.items.length>=2) return true;
+    return b.items.some(it=>Boolean(State.audioHiddenLanes?.[topAudioItemLaneId(it)]));
+  });
+  const buckets=(useLangHeaders || anyUnassignedHidden) ? rawBuckets : [{ key:'lang:__none__', language:'', label:'音軌', shortLabel:'音軌', color:'#94a3b8', isMe:false, channelCount:rawBuckets.reduce((s,b)=>s+b.channelCount,0), items:topItems }];
 
   let rowIdx=0;
   for(const bucket of buckets){
     let collapsed=false;
-    const showBucketHeader = useLangHeaders && Boolean(bucket.language);
+    const bucketKey = bucket.key || 'lang:__none__';
+    const onlyMonitored = Boolean(State.audioOnlyMonitoredByLang?.[bucketKey]) && bucket.items.length >= 2;
+    const itemStates = bucket.items.map(item => {
+      const summary = topAudioItemSummary(item, buses);
+      const isMonitored = isTopAudioItemMonitored(item, { monitor, monGroupSet, monitoredBusSet, buses });
+      const manualHidden = Boolean(State.audioHiddenLanes?.[summary.laneId]);
+      const isVisible = (!onlyMonitored || isMonitored) && !manualHidden;
+      return { item, ...summary, isMonitored, manualHidden, isVisible };
+    });
+    const visibleGroupCount = itemStates.filter(s => s.isVisible).length;
+    const hiddenGroupCount = itemStates.length - visibleGroupCount;
+    const manualHiddenCount = itemStates.filter(s => s.manualHidden).length;
+    const visibleChannelCount = itemStates.filter(s => s.isVisible).reduce((sum, s) => sum + s.channelCount, 0);
+    const canFilterMonitored = bucket.items.length >= 2 && Boolean(monitor || bucket.items.some(it => it.itemKind !== 'source'));
+
+    const showBucketHeader = (useLangHeaders && Boolean(bucket.language)) || (!bucket.language && (hiddenGroupCount > 0 || onlyMonitored));
     if(showBucketHeader){
-      collapsed=!!State.audioLanguageCollapsed?.[bucket.key];
+      collapsed=!!State.audioLanguageCollapsed?.[bucketKey];
       const projectBucketGroups=bucket.items.filter(it=>it.itemKind==='project-group').map(it=>it.group);
       const hasProjectGroups=projectBucketGroups.length>0;
       const bucketGroupIds=projectBucketGroups.map(g=>String(g.id));
       const bucketMonitored=hasProjectGroups && monitor
         ? (monitor.mode==='all' || bucketGroupIds.some(id=>monGroupSet.has(id)))
-        : false;
+        : itemStates.some(s => s.isMonitored);
       const bucketMuted=hasProjectGroups && projectBucketGroups.every(g=>!!g.muted);
       const allFlatInBucket=bucket.items.every(it=>it.itemKind==='source');
+      const shownLabel = bucket.language ? bucket.label : '未指定語言';
       rows.push({
         kind:'audio-lang-group',
         scope:hasProjectGroups ? 'project' : (allFlatInBucket ? 'source-lanes' : 'source'),
-        langKey:bucket.key,
+        langKey:bucketKey,
         language:bucket.language,
-        label:bucket.label,
-        shortLabel:bucket.shortLabel,
+        label:shownLabel,
+        shortLabel:bucket.language ? bucket.shortLabel : shownLabel,
         color:bucket.color,
         isMe:bucket.isMe,
         groupCount:bucket.items.length,
+        visibleGroupCount,
+        hiddenGroupCount,
+        manualHiddenCount,
         channelCount:bucket.channelCount,
+        visibleChannelCount,
+        onlyMonitored,
+        canFilterMonitored,
+        itemSummaries:itemStates.map(({ laneId, label, detail, isMonitored, isVisible, manualHidden }) => ({
+          laneId, label, detail, isMonitored, isVisible, manualHidden,
+        })),
         groupIds:bucketGroupIds,
         groups:projectBucketGroups,
         monitored:bucketMonitored,
@@ -1516,13 +1740,13 @@ function audioRowLayout(){
       y0+=AUDIO_LANG_HEAD_H;
     }
 
-    for(const item of bucket.items){
+    for(const state of itemStates){
       const currentIdx=rowIdx++;
-      if(collapsed) continue;
-      y0=appendTopAudioItemRows(rows, item, y0, {
+      if(collapsed || !state.isVisible) continue;
+      y0=appendTopAudioItemRows(rows, state.item, y0, {
         buses,
         inLangGroup:showBucketHeader,
-        langKey:showBucketHeader ? (bucket.key||'') : '',
+        langKey:bucketKey,
         monitor,
         monGroupSet,
         primaryGroupCount:primaryGroups.length,
@@ -2080,11 +2304,11 @@ function renderTrackRows(){
       const langInfo=badgeLangCode?audioLanguageInfo(badgeLangCode):null;
       const subLabel=resolvedMeta.subtitleLanguage?subtitleLanguageLabel(resolvedMeta.subtitleLanguage):'';
       const audLabel=resolvedMeta.audioLanguage?audioLanguageLabel(resolvedMeta.audioLanguage):'';
-      const badgeText=audLabel && subLabel && resolvedMeta.audioLanguage!==resolvedMeta.subtitleLanguage
-        ? `${subLabel.slice(0,1)}/${audLabel.slice(0,1)}音`
-        : (audLabel || subLabel);
+      const badgeText=subLabel && audLabel
+        ? `${subLabel}/${audLabel}`
+        : (subLabel || audLabel);
       const langTitle=badgeText
-        ? `分組：${resolvedMeta.groupName||'未分組'}｜字幕：${subLabel||'未指定'}｜發音：${audLabel||subLabel||'未指定'}（點擊變更）`
+        ? `分組：${resolvedMeta.groupName||'未分組'}｜字幕：${subLabel||'未指定'}｜配音：${audLabel||subLabel||'未指定'}（點擊變更）`
         : '設定字幕軌分組與語言標註（多語言交付／監聽跟隨用）';
       const langBadge=badgeText && langInfo
         ? `<button type="button" class="glang has-lang" style="--lang-color:${langInfo.color}" title="${escapeHTML(langTitle)}">${escapeHTML(badgeText)}</button>`
@@ -2800,6 +3024,10 @@ function renderAudioTrackRows(){
       if(row.collapsed){
         const unit = row.scope==='source-lanes' ? '來源' : '組';
         langLane.innerHTML=`<span class="tl-audlang-lane-summary">${escapeHTML(row.label)} · ${row.groupCount} ${unit}已摺疊（${row.channelCount} 軌）</span>`;
+      }else if(row.visibleGroupCount===0 && row.hiddenGroupCount>0){
+        const unit = row.scope==='source-lanes' ? '來源' : '組';
+        const reason = row.onlyMonitored ? '目前未監聽此語言' : '已全部隱藏';
+        langLane.innerHTML=`<span class="tl-audlang-lane-summary">${escapeHTML(row.label)} · ${row.groupCount} ${unit}（${reason}，點左側可恢復顯示，不影響配線與匯出）</span>`;
       }
       content.appendChild(langLane);
       continue;
@@ -2874,12 +3102,13 @@ function renderAudioTrackRows(){
       +(groupRowMuted?' group-muted':'')
       +(groupDimmed?' monitor-dimmed':'');
     rowEl.style.height=h+'px';
+    if(row.laneId) rowEl.dataset.audioLaneId=row.laneId;
+    if(row.langKey) rowEl.dataset.audioLangKey=row.langKey;
     if(isGroupRow){
       rowEl.style.setProperty('--grp-color', row.langColor||'#38bdf8');
       rowEl.dataset.audioTrackKind=row.kind;
       rowEl.dataset.audioGroupId=row.groupId||'';
       rowEl.dataset.audioGroupName=row.groupName||'';
-      rowEl.dataset.audioLaneId=row.laneId;
     }
     if(sourceId) rowEl.dataset.audioSourceId=sourceId;
     rowEl.dataset.audioWaveSourceIds=JSON.stringify([...new Set(row.entries.map(entry=>clipAudioSourceId(entry.source)).filter(Boolean))]);
@@ -3167,16 +3396,28 @@ function renderAtrackGutter(){
     }
     if(row.kind==='audio-lang-group'){
       const head=document.createElement('div');
-      head.className='tl-audlang-head'+(row.collapsed?' is-collapsed':'')+(row.monitored?' is-monitored':'')+(row.muted?' is-muted':'');
+      const hasHidden=row.hiddenGroupCount>0;
+      head.className='tl-audlang-head'+(row.collapsed?' is-collapsed':'')+(row.monitored?' is-monitored':'')+(row.muted?' is-muted':'')+(hasHidden?' has-hidden':'')+(row.onlyMonitored?' is-mon-only':'');
       head.style.height=row.h+'px';
       head.style.setProperty('--audlang-color',row.color||'#38bdf8');
       head.dataset.audioLangGroup=row.langKey;
       const countUnit=row.scope==='source-lanes'?'來源':'組';
+      const showManualRestoreBtn=hasHidden && (!row.onlyMonitored || row.visibleGroupCount===0);
+      const metaText=hasHidden
+        ? `${row.visibleGroupCount}/${row.groupCount}${countUnit}·${row.visibleChannelCount}軌`
+        : `${row.groupCount}${countUnit}·${row.channelCount}軌`;
+      const metaMarkup=showManualRestoreBtn
+        ? `<button type="button" class="tl-audlang-restore" aria-label="恢復顯示「${escapeHTML(row.label)}」已隱藏的 ${row.hiddenGroupCount} ${countUnit}音軌" title="目前顯示 ${row.visibleGroupCount}/${row.groupCount} ${countUnit}（已隱藏 ${row.hiddenGroupCount} ${countUnit}，不影響配線與匯出｜點擊恢復全部，右鍵可單獨勾選）">👁 ${row.visibleGroupCount}/${row.groupCount}${countUnit}</button>`
+        : `<span class="tl-audlang-meta" title="${hasHidden?`目前只顯示監聽中的 ${row.visibleGroupCount}/${row.groupCount} ${countUnit}（不影響配線與匯出）`:`共 ${row.groupCount} ${countUnit} · ${row.channelCount} 軌`}">${metaText}</span>`;
+      const monOnlyMarkup=(row.canFilterMonitored || row.onlyMonitored)
+        ? `<button type="button" class="tl-audlang-mon-only${row.onlyMonitored?' on':''}" aria-pressed="${!!row.onlyMonitored}" title="${row.onlyMonitored?`關閉「只看監聽」並顯示「${escapeHTML(row.label)}」全部 ${row.groupCount} ${countUnit}音軌`:`只顯示「${escapeHTML(row.label)}」目前亮燈監聽中（●）的音軌，隱藏其他未監聽音軌（不影響配線與匯出）`}">只看監聽</button>`
+        : '';
       head.innerHTML=
         `<button type="button" class="tl-audlang-toggle" title="${row.collapsed?'展開':'摺疊'}「${escapeHTML(row.label)}」音軌分組" aria-expanded="${!row.collapsed}">${row.collapsed?'▸':'▾'}</button>`+
         `<span class="tl-audlang-dot" style="background:${row.color||'#38bdf8'}" aria-hidden="true"></span>`+
-        `<span class="tl-audlang-name" title="${escapeHTML(row.label)}（${row.groupCount} ${countUnit} · ${row.channelCount} 軌）">${escapeHTML(row.label)}</span>`+
-        `<span class="tl-audlang-meta">${row.groupCount}${countUnit}·${row.channelCount}軌</span>`;
+        `<span class="tl-audlang-name" title="${escapeHTML(row.label)}（顯示 ${row.visibleGroupCount}/${row.groupCount} ${countUnit} · 右鍵可勾選個別音軌顯示或切換只看監聽）">${escapeHTML(row.label)}</span>`+
+        metaMarkup+
+        monOnlyMarkup;
       const toggleCollapse=()=>{
         if(!State.audioLanguageCollapsed || typeof State.audioLanguageCollapsed!=='object') State.audioLanguageCollapsed={};
         if(State.audioLanguageCollapsed[row.langKey]) delete State.audioLanguageCollapsed[row.langKey];
@@ -3184,6 +3425,49 @@ function renderAtrackGutter(){
         drawTimeline();
       };
       head.querySelector('.tl-audlang-toggle').onclick=ev=>{ ev.stopPropagation(); toggleCollapse(); };
+      head.querySelector('.tl-audlang-restore')?.addEventListener('click',ev=>{
+        ev.preventDefault();
+        ev.stopPropagation();
+        restoreHiddenAudioLanes(row.langKey, row.label);
+      });
+      head.querySelector('.tl-audlang-mon-only')?.addEventListener('click',ev=>{
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggleAudioLangOnlyMonitored(row.langKey, row.label);
+      });
+      head.addEventListener('contextmenu',ev=>{
+        ev.preventDefault();
+        ev.stopPropagation();
+        const menuItems=[
+          { label:`🔊 ${row.label}（顯示 ${row.visibleGroupCount}/${row.groupCount} ${countUnit}）`, disabled:true },
+        ];
+        if(row.canFilterMonitored || row.onlyMonitored){
+          menuItems.push({
+            label:'🎧 只看監聽中音軌（跟隨 ●）',
+            checked:!!row.onlyMonitored,
+            act:()=>toggleAudioLangOnlyMonitored(row.langKey, row.label),
+          });
+        }
+        if(Array.isArray(row.itemSummaries) && row.itemSummaries.length){
+          menuItems.push({ sep:true });
+          for(const it of row.itemSummaries){
+            const suffix=[it.detail, it.isMonitored?'監聽中':''].filter(Boolean).join(' · ');
+            menuItems.push({
+              label:`${it.label}${suffix?`（${suffix}）`:''}`,
+              checked:!!it.isVisible,
+              act:()=>toggleTimelineAudioLaneHidden(it.laneId, { bucketKey: row.langKey }),
+            });
+          }
+        }
+        if(row.hiddenGroupCount>0 || row.onlyMonitored){
+          menuItems.push({ sep:true });
+          menuItems.push({
+            label:`👁 恢復顯示全部（${row.groupCount} ${countUnit}）`,
+            act:()=>restoreHiddenAudioLanes(row.langKey, row.label),
+          });
+        }
+        showCtx(ev.clientX, ev.clientY, menuItems);
+      });
       head.addEventListener('click',ev=>{
         if(ev.target.closest('button')) return;
         toggleCollapse();
@@ -3311,6 +3595,7 @@ function renderAtrackGutter(){
       g.dataset.audioGroupId=row.groupId||'';
       g.dataset.audioGroupName=row.groupName||'';
       g.dataset.audioLaneId=row.laneId;
+      if(row.langKey) g.dataset.audioLangKey=row.langKey;
       if(row.sourceId) g.dataset.audioSourceId=row.sourceId;
       g.dataset.audioWaveSourceIds=JSON.stringify([...new Set(row.entries.map(entry=>clipAudioSourceId(entry.source)).filter(Boolean))]);
       g.dataset.audioKind=row.external?'external':'clip';
@@ -3343,6 +3628,7 @@ function renderAtrackGutter(){
           monBtn+
           `<span class="aggrp-name" title="${escapeHTML(row.groupName)}${row.rangeText?` (${escapeHTML(row.rangeText)})`:''}${row.sourceFullName?`\n來源：${escapeHTML(row.sourceFullName)}`:''}">${escapeHTML(row.groupName)}</span>`+
           (allSourcesMuted ? `<button type="button" class="audio-clip-mute aggrp-src-unmute on" aria-pressed="true" title="來源素材目前為靜音，點擊開啟此軌聲音">🔇</button>` : '')+
+          `<button type="button" class="aggrp-eye" aria-label="在時間軸隱藏「${escapeHTML(row.groupName)}」" title="在時間軸隱藏「${escapeHTML(row.groupName)}」（不影響配線與匯出；點上方分組標題列即可恢復）">👁</button>`+
           (row.source ? `<button type="button" class="alock aggrp-lock${isSourceLocked?' locked':''}" aria-pressed="${isSourceLocked}" title="${isSourceLocked?'解鎖此音訊軌':'鎖定此音訊軌'}">${isSourceLocked?'🔒':'🔓'}</button>` : '')+
         `</div>`+
         `<div class="aggrp-sub">`+
@@ -3350,6 +3636,13 @@ function renderAtrackGutter(){
           `<span class="aggrp-meta" title="${escapeHTML(subMetaTitle)}">${escapeHTML(subMeta)}</span>`+
           `<button type="button" class="audio-config-btn ${row.source?'is-source':'is-project'}" title="${row.source?'編輯素材音訊編組與配線':'開啟專案音訊與多語輸出設定'}">配置</button>`+
         `</div>`;
+
+      g.querySelector('.aggrp-eye')?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
+      g.querySelector('.aggrp-eye')?.addEventListener('click',ev=>{
+        ev.preventDefault();
+        ev.stopPropagation();
+        hideTimelineAudioLane(row.laneId, row.groupName);
+      });
 
       g.querySelector('.aggrp-src-unmute')?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
       g.querySelector('.aggrp-src-unmute')?.addEventListener('click',ev=>{
@@ -3430,7 +3723,7 @@ function renderAtrackGutter(){
       }
 
       g.addEventListener('click', ev => {
-        if (ev.target.closest('.aggrp-mon-dot,.aggrp-btn,.audio-config-btn,.audio-expand-btn,.aggrp-lock,.aggrp-src-unmute')) return;
+        if (ev.target.closest('.aggrp-mon-dot,.aggrp-btn,.audio-config-btn,.audio-expand-btn,.aggrp-lock,.aggrp-eye,.aggrp-src-unmute')) return;
         setSelection({ kind: 'audio', ids: [] });
         focusTrackKind('audio', row.laneId);
         refreshSelectionUI();
@@ -3479,6 +3772,8 @@ function renderAtrackGutter(){
     g.className='agtrack has-vocal-control is-source-audio'+(row.inLangGroup?' in-audlang':'')+(row.external?' external-audio-gutter':'')+(muted?' muted':'')+(selected?' selected':'')+(isLocked?' locked':'');
     g.style.height=row.h+'px';
     g.dataset.audioSourceId=row.sourceId;
+    g.dataset.audioLaneId=row.laneId||row.sourceId;
+    if(row.langKey) g.dataset.audioLangKey=row.langKey;
     g.dataset.audioWaveSourceIds=JSON.stringify([...new Set(laneSources.map(item=>clipAudioSourceId(item)).filter(Boolean))]);
     g.dataset.audioAssetId=row.external?(source.id||source.audioSourceId||source.audioSrc||''):'';
     g.dataset.audioKind=row.external?'external':'clip';
@@ -3496,7 +3791,14 @@ function renderAtrackGutter(){
       muteButtonMarkup(muted,row.external?'音檔':'影音素材')+
       `<span class="agsrc-head"><span class="aname" title="${escapeHTML(row.label)}">${escapeHTML(shownName)}</span>${statusPill}</span>`+
       `<span class="audio-wave-controls"><span class="audio-clip-route"></span><button type="button" class="audio-config-btn is-source" title="編輯素材音訊編組與配線（例：1–2 為 2.0FM、5–10 為 5.1FM）">配置</button></span>`+
+      `<button type="button" class="agsrc-eye" aria-label="在時間軸隱藏「${escapeHTML(row.label)}」" title="在時間軸隱藏此音軌（不影響配線與匯出；點分組標題列或右鍵選單可恢復）">👁</button>`+
       `<button class="alock${isLocked?' locked':''}" title="${isLocked?'解鎖此軌':'鎖定此軌'}">${isLocked?'🔒':'🔓'}</button>`;
+    g.querySelector('.agsrc-eye')?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
+    g.querySelector('.agsrc-eye')?.addEventListener('click',ev=>{
+      ev.preventDefault();
+      ev.stopPropagation();
+      hideTimelineAudioLane(row.laneId||row.sourceId, shownName);
+    });
     g.querySelector('.audio-expand-btn')?.addEventListener('click',ev=>{
       ev.preventDefault(); ev.stopPropagation();
       if(_expandedAudioLanes.has(row.laneId)) _expandedAudioLanes.delete(row.laneId);
@@ -3509,7 +3811,7 @@ function renderAtrackGutter(){
       openAudioRoutingForSource(source);
     });
     g.addEventListener('click', ev => {
-      if (ev.target.closest('.audio-clip-mute,.audio-config-btn,.alock,.audio-expand-btn')) return;
+      if (ev.target.closest('.audio-clip-mute,.audio-config-btn,.alock,.agsrc-eye,.audio-expand-btn')) return;
       setSelection({ kind: 'audio', ids: [] });
       focusTrackKind('audio', row.sourceId);
       refreshSelectionUI();
@@ -4941,9 +5243,24 @@ export function toggleVideoTracks() {
 }
 
 export function toggleAllVisibility() {
+  const hasHiddenAudio = Object.keys(State.audioHiddenLanes || {}).length > 0
+    || Object.keys(State.audioOnlyMonitoredByLang || {}).length > 0;
+  if (currentTrackFilter() === 'audio') {
+    if (hasHiddenAudio) {
+      State.audioHiddenLanes = {};
+      State.audioOnlyMonitoredByLang = {};
+      drawTimeline();
+      showToast('已恢復顯示全部音軌');
+    }
+    return;
+  }
   const anyVis = State.tracks.some(t => t.visible !== false) || State.videoTracks.some(t => t.visible !== false);
   State.tracks.forEach(t => t.visible = !anyVis);
   State.videoTracks.forEach(t => t.visible = !anyVis);
+  if (anyVis === false && hasHiddenAudio) {
+    State.audioHiddenLanes = {};
+    State.audioOnlyMonitoredByLang = {};
+  }
   recordHistory(anyVis ? '隱藏全部軌道' : '顯示全部軌道');
   Media.syncVideoTrackVisibility?.();
   drawTimeline(); emit('render:videoSub'); refreshMpvSubs();

@@ -841,9 +841,11 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       : '';
     const trackOpts = allTracks.map((t, tkIdx) => {
       const resolved = resolveSubtitleTrackMeta(t);
-      const lang = resolved.audioLanguage && resolved.subtitleLanguage && resolved.audioLanguage !== resolved.subtitleLanguage
-        ? ` [${subtitleLanguageLabel(resolved.subtitleLanguage)}/${audioLanguageLabel(resolved.audioLanguage)}音]`
-        : (t?.language ? ` [${subtitleLanguageLabel(t.language)}]` : '');
+      const subLbl = resolved.subtitleLanguage ? subtitleLanguageLabel(resolved.subtitleLanguage) : '';
+      const audLbl = resolved.audioLanguage ? audioLanguageLabel(resolved.audioLanguage) : '';
+      const lang = subLbl && audLbl
+        ? ` [${subLbl}/${audLbl}]`
+        : ((subLbl || audLbl) ? ` [${subLbl || audLbl}]` : '');
       return `<option value="track:${tkIdx}" ${subSelVal === `track:${tkIdx}` ? 'selected' : ''}>僅燒錄：${escapeHTML(t?.name || `軌道 ${tkIdx + 1}`)}${escapeHTML(lang)}</option>`;
     }).join('');
     const multiPickOptHtml = allTracks.length > 1

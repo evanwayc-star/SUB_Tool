@@ -556,6 +556,8 @@ const State = {
   timelineAudioSplitH: null, // 使用者手動拖曳音軌／字幕分界線的高度（px；null 為自動配置）
   subtitleGroupCollapsed: {}, // 字幕語言分組在時間軸是否摺疊：{ 'subgrp:CH_國語': true }
   audioLanguageCollapsed: {}, // 音軌發音語言分組在時間軸／混音器是否摺疊：{ 'lang:eng': true }
+  audioHiddenLanes: {}, // 時間軸手動隱藏的音軌列：{ 'group:out2': true }（純檢視，不影響配線與匯出）
+  audioOnlyMonitoredByLang: {}, // 音軌語言分組「只看監聽」模式：{ 'lang:eng': true }（純檢視，自動跟隨監聽）
   audioExpanded: {},    // 音訊軌（每音源一列）是否展開成各聲道控制列：{ srcId: true }
   audioProject: _emptyAudioProject(), // 專案音訊 bus / 來源路由 / 匯出 stream（不存 Media runtime）
   performanceMode: 'auto', // 'auto' | 'balanced' | 'low-spec'

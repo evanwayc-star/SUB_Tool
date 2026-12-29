@@ -226,6 +226,8 @@ export function syncActiveSequenceRecord({ includeHistory = true } = {}) {
     listTrack: State.listTrack || 0,
     subtitleGroupCollapsed: structuredClone(State.subtitleGroupCollapsed || {}),
     audioLanguageCollapsed: structuredClone(State.audioLanguageCollapsed || {}),
+    audioHiddenLanes: structuredClone(State.audioHiddenLanes || {}),
+    audioOnlyMonitoredByLang: structuredClone(State.audioOnlyMonitoredByLang || {}),
   };
   if (includeHistory) {
     active.history = {
@@ -623,6 +625,8 @@ function applySequenceSnapshotToLiveState(targetSeq, targetTime, { onSwitched = 
   State.timelineTrackFilter = view.trackFilter || 'all';
   State.subtitleGroupCollapsed = structuredClone(view.subtitleGroupCollapsed || {});
   State.audioLanguageCollapsed = structuredClone(view.audioLanguageCollapsed || {});
+  State.audioHiddenLanes = structuredClone(view.audioHiddenLanes || {});
+  State.audioOnlyMonitoredByLang = structuredClone(view.audioOnlyMonitoredByLang || {});
   if (Number.isFinite(view.pxPerSec) && view.pxPerSec > 0) State.pxPerSec = view.pxPerSec;
 
   const nextListTrack = State.trackCount === 0
@@ -763,6 +767,8 @@ export function createTimelineSequence({
       listTrack: 0,
       subtitleGroupCollapsed: {},
       audioLanguageCollapsed: {},
+      audioHiddenLanes: {},
+      audioOnlyMonitoredByLang: {},
     },
   };
   State.timelineSequences.push(newSeq);
@@ -1048,7 +1054,7 @@ export function restoreProjectSequences(parsedSequences, activeSequenceId) {
     name: String(item.name || (idx === 0 ? DEFAULT_SEQUENCE_NAME : `序列 ${idx + 1}`)).trim().slice(0, 48) || `序列 ${idx + 1}`,
     snapshot: item.snapshot,
     history: null,
-    view: null,
+    view: item.view ? structuredClone(item.view) : null,
   }));
   const active = restored.find(s => s.id === activeSequenceId) || restored[0];
   State.timelineSequences = restored;

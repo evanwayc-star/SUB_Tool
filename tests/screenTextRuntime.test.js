@@ -63,9 +63,9 @@ describe('畫面文字辨識 Rust/VLM 原生工作', () => {
       error:'HTTP 429', metrics:{windows:3, newRequests:2}});
   });
 
-  it('跨程序缺省請求使用旗艦1920及每秒10張，私有遷移記號不傳入原生程式', async () => {
+  it('跨程序雲端缺省請求使用旗艦1920及每秒10張，私有遷移記號不傳入原生程式', async () => {
     const { runtime, child, message } = fixture();
-    const pending = runtime.recognize(sender(), { path:request().path, start:2, end:6, requestId:'defaults', qualityDefaultsVersion:1 });
+    const pending = runtime.recognize(sender(), { path:request().path, start:2, end:6, requestId:'defaults', provider:'openai', qualityDefaultsVersion:1 });
     await Promise.resolve();
     const input = JSON.parse(child.stdin.read().toString());
     expect(input).toMatchObject({ provider:'openai', model:'gpt-5.4', frameWidth:1920, samplesPerSecond:10, smartAccuracy:true });

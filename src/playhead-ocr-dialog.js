@@ -24,18 +24,16 @@ const CLOUD_API_KEY_LINKS = Object.freeze({
   gemini: Object.freeze({ label: '取得 Google 免費 API Key ↗', url: 'https://aistudio.google.com/app/apikey' }),
 });
 const LOCAL_MODEL_LABELS = Object.freeze({
-  auto: '自動（PP-OCRv5＋Tesseract 備援）',
-  'ppocr-v5-gpu': 'PP-OCRv5 + OpenCV 視覺增強（GPU 加速）',
+  'ppocr-v5-gpu': 'PP-OCRv5 + OpenCV 視覺增強（預設・GPU 加速）',
   'ppocr-v5-server': 'PP-OCRv5 Server 高精度版（GPU 加速・165 MB）',
   'ppocr-v5-fast': 'PP-OCRv5 極速單通（GPU 加速）',
-  tesseract: '僅 Tesseract 本機多語',
 });
 
 // Repeated captures in the same editing session usually share language, engine, model, and subtitle style.
 let lastLanguages = [], lastWhiteSubtitles = false;
 let lastProvider = 'local';
 const lastModels = {
-  local: 'auto',
+  local: SCREEN_TEXT_DEFAULT_MODELS.local,
   'hybrid-gemini': SCREEN_TEXT_DEFAULT_MODELS['hybrid-gemini'],
   'hybrid-openai': SCREEN_TEXT_DEFAULT_MODELS['hybrid-openai'],
   openai: SCREEN_TEXT_DEFAULT_MODELS.openai,
@@ -159,7 +157,9 @@ export async function openPlayheadOcr() {
     if (isLocal) {
       modelSel.innerHTML = FRAME_TEXT_LOCAL_MODELS.map(name =>
         `<option value="${name}">${LOCAL_MODEL_LABELS[name] || name}</option>`).join('');
-      modelSel.value = FRAME_TEXT_LOCAL_MODELS.includes(lastModels.local) ? lastModels.local : 'auto';
+      modelSel.value = FRAME_TEXT_LOCAL_MODELS.includes(lastModels.local)
+        ? lastModels.local
+        : SCREEN_TEXT_DEFAULT_MODELS.local;
     } else {
       const presets = SCREEN_TEXT_MODELS[prov] || SCREEN_TEXT_MODELS.openai;
       modelSel.innerHTML = presets.map(name =>

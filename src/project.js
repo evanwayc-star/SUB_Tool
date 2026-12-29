@@ -392,10 +392,16 @@ function _buildProjectData({snapshot=null,workspace=null}={}){
         const srcSnap = (seq.id === State.activeSequenceId || !seq.snapshot)
           ? { ...committed, vtracksCollapsed: !!State.vtracksCollapsed }
           : seq.snapshot;
+        const seqHidden = seq.id === State.activeSequenceId ? State.audioHiddenLanes : seq.view?.audioHiddenLanes;
+        const seqMonOnly = seq.id === State.activeSequenceId ? State.audioOnlyMonitoredByLang : seq.view?.audioOnlyMonitoredByLang;
+        const cleanSeqHidden = _cleanViewBoolMap(seqHidden);
+        const cleanSeqMonOnly = _cleanViewBoolMap(seqMonOnly);
         return {
           id: seq.id,
           name: seq.name || DEFAULT_SEQUENCE_NAME,
           ...serializeSequenceFields(srcSnap),
+          ...(Object.keys(cleanSeqHidden).length ? { audioHiddenLanes: cleanSeqHidden } : {}),
+          ...(Object.keys(cleanSeqMonOnly).length ? { audioOnlyMonitoredByLang: cleanSeqMonOnly } : {}),
         };
       }),
     };
@@ -432,6 +438,8 @@ function _buildProjectData({snapshot=null,workspace=null}={}){
     cues:committed.cues.map(c=>({start:c.start,end:c.end,text:c.text,track:(c.track||0)+1,timed:c.timed!==false,
       recognition:normalizeRecognitionEvidence(c.recognition),
       ...(c.style&&Object.keys(c.style).length?{style:c.style}:{})})), // v4.23 逐句樣式覆蓋（有才存）
+    ...(Object.keys(_cleanViewBoolMap(State.audioHiddenLanes)).length ? { audioHiddenLanes: _cleanViewBoolMap(State.audioHiddenLanes) } : {}),
+    ...(Object.keys(_cleanViewBoolMap(State.audioOnlyMonitoredByLang)).length ? { audioOnlyMonitoredByLang: _cleanViewBoolMap(State.audioOnlyMonitoredByLang) } : {}),
     ...(multiSequencesPayload || {}),
     usedPresets,
     ...projectHeader
@@ -628,6 +636,9 @@ function resetProject(){
   resetTimelineSequences();
   State.timelineAudioSplitH=null;
   State.subtitleGroupCollapsed={};
+  State.audioLanguageCollapsed={};
+  State.audioHiddenLanes={};
+  State.audioOnlyMonitoredByLang={};
   State.projectCanvas=null;
   State.recognitionTerms=[];
   State.sceneCuts=[];
@@ -643,6 +654,15 @@ function resetProject(){
 // clip.fps 是母素材來源影格率，瀏覽器會在播放後非同步偵測，並非使用者
 // 修改專案格網。保留實測值供播放器及手動存檔，但不讓測量本身產生 dirty。
 // 未儲存判斷與等待 picker 時的丟棄同意使用相同投影，避免兩處規則分歧。
+function _cleanViewBoolMap(raw){
+  if(!raw || typeof raw!=='object' || Array.isArray(raw)) return {};
+  const out={};
+  for(const [k,v] of Object.entries(raw)){
+    const key=typeof k==='string'?k.trim():'';
+    if(key && key.length<=160 && v===true) out[key]=true;
+  }
+  return out;
+}
 function _clipContent({fps,...clip}){ return clip; }
 function _streamContent(stream){
   if(!stream || typeof stream!=='object' || Array.isArray(stream)) return stream;
@@ -686,13 +706,15 @@ function _projectContentString(data){
       tracks:_t, cues:_c, clips:_cl, videoTracks:_vt, audioProject:_ap,
       externalAudioSources:_ea, notes:_n, sceneCuts:_sc, exportIn:_ei, exportOut:_eo,
       duration:_dur, trackCount:_tc, videoTrackCount:_vtc, activeSequenceId:_asid,
+      audioHiddenLanes:_ahl, audioOnlyMonitoredByLang:_aom,
       ...projectWide
     }=data;
     return JSON.stringify({...projectWide,sequences,playhead:0,pxPerSec:0,vtracksCollapsed:false});
   }
   const clips=Array.isArray(data.clips)?data.clips.map(_clipContent):data.clips;
   const audioProject=_audioProjectContent(data.audioProject);
-  return JSON.stringify({...data,clips,...(data.audioProject!==undefined?{audioProject}:{}),playhead:0,pxPerSec:0,vtracksCollapsed:false});
+  const {audioHiddenLanes:_ahl,audioOnlyMonitoredByLang:_aom,...restData}=data;
+  return JSON.stringify({...restData,clips,...(data.audioProject!==undefined?{audioProject}:{}),playhead:0,pxPerSec:0,vtracksCollapsed:false});
 }
 
 // 開啟同意要涵蓋選檔後的 FileReader、字型與素材查詢，直到真正取代 State。
@@ -1150,6 +1172,9 @@ const Project = {
     State.timelineLangTab='';
     State.timelineAudioSplitH=null;
     State.subtitleGroupCollapsed={};
+    State.audioLanguageCollapsed={};
+    State.audioHiddenLanes=_cleanViewBoolMap(data.audioHiddenLanes);
+    State.audioOnlyMonitoredByLang=_cleanViewBoolMap(data.audioOnlyMonitoredByLang);
     const pendingClips = (Array.isArray(data.clips) && data.clips.length) ? data.clips.map(raw=>{
       const clip=(raw&&typeof raw==='object')?{...raw}:{};
       // audioSrc 是 v4.35 runtime 名稱；v3 專案檔改存 audioSourceId，讀舊資料時保留相同來源識別。
@@ -1222,6 +1247,12 @@ const Project = {
             exportOut: rawSeq.exportOut != null ? rawSeq.exportOut : null,
             vtracksCollapsed: rawSeq.vtracksCollapsed === true,
           },
+          ...((rawSeq.audioHiddenLanes || rawSeq.audioOnlyMonitoredByLang) ? {
+            view: {
+              audioHiddenLanes: _cleanViewBoolMap(rawSeq.audioHiddenLanes),
+              audioOnlyMonitoredByLang: _cleanViewBoolMap(rawSeq.audioOnlyMonitoredByLang),
+            },
+          } : {}),
         };
       });
       restoreProjectSequences(parsedSeqs, data.activeSequenceId);
