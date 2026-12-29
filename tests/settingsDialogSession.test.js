@@ -66,19 +66,37 @@ describe('快捷鍵設定視窗的匯入工作歸屬', () => {
     expect(document.getElementById('settingsModal')).toBeNull();
   });
 
-  it('Tab 和 Shift+Tab 不移動錄製焦點或改寫快捷鍵草稿', async () => {
+  it('在設定錄製欄按 Tab / Shift+Tab 不會觸發瀏覽器移焦，可直接錄製為快捷鍵並檢查衝突', async () => {
+    State.keymap = {
+      toggle_play_pause: [{ key: ' ' }],
+      next_subtitle_track: [{ key: 'tab' }],
+    };
+    State.defaultKeymap = structuredClone(State.keymap);
     showSettingsModal();
-    const input = document.getElementById('settings-input-toggle_play_pause-0');
-    input.focus();
-    for (const shiftKey of [false, true]) {
-      const event = new KeyboardEvent('keydown', {key:'Tab',shiftKey,bubbles:true,cancelable:true});
-      input.dispatchEvent(event);
-      expect(event.defaultPrevented).toBe(true);
-      expect(document.activeElement).toBe(input);
-      expect(input.value).toBe('Space');
-    }
+
+    // Tab 已被「依序切換至下一條字幕軌道」佔用時，按 Tab 不移焦且提示衝突、保留原 Space
+    const playInput = document.getElementById('settings-input-toggle_play_pause-0');
+    playInput.focus();
+    const conflictEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    playInput.dispatchEvent(conflictEv);
+    expect(conflictEv.defaultPrevented).toBe(true);
+    expect(playInput.value).toBe('Space');
+    expect(document.getElementById('settingsError').textContent).toContain('依序切換至下一條字幕軌道');
+
+    // 在「依序切換至下一條字幕軌道」先改綁 F6，再改綁回 Shift+Tab 並儲存
+    const trackInput = document.getElementById('settings-input-next_subtitle_track-0');
+    trackInput.focus();
+    trackInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'F6', code: 'F6', bubbles: true, cancelable: true }));
+    expect(trackInput.value).toBe('F6');
+
+    trackInput.focus();
+    const shiftTabEv = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
+    trackInput.dispatchEvent(shiftTabEv);
+    expect(shiftTabEv.defaultPrevented).toBe(true);
+    expect(trackInput.value).toBe('Shift + Tab');
+
     await document.getElementById('settingsSaveBtn').onclick();
-    expect(State.keymap.toggle_play_pause).toEqual([{key:' '}]);
+    expect(State.keymap.next_subtitle_track).toEqual([{ key: 'tab', shift: true }]);
   });
 
   it('錄製時 Enter 結束這次錄製，既有快捷鍵與設定草稿都保留', () => {

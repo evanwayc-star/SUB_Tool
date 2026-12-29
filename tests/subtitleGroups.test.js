@@ -173,10 +173,16 @@ describe('時間軸字幕分組渲染、摺疊、只看此組與混音器監聽�
     expect(heads).toHaveLength(3);
     expect(heads.map(h => h.querySelector('.tl-subgrp-name').textContent)).toEqual(['CH_國語', 'CH_英語', 'EN_英語']);
     expect(heads.map(h => h.querySelector('.tl-subgrp-meta').textContent)).toEqual(['6軌·國語', '6軌·英語', '6軌·英語']);
-    const trackBadges = [...document.querySelectorAll('#tlGutterTracks .tl-gtrack .glang')].map(b => b.textContent);
-    expect(trackBadges[0]).toBe('繁中/國語');
-    expect(trackBadges[6]).toBe('繁中/英語');
-    expect(trackBadges[12]).toBe('英文/英語');
+    const trackBadges = [...document.querySelectorAll('#tlGutterTracks .tl-gtrack .glang')];
+    expect(trackBadges[0].textContent).toBe('繁中/國語');
+    expect(trackBadges[0].style.getPropertyValue('--sub-color')).toBe('#f59e0b');
+    expect(trackBadges[0].style.getPropertyValue('--aud-color')).toBe('#f59e0b');
+    expect(trackBadges[6].textContent).toBe('繁中/英語');
+    expect(trackBadges[6].style.getPropertyValue('--sub-color')).toBe('#f59e0b');
+    expect(trackBadges[6].style.getPropertyValue('--aud-color')).toBe('#38bdf8');
+    expect(trackBadges[12].textContent).toBe('英文/英語');
+    expect(trackBadges[12].style.getPropertyValue('--sub-color')).toBe('#38bdf8');
+    expect(trackBadges[12].style.getPropertyValue('--aud-color')).toBe('#38bdf8');
     expect(document.querySelectorAll('#tlGutterTracks .tl-gtrack')).toHaveLength(18);
     expect(document.querySelectorAll('#tlTracks .cue-block')).toHaveLength(3);
 

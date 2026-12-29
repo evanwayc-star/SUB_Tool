@@ -9,7 +9,10 @@
 import { $, sublist } from './dom.js';
 import { subtitleListViewport } from './subtitle-list-viewport.js';
 import { State, isSel, trackVisible, cueSuffix, cuesHistorySuffix, setSelection, deselect, pruneSelection } from './state.js';
-import { hasActiveSubtitleTrackInWorkspace, visibleSubtitleTrackIndicesInTab } from './subtitle-groups.js';
+import { hasActiveSubtitleTrackInWorkspace, resolveSubtitleTrackMeta, visibleSubtitleTrackIndicesInTab } from './subtitle-groups.js';
+import audioGroups from '../shared/audio-groups.cjs';
+
+const { audioLanguageInfo, audioLanguageLabel, subtitleLanguageLabel } = audioGroups;
 import { escapeHTML, escapeHTMLWithSpaces } from './util.js';
 import { getSubtitleDictionaryMatcher } from './subtitle-dictionary-dialog.js';
 import { secToEncore, snapTimeToFrame } from './time.js';
@@ -310,16 +313,44 @@ function captureInlineTimeEdit(cue,track,row){
     && State.fps===fps && State.dropFrame===dropFrame;
 }
 
+function subtitleTrackLangPairParts(track){
+  if(!track) return null;
+  const resolved = resolveSubtitleTrackMeta(track);
+  const subCode = resolved.subtitleLanguage || '';
+  const audCode = resolved.audioLanguage || '';
+  const subLabel = subCode ? subtitleLanguageLabel(subCode) : '';
+  const audLabel = audCode ? audioLanguageLabel(audCode) : '';
+  if(!subLabel && !audLabel) return null;
+  return {
+    subLabel,
+    subColor: subCode ? (audioLanguageInfo(subCode)?.color || '#94a3b8') : '',
+    audLabel,
+    audColor: audCode ? (audioLanguageInfo(audCode)?.color || '#94a3b8') : '',
+  };
+}
+
 function formatSubSelectionHTML(){
   if(!State.selectedIds || !State.selectedIds.length) return '';
   const pc = State.cues.find(x => x.id === State.selectedId);
   let extra = '';
   if(pc){
     const tk = pc.track || 0;
-    const tkName = State.tracks[tk]?.name || ('軌道 ' + (tk + 1));
+    const track = State.tracks[tk];
+    const tkName = track?.name || ('軌道 ' + (tk + 1));
+    const parts = subtitleTrackLangPairParts(track);
     const tkCues = State.cues.filter(c => (c.track || 0) === tk);
     const cueIdx = tkCues.indexOf(pc) + 1;
-    extra = ` · <span class="sel-track-name">[${escapeHTML(tkName)}]</span> - <span class="sel-cue-idx">#${cueIdx}</span>`;
+    let langPart = '';
+    if(parts){
+      if(parts.subLabel && parts.audLabel){
+        langPart = ` - <span class="sel-track-lang"><span class="sel-lang-part sel-lang-sub" style="--lang-color:${parts.subColor}">${escapeHTML(parts.subLabel)}</span><span class="sel-lang-sep"> / </span><span class="sel-lang-part sel-lang-aud" style="--lang-color:${parts.audColor}">${escapeHTML(parts.audLabel)}</span></span>`;
+      }else{
+        const lbl = parts.subLabel || parts.audLabel;
+        const col = parts.subLabel ? parts.subColor : parts.audColor;
+        langPart = ` - <span class="sel-track-lang"><span class="sel-lang-part" style="--lang-color:${col}">${escapeHTML(lbl)}</span></span>`;
+      }
+    }
+    extra = ` · <span class="sel-track-name">[${escapeHTML(tkName)}]</span>${langPart} - <span class="sel-cue-idx">#${cueIdx}</span>`;
   }
   return `已選取 ${State.selectedIds.length} 句${extra}`;
 }
@@ -330,10 +361,16 @@ function formatSubSelectionText(){
   let extra = '';
   if(pc){
     const tk = pc.track || 0;
-    const tkName = State.tracks[tk]?.name || ('軌道 ' + (tk + 1));
+    const track = State.tracks[tk];
+    const tkName = track?.name || ('軌道 ' + (tk + 1));
+    const parts = subtitleTrackLangPairParts(track);
     const tkCues = State.cues.filter(c => (c.track || 0) === tk);
     const cueIdx = tkCues.indexOf(pc) + 1;
-    extra = ` · [${tkName}] - #${cueIdx}`;
+    const langPair = parts
+      ? (parts.subLabel && parts.audLabel ? `${parts.subLabel} / ${parts.audLabel}` : (parts.subLabel || parts.audLabel))
+      : '';
+    const langPart = langPair ? ` - ${langPair}` : '';
+    extra = ` · [${tkName}]${langPart} - #${cueIdx}`;
   }
   return `已選取 ${State.selectedIds.length} 句${extra}`;
 }

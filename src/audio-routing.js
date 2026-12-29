@@ -18,7 +18,7 @@ import { deliveryPresetAudioProblem, normalizeDeliveryPresetAudio } from '../sha
 import { openModal, closeModal, showToast } from './ui.js';
 import { requestConfirmation } from './confirmation-dialog.js';
 import { isTextEntry } from './dom.js';
-import { LAYOUTS, MAX_AUDIO_BUSES, DELIVERY_PRESETS, layoutWidth, AudioRoutingModel, hasProtectedOtherAudioSources, resizeProjectAudioBuses, findLockedBusesInReduction } from './audio-routing-engine.js';
+import { LAYOUTS, MAX_AUDIO_BUSES, layoutWidth, AudioRoutingModel, hasProtectedOtherAudioSources, resizeProjectAudioBuses, findLockedBusesInReduction } from './audio-routing-engine.js';
 import { renameStreamForDownmix } from './export-job-engine.js';
 import audioGroups from '../shared/audio-groups.cjs';
 
@@ -2160,50 +2160,6 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
   }else{
     rows=`<tr><td colspan="${colSpan}" class="audio-route-empty">尚無可輸出的專案音訊軌。</td></tr>`;
   }
-  const previousPresets=activeRoutingModal?.editor===editor && document.querySelector('.audio-output-presets');
-  const presetsOpen=previousPresets
-    ? previousPresets.open
-    : (delivery && !showDeliveryLangOrderBar && !(window.matchMedia?.('(max-width:620px), (max-height:760px)')?.matches));
-  const matchesPreset = preset => preset.streams.length === streams.length
-    && preset.streams.every((spec, idx) => {
-      const cur = streams[idx];
-      if (!cur || cur.layout !== spec.layout) return false;
-      if (spec.role) {
-        const curRole = normalizeGroupRole(cur.role, cur.layout, cur.name, cur.disposition);
-        if (curRole !== spec.role) return false;
-      }
-      return true;
-    });
-  const allMonoActive = streams.length === p.buses.length && streams.length > 0 && streams.every(s => s.layout === 'mono');
-  const presetBtn = preset => {
-    let cls = 'audio-delivery-preset';
-    if(preset.id === '6-downmix-20') cls += ' preset-downmix';
-    else if(preset.label.includes('ME')) cls += ' preset-me';
-    else if(preset.label.includes('雙語') || preset.label.includes('多語')) cls += ' preset-bi';
-    const isActive = matchesPreset(preset);
-    if(isActive) cls += ' is-active';
-    return `<button class="${cls}" type="button" data-preset="${preset.id}" aria-pressed="${isActive}" title="${escapeHTML(preset.streams.map(stream=>stream.name).join(' + '))}">${escapeHTML(preset.label)}</button>`;
-  };
-  const presetById = id => DELIVERY_PRESETS.find(item => item.id === id);
-  const presetGroups = [
-    {
-      title: '基礎 / 2.0 / 2.1 / 無障礙',
-      extra: `<button id="audioOutputAllMono" class="${allMonoActive?'is-active':''}" type="button" aria-pressed="${allMonoActive}">全部專案音軌（Mono）</button>`,
-      ids: ['2-fm', '2-me', '3-21-fm', '4-me', '4-bi', '4-fm-hi-vin'],
-    },
-    {
-      title: '5.1 / 7.1 環繞與降混',
-      ids: ['6-fm', '6-downmix-20', '8-fm', '8-fm-rev', '8-71-fm', '10-71-20'],
-    },
-    {
-      title: '多語 / ME / 無障礙交付',
-      ids: ['6-bi-me', '10-me', '10-hi-vin', '12-bi', '16-bi', '18-bi-me'],
-    },
-  ];
-  const presetGroupsHtml = presetGroups.map(group => {
-    const btns = (group.extra || '') + group.ids.map(presetById).filter(Boolean).map(presetBtn).join('');
-    return `<div class="audio-preset-group"><span class="audio-preset-group-label">${group.title}</span><div class="audio-delivery-presets">${btns}</div></div>`;
-  }).join('');
   const downmixNote=buildDownmixNotesHtml(streams);
   const outputHelp=mp3Delivery ? '選擇單一音軌輸出 MP3（2.1 / 5.1 / 7.1 自動降混為 Stereo）。' : wavDelivery
     ? '依群組與聲道順序寫入單檔 RF64 WAV 或依群組拆檔（僅影響此輸出）。'
@@ -2228,15 +2184,6 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
       </select>`
     : '';
 
-  const placePresetsBelowTable = !mp3Delivery && (!delivery || showDeliveryLangOrderBar);
-  const presetsSummaryLabel = !delivery
-    ? '進階：套用固定配置範本（一般直接由上方素材編組定義）'
-    : showDeliveryLangOrderBar
-      ? '進階：改套用固定聲道配置範本（會覆蓋上方已選的專案語言編組）'
-      : '輸出配置範本';
-  const presetsBlockHtml=mp3Delivery
-    ? chooseMp3Stream
-    : `<details class="audio-output-presets${placePresetsBelowTable?' is-secondary':''}"${presetsOpen?' open':''}><summary>${presetsSummaryLabel}</summary><div class="audio-preset-groups">${presetGroupsHtml}</div></details>`;
   const projectAssignedChannels=!delivery ? streams.reduce((sum,s)=>sum+outputStreamChannelCount(s,false),0) : 0;
   const topControlHtml=delivery
     ? `<div id="audioOutputLiveMount">${deliveryLiveTelemetryBarHtml(p, streams, deliveryModel, {wavDelivery, mp3Delivery, hasProjectDefaults:projectDefaultStreams.length>0})}</div>`
@@ -2253,12 +2200,11 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
       ${topControlHtml}
       ${packagingHtml}
       <div id="audioLangOrderMount">${projectLangSummaryHtml}</div>
-      ${!placePresetsBelowTable ? presetsBlockHtml : ''}
+      ${mp3Delivery ? chooseMp3Stream : ''}
       <div class="audio-output-table-wrap"><table class="audio-output-table"><thead><tr><th scope="col">${streamLabel} / 角色與語言</th><th scope="col">聲道格式</th>${delivery?'':'<th scope="col">選用素材與編組</th>'}<th scope="col">${delivery?'輸出聲道 ← 專案音軌':'專案 A 軌'}</th><th scope="col">順序</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="audio-dialog-error" id="audioOutputError" role="alert" hidden></div>
       ${downmixNote}
       ${mp3Delivery ? '' : `<div class="audio-output-actions">${addFromSourceHtml}<button id="audioOutputAdd" type="button">新增${wavDelivery?' WAV 聲道群組':'空輸出音軌群組'}</button></div>`}
-      ${placePresetsBelowTable ? presetsBlockHtml : ''}
     </div>`,
     [{label:'儲存輸出設定',primary:true,enterDefault:true,act:()=>{
       const current=editor.current();
@@ -2847,20 +2793,6 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
     document.querySelectorAll('.audio-output-count-preset').forEach(button=>button.addEventListener('click',()=>{
       if(countInput) countInput.value=button.dataset.count||'';
       void applyCount(button.dataset.count);
-    }));
-    document.getElementById('audioOutputAllMono')?.addEventListener('click',()=>{
-      if(!editor.allMono()) return;
-      sessionCatalog.clear();
-      reopen({langOrder:null});
-    });
-    document.querySelectorAll('.audio-delivery-preset').forEach(button=>button.addEventListener('click',()=>{
-      const preset=DELIVERY_PRESETS.find(item=>item.id===button.dataset.preset);
-      if(!preset) return;
-      const result=editor.preset(preset);
-      if(result?.error){ showAudioDialogError(result.error,{allowBusReuse:delivery}); showToast(result.error); return; }
-      if(!result) return;
-      sessionCatalog.clear();
-      reopen({langOrder:null});
     }));
 
     // 角色切換時自動帶入對應預設格式（HI / VI-N 允許 Mono / Stereo 並存）與建議名稱

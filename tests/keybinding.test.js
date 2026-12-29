@@ -259,12 +259,12 @@ describe('兩輪比對不改變預設表的任何現行行為', () => {
 describe('匯入合併', () => {
   const defaults = { play: [{ key: ' ' }], stop: [{ key: 'k' }], newAction: [{ key: 'n' }] };
 
-  it('舊綁定略過確認鍵與焦點巡覽，保留自訂修飾鍵及刻意清空的動作', () => {
+  it('舊綁定略過單純確認鍵與保留縮放鍵，允許 Tab／Shift+Tab、自訂修飾鍵及刻意清空的動作', () => {
     const {keymap} = mergeImportedKeymap(defaults, {
-      play:[{key:' '},{key:'Enter'},{code:'NumpadEnter'},{key:'Enter',ctrl:true}],
+      play:[{key:' '},{key:'Enter'},{code:'NumpadEnter'},{key:'Enter',ctrl:true},{key:'=',ctrl:true}],
       stop:[{code:'Enter'},{key:'Tab',shift:true}], newAction:[],
     });
-    expect(keymap).toEqual({play:[{key:' '},{key:'enter',ctrl:true}],stop:[],newAction:[]});
+    expect(keymap).toEqual({play:[{key:' '},{key:'enter',ctrl:true}],stop:[{key:'tab',shift:true}],newAction:[]});
   });
 
   it('認得的動作照收，不認得的忽略', () => {

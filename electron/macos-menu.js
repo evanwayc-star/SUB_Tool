@@ -7,11 +7,18 @@ function buildMacApplicationMenuTemplate({
   isDev = false,
   onRequestQuit = () => {},
   onEditAction = () => {},
+  onZoomAction = () => {},
 } = {}) {
   const editItem = (label, accelerator, action) => ({
     label,
     accelerator,
     click: (_item, focusedWindow) => onEditAction(action, focusedWindow),
+  });
+  const zoomItem = (label, accelerator, action) => ({
+    label,
+    accelerator,
+    registerAccelerator: false,
+    click: (_item, focusedWindow) => onZoomAction(action, focusedWindow),
   });
 
   const appSubmenu = [
@@ -37,6 +44,12 @@ function buildMacApplicationMenuTemplate({
     editItem('全選', 'Command+A', 'selectAll'),
   ];
 
+  const viewSubmenu = [
+    zoomItem('放大介面', 'Command+=', 'in'),
+    zoomItem('縮小介面', 'Command+-', 'out'),
+    zoomItem('重設介面縮放', 'Command+0', 'reset'),
+  ];
+
   const windowSubmenu = [
     { role: 'minimize', label: '最小化' },
     { role: 'zoom', label: '縮放' },
@@ -47,11 +60,12 @@ function buildMacApplicationMenuTemplate({
   const template = [
     { label: appName, submenu: appSubmenu },
     { label: '編輯', submenu: editSubmenu },
+    { label: '檢視', submenu: viewSubmenu },
     { label: '視窗', role: 'windowMenu', submenu: windowSubmenu },
   ];
 
   if (isDev) {
-    template.splice(2, 0, {
+    template.splice(3, 0, {
       label: '開發',
       submenu: [
         { role: 'reload' },

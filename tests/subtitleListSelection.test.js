@@ -364,7 +364,7 @@ it('普通拖曳跨軌多選中的字幕，會保留群組並讓全部字幕一�
   });
 });
 
-it('選取字幕時狀態列格式為「已選取 N 句 · [軌道名稱] - #編號」', () => {
+it('選取字幕時狀態列格式為「已選取 N 句 · [軌道名稱] - #編號」，含語言設定時於軌名與句數間顯示字幕語言 / 發音語言', () => {
   subtitles.selectCue('a');
   const stSel = document.getElementById('stSel');
   expect(stSel.textContent).toBe('已選取 1 句 · [T0] - #1');
@@ -378,6 +378,27 @@ it('選取字幕時狀態列格式為「已選取 N 句 · [軌道名稱] - #編
 
   makeCrossTrackSelection();
   expect(stSel.textContent).toBe('已選取 2 句 · [T1] - #1');
+
+  // 字幕軌具字幕語言與發音語言時，在 [軌道名稱] 與 #編號 之間顯示「繁中 / 英語」
+  const origName = state.State.tracks[0].name;
+  state.State.tracks[0].name = 'CH_英語-01';
+  try {
+    subtitles.selectCue('a');
+    expect(stSel.textContent).toBe('已選取 1 句 · [CH_英語-01] - 繁中 / 英語 - #1');
+    expect(stSel.querySelector('.sel-lang-sub')?.textContent).toBe('繁中');
+    expect(stSel.querySelector('.sel-lang-sub')?.style.getPropertyValue('--lang-color')).toBe('#f59e0b');
+    expect(stSel.querySelector('.sel-lang-aud')?.textContent).toBe('英語');
+    expect(stSel.querySelector('.sel-lang-aud')?.style.getPropertyValue('--lang-color')).toBe('#38bdf8');
+    expect(subtitles.formatSubSelectionText()).toBe('已選取 1 句 · [CH_英語-01] - 繁中 / 英語 - #1');
+
+    state.State.tracks[0].name = 'CH_國語-01';
+    subtitles.selectCue('a');
+    expect(stSel.textContent).toBe('已選取 1 句 · [CH_國語-01] - 繁中 / 國語 - #1');
+    expect(stSel.querySelector('.sel-lang-sub')?.style.getPropertyValue('--lang-color')).toBe('#f59e0b');
+    expect(stSel.querySelector('.sel-lang-aud')?.style.getPropertyValue('--lang-color')).toBe('#f59e0b');
+  } finally {
+    state.State.tracks[0].name = origName;
+  }
 });
 
 

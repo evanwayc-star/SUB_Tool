@@ -10,7 +10,8 @@
    所有播放控制、JKL 穿梭定時器與時碼導航邏輯，均封裝在 transport-controller 模組中。
    ============================================================================== */
 import { $, isTextEntry } from './dom.js';
-import { State, IS_DESKTOP, setSelection, deselect } from './state.js';
+import { State, IS_DESKTOP, setSelection, deselect, focusTrackKind } from './state.js';
+import { visibleSubtitleTrackIndicesInTab } from './subtitle-groups.js';
 import { Media } from './media.js';
 import { selectCueSingle, deleteSelected, cancelSwapMode, refreshSelectionUI, filteredSubtitleCues } from './subtitles.js';
 import { sortCues, copyCues, pasteCues, shiftCueTimes } from './subtitle-model.js';
@@ -24,6 +25,7 @@ import { setStatus, openModal, closeModal, showToast } from './ui.js';
 import { openProcessMonitorDialog } from './process-monitor-dialog.js';
 import {
   bindFromWheelEvent,
+  isReservedUiZoomEvent,
   matchAction,
   matchWheelAction,
   matchMouseAction,
@@ -106,6 +108,32 @@ function exportBracketChord(e) {
   return matchAction(State.keymap, { ...modifiers, key:'[', code:'BracketLeft' }) === 'exp_in'
     && matchAction(State.keymap, { ...modifiers, key:']', code:'BracketRight' }) === 'exp_out';
 }
+function cycleSubtitleListTrack(dir = 1) {
+  const sel = $('listTrackSel');
+  let orderedIndices = [];
+  if (sel && !sel.disabled && sel.options?.length) {
+    orderedIndices = [...sel.options]
+      .map(opt => (opt.value === '' ? -1 : Number(opt.value)))
+      .filter(idx => Number.isInteger(idx) && idx >= 0 && idx < State.tracks.length);
+  }
+  if (!orderedIndices.length) {
+    const activeTracks = State.trackCount > 0 ? State.tracks.slice(0, State.trackCount) : State.tracks;
+    orderedIndices = visibleSubtitleTrackIndicesInTab(activeTracks, State.timelineLangTab);
+  }
+  if (orderedIndices.length <= 1) return false;
+  const curPos = orderedIndices.indexOf(State.listTrack);
+  const step = dir < 0 ? -1 : 1;
+  const nextPos = curPos < 0 ? 0 : (curPos + step + orderedIndices.length) % orderedIndices.length;
+  const nextTrack = orderedIndices[nextPos];
+  if (nextTrack === State.listTrack) return false;
+  focusTrackKind('sub', nextTrack);
+  if (sel && [...sel.options].some(opt => opt.value === String(nextTrack))) {
+    sel.value = String(nextTrack);
+  }
+  emit('subtitle:selectTrack', { trackIndex: nextTrack });
+  return true;
+}
+
 if (typeof window !== 'undefined') {
   window.addEventListener('keydown', event => {
     const {key, target} = event;
@@ -118,7 +146,12 @@ if (typeof window !== 'undefined') {
     const menu = document.querySelector('#ctxmenu.show');
     if (menu && (modal ? modal.id && menu.dataset.ownerId === modal.id : !menu.dataset.ownerId)) return;
     if (key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (target?.matches?.('#settingsModal .key-input')) return;
       consumeKey(event);
+      if (!modal && !document.querySelector('.menu.open') && !isTextEntry(target)) {
+        const action = matchAction(State.keymap, event);
+        if (action) dispatchWorkspaceAction(action, event);
+      }
       return;
     }
     if (key === 'Escape') {
@@ -248,6 +281,7 @@ function handleWorkspaceMidi(decoded) {
 
 function handleWorkspaceKey(e) {
   if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+  if (isReservedUiZoomEvent(e)) return;
   _keysPressed.add(e.key.toLowerCase());
   const modal = activeModal();
   if (modal) {
@@ -410,6 +444,12 @@ function dispatchWorkspaceAction(action, ev = {}) {
     case 'last_cue': jumpToFirstLastCue(1); return true;
     case 'prev_cue': jumpToAdjacentCue(-1); return true;
     case 'next_cue': jumpToAdjacentCue(1); return true;
+    case 'next_subtitle_track':
+      if (!ev.repeat) cycleSubtitleListTrack(1);
+      return true;
+    case 'prev_subtitle_track':
+      if (!ev.repeat) cycleSubtitleListTrack(-1);
+      return true;
     case 'jump_cue_start':
       if (State.selectedId) {
         const c = State.cues.find(x => x.id === State.selectedId);

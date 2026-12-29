@@ -772,7 +772,7 @@ describe('匯出交付清單', () => {
     expect(spies.openModal).toHaveBeenCalledTimes(1);
   });
 
-  it('已設定 5.1-FM 時可在匯出列一鍵切換「5.1 → 2.0 降混」，更新檔名與 MOD 交付資格並可改回 5.1', async () => {
+  it('已設定 5.1-FM 時匯出卡片不顯示降混捷徑按鈕，改由「設定輸出音軌」設定降混後仍顯示降混明細與 MOD 交付資格', async () => {
     ensureAudioBusCount(6);
     const ids = State.audioProject.buses.map(b => b.id);
     State.audioProject.exportLayout = {
@@ -780,13 +780,27 @@ describe('匯出交付清單', () => {
     };
 
     await showExportVideoDialog();
-    await vi.waitFor(() => expect(document.querySelector('.ev-downmix-btn')).not.toBeNull());
+    await vi.waitFor(() => expect(document.querySelector('.ev-audio-btn')).not.toBeNull());
 
     expect(document.querySelector('.ev-name').value).toContain('_51FM.mp4');
-    expect(document.querySelector('.ev-downmix-btn').textContent).toBe('5.1 → 2.0 降混');
+    // 交付卡片不再放 5.1 → 2.0 降混捷徑按鈕，統一進入「設定輸出音軌」調整
+    expect(document.querySelector('.ev-downmix-btn')).toBeNull();
+    expect(document.querySelector('.ev-audio-btn').textContent).toBe('設定輸出音軌');
 
-    // 一鍵切換為 5.1 → 2.0 降混
-    document.querySelector('.ev-downmix-btn').click();
+    // 模擬經由「設定輸出音軌」完成 5.1 → 2.0 降混設定並返回交付對話框
+    spies.openDeliveryOutputSettings.mockImplementationOnce((spec, onBack) => {
+      onBack({
+        saved: true,
+        spec: {
+          ...spec,
+          streams: [{ id: 's51', name: '2.0-FM', layout: 'stereoFrom51', busIds: ids }],
+        },
+      });
+    });
+    document.querySelector('.ev-audio-btn').click();
+    await vi.waitFor(() => expect(document.querySelector('.delivery-downmix-badge')).not.toBeNull());
+
+    expect(document.querySelector('.ev-downmix-btn')).toBeNull();
     expect(document.querySelector('.ev-name').value).toContain('_20FM.mp4');
     expect(document.querySelector('.delivery-audio-info').textContent).toContain('2.0（5.1 降混） (2 軌)');
     const detailText = document.querySelector('.delivery-downmix-detail')?.textContent || '';
@@ -796,7 +810,6 @@ describe('匯出交付清單', () => {
     expect(detailText).toContain('A5(Ls) −3dB');
     expect(detailText).toContain('A2(R) 0dB');
     expect(detailText).toContain('A6(Rs) −3dB');
-    expect(document.querySelector('.ev-downmix-btn').textContent).toBe('改回 5.1');
 
     // 切為 MOD-FHD 時無阻擋錯誤，送出 job 帶入 stereoFrom51 與全部 6 條 bus
     const fmt = document.querySelector('.ev-format');

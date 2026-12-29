@@ -100,7 +100,7 @@ import { waveOptionLabel } from './timeline-context-menu-model.js';
 import { Seq } from './sequence.js';
 import { timeToX, xToTime, snapTargets, snapVal, findHoverSnap, cueNeighborBounds, groupCueNeighborBounds, requestPointerSeek } from './timeline-interaction-engine.js';
 import { planCueStyleAssignment } from './subtitle-style-engine.js';
-import { effStyle } from './substyle.js';
+import { effStyle, getAllPresets, STYLE_DEFAULTS, styleMatchesPreset, screenYToSafeFrameY } from './substyle.js';
 import { assetRange, externalSourceTime } from './external-audio.js';
 import { getProvisionalSourceWaveform } from './provisional-source-waveform.js';
 import { getActiveTimelineSceneCutTimes, clipTimelineSceneCuts } from './scene-cuts.js';
@@ -766,6 +766,7 @@ function openSubtitleTrackLanguagePicker(meta){
         session.close({committed:true});
         drawTimeline();
         emit('render:listTrackSel');
+        emit('render:selection');
         emit('subtitle:trackChanged',{trackIndex:State.listTrack});
       }},
       {label:'取消',act:()=>session.close()},
@@ -1421,6 +1422,7 @@ export function selectTimelineLanguageTab(langCode, { announce = true } = {}){
       State.activeId = null;
       emit('render:listTrackSel');
       syncSubListToTime(nowTime, { selectActive: false });
+      refreshSelectionUI();
       emit('render:trackStyle');
     }
   }else{
@@ -1448,12 +1450,6 @@ export function selectTimelineLanguageTab(langCode, { announce = true } = {}){
   refreshMpvSubs();
 
   const langLabel = validTab ? (languages.find(l => l.code === validTab)?.label || audioLanguageLabel(validTab) || validTab) : '全部';
-  const stSel = $('stSel');
-  if(stSel){
-    stSel.textContent = validTab
-      ? `語言序列：${langLabel}（時間碼同步於 ${tcLabel}）`
-      : `語言序列：全部軌道（${tcLabel}）`;
-  }
   if(announce){
     showToast(validTab
       ? `已切換至「${langLabel}」序列並對齊播放時間 ${tcLabel}`
@@ -2300,19 +2296,25 @@ function renderTrackRows(){
       g.className='tl-gtrack'+(inSubGrp?' in-subgrp':'')+(vis?'':' hidden-tk')+(tk===State.listTrack?' tl-active':''); g.style.height=trackH(tk)+'px'; g.dataset.track=tk;
       const isLocked=!!State.tracks[tk].locked;
       const resolvedMeta=resolveSubtitleTrackMeta(meta);
-      const badgeLangCode=resolvedMeta.audioLanguage || resolvedMeta.subtitleLanguage || '';
+      const subLangCode=resolvedMeta.subtitleLanguage || '';
+      const audLangCode=resolvedMeta.audioLanguage || '';
+      const subInfo=subLangCode?audioLanguageInfo(subLangCode):null;
+      const audInfo=audLangCode?audioLanguageInfo(audLangCode):null;
+      const badgeLangCode=audLangCode || subLangCode;
       const langInfo=badgeLangCode?audioLanguageInfo(badgeLangCode):null;
-      const subLabel=resolvedMeta.subtitleLanguage?subtitleLanguageLabel(resolvedMeta.subtitleLanguage):'';
-      const audLabel=resolvedMeta.audioLanguage?audioLanguageLabel(resolvedMeta.audioLanguage):'';
+      const subLabel=subLangCode?subtitleLanguageLabel(subLangCode):'';
+      const audLabel=audLangCode?audioLanguageLabel(audLangCode):'';
       const badgeText=subLabel && audLabel
         ? `${subLabel}/${audLabel}`
         : (subLabel || audLabel);
       const langTitle=badgeText
         ? `分組：${resolvedMeta.groupName||'未分組'}｜字幕：${subLabel||'未指定'}｜配音：${audLabel||subLabel||'未指定'}（點擊變更）`
         : '設定字幕軌分組與語言標註（多語言交付／監聽跟隨用）';
-      const langBadge=badgeText && langInfo
-        ? `<button type="button" class="glang has-lang" style="--lang-color:${langInfo.color}" title="${escapeHTML(langTitle)}">${escapeHTML(badgeText)}</button>`
-        : `<button type="button" class="glang" title="${escapeHTML(langTitle)}">語</button>`;
+      const langBadge=subLabel && audLabel
+        ? `<button type="button" class="glang has-lang is-dual" style="--sub-color:${subInfo?.color||'#94a3b8'};--aud-color:${audInfo?.color||'#94a3b8'}" title="${escapeHTML(langTitle)}"><span class="glang-part glang-sub">${escapeHTML(subLabel)}</span><span class="glang-sep">/</span><span class="glang-part glang-aud">${escapeHTML(audLabel)}</span></button>`
+        : (badgeText && langInfo
+          ? `<button type="button" class="glang has-lang" style="--lang-color:${langInfo.color}" title="${escapeHTML(langTitle)}">${escapeHTML(badgeText)}</button>`
+          : `<button type="button" class="glang" title="${escapeHTML(langTitle)}">語</button>`);
       g.innerHTML=`<span class="drag-handle" title="拖曳重排">⠿</span>`+
         `<button class="eye" title="顯示/隱藏此軌">${vis?'👁':eyeOffSvg}</button>`+
         `<span class="gname" contenteditable="false" spellcheck="false" title="${escapeHTML(meta.name)}">${escapeHTML(meta.name)}</span>`+
@@ -3953,21 +3955,52 @@ function renderCueBlocks(opts){
     trackTotals.set(tk, (trackTotals.get(tk) || 0) + 1);
   }
   
+  const presets = getAllPresets();
+  const styleKeys = Object.keys(STYLE_DEFAULTS);
+  const styleLabelCache = new Map();
+  const customStyleCodes = new Map();
+  let customStyleSeq = 1;
+  const resolveCueStyleLabel = (eff, hasOverride) => {
+    let sig = '';
+    for (const k of styleKeys) sig += eff[k] + '|';
+    let base = styleLabelCache.get(sig);
+    if (!base) {
+      for (const p of presets) {
+        if (styleMatchesPreset(eff, p)) { base = p.name; break; }
+      }
+      if (!base) {
+        base = customStyleCodes.get(sig);
+        if (!base) {
+          base = '自訂-' + String(customStyleSeq++).padStart(2, '0');
+          customStyleCodes.set(sig, base);
+        }
+      }
+      styleLabelCache.set(sig, base);
+    }
+    return hasOverride ? `✱ ${base}` : base;
+  };
+
   for(const c of State.cues){
     const tk = c.track || 0;
     let idx = trackIndices.get(tk) || 0;
     trackIndices.set(tk, idx + 1);
     const cueIndex = idx + 1;
 
-    if(c.timed === false) continue;
-    if(c.end < t0 || c.start > t1) continue;
-    
     const hasStyle = !!(c.style && Object.keys(c.style).length > 0);
     const eff = effStyle(c, State.tracks[tk] || null);
+    const styleLabel = resolveCueStyleLabel(eff, hasStyle);
+
+    if(c.timed === false) continue;
+    if(c.end < t0 || c.start > t1) continue;
+
     const rawColor = typeof eff.color === 'string' ? eff.color.trim() : '';
     const styleColor = rawColor && rawColor.toLowerCase() !== '#ffffff' && rawColor.toLowerCase() !== '#fff' ? rawColor : '';
-    const styleSig = `${eff.fontSize}|${eff.font}|${rawColor.toLowerCase()}|${eff.bold ? 1 : 0}${eff.italic ? 1 : 0}${eff.vertical ? 1 : 0}|${Math.round(eff.posX)},${Math.round(eff.posY)}|${eff.align}/${eff.valign}|${eff.angle || 0}`;
-    const styleTitle = `#${cueIndex} · 字 ${eff.fontSize} · ${eff.font}${eff.vertical ? ' · 直書' : ''}${hasStyle ? '（自訂樣式）' : ''}`;
+    const posX = Number.isFinite(eff.posX) ? eff.posX : (Number.isFinite(STYLE_DEFAULTS.posX) ? STYLE_DEFAULTS.posX : 50);
+    const posY = Number.isFinite(eff.posY) ? eff.posY : (Number.isFinite(STYLE_DEFAULTS.posY) ? STYLE_DEFAULTS.posY : 90);
+    const xPct = Number(posX.toFixed(1));
+    const yPct = screenYToSafeFrameY(posY);
+    const styleSig = `${eff.fontSize}|${eff.font}|${rawColor.toLowerCase()}|${eff.bold ? 1 : 0}${eff.italic ? 1 : 0}${eff.vertical ? 1 : 0}|${Math.round(posX)},${Math.round(posY)}|${eff.align}/${eff.valign}|${eff.angle || 0}|${styleLabel}`;
+    const styleTitle = `#${cueIndex} · 字 ${eff.fontSize} · 座標(${xPct}%,${yPct}%) · ${styleLabel}`;
     displayList.cues.push({
       id: c.id,
       track: tk,

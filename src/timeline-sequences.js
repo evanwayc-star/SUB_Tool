@@ -698,8 +698,6 @@ export function switchTimelineSequence(seqId, { announce = true, onAfterSwitch =
   const landedTime = applySequenceSnapshotToLiveState(target, nowTime, { onSwitched: onAfterSwitch });
   const tcLabel = secToEncore(landedTime, State.fps || 24, State.dropFrame);
 
-  const stSel = $('stSel');
-  if (stSel) stSel.textContent = `序列：${target.name}（時間碼同步於 ${tcLabel}）`;
   if (announce) {
     showToast(`已切換至序列「${target.name}」並對齊時間碼 ${tcLabel}`);
   }

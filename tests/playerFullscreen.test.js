@@ -60,4 +60,27 @@ describe('播放器雙擊全螢幕', () => {
 
     expect(player.requestFullscreen).not.toHaveBeenCalled();
   });
+
+  it('進入全螢幕時 drawSafeFrame 自動隱藏 #sf100 藍色外框，退出全螢幕後恢復顯示', async () => {
+    document.body.innerHTML = `
+      <div id="videoWrap" class="video-wrap">
+        <div id="safeFrame" class="safe-frame"><div id="sf100" class="sf-100"></div></div>
+      </div>
+    `;
+    player = document.getElementById('videoWrap');
+    const sf100 = document.getElementById('sf100');
+    const { drawSafeFrame } = await import('../src/video-renderer.js');
+
+    activeFullscreenElement = null;
+    drawSafeFrame({ x: 0, y: 0, w: 1280, h: 720 });
+    expect(sf100.hidden).toBe(false);
+
+    activeFullscreenElement = player;
+    drawSafeFrame({ x: 0, y: 0, w: 1920, h: 1080 });
+    expect(sf100.hidden).toBe(true);
+
+    activeFullscreenElement = null;
+    drawSafeFrame({ x: 0, y: 0, w: 1280, h: 720 });
+    expect(sf100.hidden).toBe(false);
+  });
 });

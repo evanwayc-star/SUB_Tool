@@ -19,6 +19,27 @@ const WHEEL_DIRS = new Set(['up', 'down', 'left', 'right']);
 const MOUSE_BUTTONS = { 1: 'middle', 3: 'back', 4: 'forward' };
 const VALID_MOUSE_BUTTONS = new Set(Object.values(MOUSE_BUTTONS));
 const MIDI_ID_RE = /^(?:cc:(?:[1-9]|1[0-6]):(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-7]):(?:inc|dec)|note:(?:[1-9]|1[0-6]):(?:[0-9]|[1-9][0-9]|1[01][0-9]|12[0-7]))$/;
+const RESERVED_UI_ZOOM_KEYS = new Set(['+', '=', '-', '_']);
+const RESERVED_UI_ZOOM_CODES = new Set(['Equal', 'Minus', 'NumpadAdd', 'NumpadSubtract']);
+
+/** 是否為系統保留給介面縮放（Ctrl/⌘ + + / - / 0）的綁定。 */
+export function isReservedUiZoomBind(bind) {
+  if (!bind || !bind.ctrl || bind.alt || bind.wheel || bind.mouse || bind.midi) return false;
+  if (bind.code && RESERVED_UI_ZOOM_CODES.has(bind.code)) return true;
+  if (bind.key && RESERVED_UI_ZOOM_KEYS.has(bind.key)) return true;
+  if (!bind.shift && (bind.code === 'Digit0' || bind.code === 'Numpad0' || bind.key === '0')) return true;
+  return false;
+}
+
+/** 是否為介面縮放按鍵事件（保留給 Electron／瀏覽器原生縮放，不應被編輯器快捷鍵吞掉）。 */
+export function isReservedUiZoomEvent(ev) {
+  if (!ev || !(ev.ctrlKey || ev.metaKey) || ev.altKey) return false;
+  const code = typeof ev.code === 'string' ? ev.code : '';
+  const key = typeof ev.key === 'string' ? ev.key : '';
+  if (RESERVED_UI_ZOOM_CODES.has(code) || RESERVED_UI_ZOOM_KEYS.has(key)) return true;
+  if (!ev.shiftKey && (code === 'Digit0' || code === 'Numpad0' || key === '0')) return true;
+  return false;
+}
 
 function applyModifiers(bind, e) {
   if (e?.ctrlKey || e?.metaKey) bind.ctrl = true;
@@ -107,6 +128,7 @@ const NUMPAD_LABELS = {
 
 const KEY_LABELS = {
   ' ': 'Space',
+  tab: 'Tab',
   escape: 'Esc',
   arrowup: '↑',
   arrowdown: '↓',
@@ -305,9 +327,10 @@ export function mergeImportedKeymap(defaults, imported) {
       if (source[action].length && !bindings.length) continue;
       merged[action] = bindings.filter(bind => {
         if (bind.wheel || bind.mouse || bind.midi) return true;
+        if (isReservedUiZoomBind(bind)) return false;
         if (bind.ctrl || bind.alt) return true;
         const key = (bind.code || bind.key).toLowerCase();
-        return key !== 'tab' && (bind.shift || (key !== 'enter' && key !== 'numpadenter'));
+        return bind.shift || (key !== 'enter' && key !== 'numpadenter');
       });
       inherited.delete(action);
       applied++;
@@ -322,7 +345,7 @@ export function mergeImportedKeymap(defaults, imported) {
 // only the exact old defaults move; custom alternatives and disabled actions
 // stay owned by the user. Loading and importing share this one migration.
 function migrateDefaultBindings(defaults, source, merged, inherited) {
-  const actions = new Set(['playhead_ocr', 'add_note_card', 'add_note_translate']);
+  const actions = new Set(['playhead_ocr', 'add_note_card', 'add_note_translate', 'next_subtitle_track', 'prev_subtitle_track']);
   for (const [newAction, action, oldBind] of [
     ['scroll_playhead', 'toggle_mixer', {key:'u'}],
     ['scroll_playhead', 'toggle_sub_mode', {key:'y'}],

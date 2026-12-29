@@ -791,6 +791,8 @@ State.defaultKeymap = {
   'last_cue': [{key:'arrowdown', ctrl:true, shift:true}],
   'prev_cue': [{key:'arrowup', ctrl:true}],
   'next_cue': [{key:'arrowdown', ctrl:true}],
+  'next_subtitle_track': [{key:'tab'}],
+  'prev_subtitle_track': [{key:'tab', shift:true}],
   'jump_cue_start': [{key:'a'}],
   'jump_cue_end': [{key:'s'}],
   'select_all': [{key:'a', ctrl:true}],

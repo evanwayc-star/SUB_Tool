@@ -9,6 +9,7 @@
          專案/字幕直接讀寫磁碟。前端沿用同一份 index.html。 */
 const { app, BrowserWindow, Menu, ipcMain, dialog, protocol, session, webContents, screen, safeStorage } = require('electron');
 const { ALLOWED_NATIVE_EDIT_ACTIONS, installMacApplicationMenu } = require('./macos-menu');
+const { applyWindowUiZoom, attachUiZoomShortcuts } = require('./ui-zoom');
 const { runNativeFileDialogChildMode, createNativeFileDialogRunner } = require('./native-file-dialog');
 const IS_DIALOG_HELPER = runNativeFileDialogChildMode({ app, BrowserWindow, dialog });
 const path = require('path');
@@ -220,6 +221,7 @@ function createWindow() {
   win.setMenu(null);
   win.setAutoHideMenuBar(false);
   win.setMenuBarVisibility(false);
+  attachUiZoomShortcuts(win, { onAfterZoom: () => { mpvHost.reapplyBounds(); } });
 
   win.maximize();
   // 讓嵌入式 mpv 覆蓋視窗跟著主視窗移動 / 縮放 / 最小化
@@ -458,6 +460,13 @@ if (!IS_DIALOG_HELPER && !gotTheLock) {
         if (focusedWin && !focusedWin.isDestroyed() && ALLOWED_NATIVE_EDIT_ACTIONS.includes(action)) {
           focusedWin.webContents?.[action]?.();
         }
+      },
+      onZoomAction: (action, focusedWin) => {
+        const target = focusedWin && !focusedWin.isDestroyed() ? focusedWin : mainWin;
+        if (!target || target.isDestroyed()) return;
+        applyWindowUiZoom(target, action, {
+          onAfterZoom: target === mainWin ? () => { mpvHost.reapplyBounds(); } : undefined,
+        });
       },
     });
     createWindow();
@@ -1520,6 +1529,7 @@ function openQueueWindow() {
      預設應用選單（autoHideMenuBar 只是把它藏起來，加速鍵仍然是活的）。
      兩個視窗對鍵盤的行為不一致本身就是意外的來源，補齊。 */
   queueWin.setMenu(null);
+  attachUiZoomShortcuts(queueWin);
   const queueDocument = path.join(__dirname, 'queue.html');
   localResourceServer.protectApplicationWindow(queueWin, { document: queueDocument });
   queueWin.loadFile(queueDocument);
@@ -3140,7 +3150,11 @@ ipcMain.handle('mpv:quit', event => {
 /* ===== 字幕比對視窗 =====
    比對規則與 revision 住在 renderer 的 SubtitleCompareSession；本檔只做受限 IPC adapter。 */
 const compareWindow = createCompareWindow({
-  createWindow: options => new BrowserWindow(options),
+  createWindow: options => {
+    const win = new BrowserWindow(options);
+    attachUiZoomShortcuts(win);
+    return win;
+  },
   document: path.join(__dirname, 'compare.html'),
   preload: path.join(__dirname, 'compare-preload.js'),
   protectWindow: (window, options) => localResourceServer.protectApplicationWindow(window, options),
@@ -3165,7 +3179,11 @@ ipcMain.on('sync-compare-window', (event, payload) => {
 /* ===== 獨立音量表視窗 =====
    讓多軌混音器可移出主視窗外或放置於副螢幕，狀態與音訊計算仍由主 renderer 單一權威持有。 */
 const mixerWindow = createMixerWindow({
-  createWindow: options => new BrowserWindow(options),
+  createWindow: options => {
+    const win = new BrowserWindow(options);
+    attachUiZoomShortcuts(win);
+    return win;
+  },
   document: path.join(__dirname, 'mixer.html'),
   preload: path.join(__dirname, 'mixer-preload.js'),
   protectWindow: (window, options) => localResourceServer.protectApplicationWindow(window, options),

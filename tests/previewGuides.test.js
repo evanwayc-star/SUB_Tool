@@ -168,6 +168,22 @@ describe('preview-guides 播放器安全框與遮幅參考線', () => {
     // 1080x1920 對應 PlayResX = round(1080 * 1080 / 1920) = 608
     expect(verticalLines).toHaveLength(1);
     expect(verticalLines[0]).toContain('m 2 2 l 606 2 l 606 1078 l 2 1078');
+
+    // 全螢幕播放時移除 100% 藍色畫布外框（即使開啟安全框也不畫 FFA300 藍框）
+    expect(buildMpvPreviewGuideEvents({
+      guides: DEFAULT_PREVIEW_GUIDES,
+      enabled: false,
+      fullscreen: true,
+      safeEnd: '1:00:00.00',
+    })).toEqual([]);
+    const fsWithSafe = buildMpvPreviewGuideEvents({
+      guides: DEFAULT_PREVIEW_GUIDES,
+      enabled: true,
+      fullscreen: true,
+      safeEnd: '1:00:00.00',
+    });
+    expect(fsWithSafe.some(line => line.includes('\\3c&HFFA300&'))).toBe(false);
+    expect(fsWithSafe.length).toBeGreaterThan(0);
   });
 
   it('摘要文字清楚反映目前啟用的參考線組合', () => {

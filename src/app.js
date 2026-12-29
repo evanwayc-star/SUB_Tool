@@ -51,7 +51,7 @@ import { getAsrSession, onAsrSessionChange } from './speech-recognition-session.
 import { getScreenTextSession, onScreenTextSessionChange } from './screen-text-session.js';
 import { initSceneCutPanel, renderSceneCutPanel } from './scene-cut-panel.js';
 import { togglePanel, bindOverlayDrag, bindOverlayResize, createViewportLayoutSync, keepPanelInViewport, renderQueueMonitorIndicator, renderAsrIndicator, bindScreenTextIndicator, renderProjectIdentity, renderCurrentTimecode, bindAudioEffectStatusView } from './ui.js';
-import { State, syncTrackCount, FPS_SET, snapFps, setFps, ensureTrackCount, trackVisible, videoTrackVisible, newId, DESK, IS_DESKTOP, isSel, cueSuffix, loadConfig, saveConfig, loadKeys, saveKeys, clearSelection, setSelection, deselect, syncPerformanceModeClass, setHardwareInfo, getPerformanceProfile } from './state.js';
+import { State, syncTrackCount, FPS_SET, snapFps, setFps, ensureTrackCount, trackVisible, videoTrackVisible, newId, DESK, IS_DESKTOP, isSel, cueSuffix, loadConfig, saveConfig, loadKeys, saveKeys, clearSelection, setSelection, deselect, focusTrackKind, syncPerformanceModeClass, setHardwareInfo, getPerformanceProfile } from './state.js';
 import { Media, Wave } from './media.js';
 import { bindMediaIntakeView, handleMediaIntakeProgress } from './media-intake-view.js';
 import { refreshAudioNormalizerDialog } from './audio-normalizer-dialog.js';
@@ -146,7 +146,11 @@ on('duration:known', onDurationKnown);
 on('mpv:refreshSubs', refreshMpvSubs);
 bindPlayerFullscreen({
   element: _videoWrap,
-  onChange: () => requestAnimationFrame(() => renderVideoSub()),
+  onChange: () => requestAnimationFrame(() => {
+    renderVideoSub();
+    _syncMpvPanel();
+    refreshMpvSubs();
+  }),
 });
 /* 這裡曾有 on('panel:toggle', togglePanel)，但全專案零個 emit——收了沒人發的死訂閱。
    面板開關實際是 doAction() 直接呼叫 togglePanel()（見 'history'／'notes'／'mixer' 等 case）。
@@ -560,8 +564,25 @@ function handleCheckInputKeydown(e) {
 function initUI(){
   // 搜尋 → 字幕選取是 UI 接線；待模組初始化完成後再註冊，避免循環載入時回寫 TDZ。
   setSelectCueHandler(selectCue);
-  // 軌道切換下拉
-  $('listTrackSel').addEventListener('change',e=>{ State.listTrack=+e.target.value; deselect('sub'); $('stSel').textContent=''; const jump=$('subJumpInput'); if(jump){ jump.value=''; jump.classList.remove('out-of-range'); } searchUpdate(); renderSubList(); StylePanelController.renderTrackStyle(); refreshSelectionUI(); refreshTrackGutterActive(); emit('subtitle:trackChanged', { trackIndex: State.listTrack }); });
+  // 軌道切換下拉（滑鼠選單與 Tab 循環切軌共用同一入口）
+  const selectListSubtitleTrack = trackIndex => {
+    const idx = Number(trackIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= State.tracks.length) return;
+    focusTrackKind('sub', idx);
+    const sel = $('listTrackSel');
+    if (sel && sel.value !== String(idx)) sel.value = String(idx);
+    deselect('sub');
+    const stSel = $('stSel'); if (stSel) stSel.textContent = '';
+    const jump = $('subJumpInput'); if (jump) { jump.value = ''; jump.classList.remove('out-of-range'); }
+    searchUpdate();
+    renderSubList();
+    StylePanelController.renderTrackStyle();
+    refreshSelectionUI();
+    refreshTrackGutterActive();
+    emit('subtitle:trackChanged', { trackIndex: State.listTrack });
+  };
+  $('listTrackSel').addEventListener('change', e => selectListSubtitleTrack(+e.target.value));
+  on('subtitle:selectTrack', ({ trackIndex } = {}) => selectListSubtitleTrack(trackIndex));
   bindSubtitleJumpInput($('subJumpInput'));
   const sf = $('subStyleFilter');
   if (sf) {

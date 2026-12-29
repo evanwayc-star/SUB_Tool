@@ -94,6 +94,7 @@ export function refreshMpvSubs(revealAfter=false, live=false){
       const sf = buildMpvPreviewGuideEvents({
         guides: State.previewGuides,
         enabled: !!State.safeFrame,
+        fullscreen: isPlayerFullscreen(),
         safeEnd,
         canvasWidth: canvas.width,
         canvasHeight: canvas.height,
@@ -187,6 +188,13 @@ export function _stageRect(){
    ── 對齊影片實際顯示區 _stageRect()（與字幕層同一個框），不同比例的片都貼合畫面。
    由 renderVideoSub 每幀呼叫（rafLoop／resize／seek 都會觸發）→ 自動跟著畫面對齊。 */
 const _safeFrame = $('safeFrame');
+function isPlayerFullscreen(){
+  if(typeof document === 'undefined') return false;
+  const fsEl = document.fullscreenElement;
+  if(!fsEl) return false;
+  const wrap = $('videoWrap');
+  return wrap ? (fsEl === wrap || wrap.contains(fsEl)) : true;
+}
 function syncSafeFrameButtonState(){
   const btn = $('safeFrameBtn');
   if(!btn) return;
@@ -215,13 +223,14 @@ export function drawSafeFrame(stageRect){
 
   const g = normalizePreviewGuides(State.previewGuides);
   const canvas = projectCanvasSize();
-  const guideSig = `${on ? 1 : 0}|${canvas.width}x${canvas.height}|${g.actionSafe90 ? 1 : 0}${g.titleSafe80 ? 1 : 0}${g.centerCross ? 1 : 0}${g.thirdsGrid ? 1 : 0}|${g.aspectRatio}|${g.aspectMask ? 1 : 0}|${g.subtitleBaseline ? g.subtitleBaselineY : 'off'}`;
+  const fullscreen = isPlayerFullscreen();
+  const guideSig = `${on ? 1 : 0}|${fullscreen ? 1 : 0}|${canvas.width}x${canvas.height}|${g.actionSafe90 ? 1 : 0}${g.titleSafe80 ? 1 : 0}${g.centerCross ? 1 : 0}${g.thirdsGrid ? 1 : 0}|${g.aspectRatio}|${g.aspectMask ? 1 : 0}|${g.subtitleBaseline ? g.subtitleBaselineY : 'off'}`;
   if(_safeFrame.dataset.guideSig === guideSig) return;
   _safeFrame.dataset.guideSig = guideSig;
 
   const setHidden = (id, hidden) => { const el = $(id); if (el) el.hidden = !!hidden; return el; };
-  // 100% 藍色畫布邊界常駐顯示，不受安全框檢視開關影響
-  setHidden('sf100', false);
+  // 視窗模式常駐顯示 100% 藍色畫布邊界；全螢幕播放時隱藏藍色外框
+  setHidden('sf100', fullscreen);
   setHidden('sf90', !on || !g.actionSafe90);
   setHidden('sf80', !on || !g.titleSafe80);
   setHidden('sfCx', !on || !g.centerCross);

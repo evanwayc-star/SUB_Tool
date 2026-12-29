@@ -9,7 +9,7 @@ import { State, saveKeys, saveConfig, DESK, IS_DESKTOP, getPerformanceProfile, s
 import { setStatus, showToast } from './ui.js';
 import { emit } from './events.js';
 import { downloadBytes, pickFile, readFile, decodeText, bytesToB64, encodeUTF16LE } from './util.js';
-import { bindFromEvent, bindFromWheelEvent, bindFromMouseEvent, findConflict, formatBind, mergeImportedKeymap, stripEmptyBinds } from './keybinding-engine.js';
+import { bindFromEvent, bindFromWheelEvent, bindFromMouseEvent, findConflict, formatBind, isReservedUiZoomBind, mergeImportedKeymap, stripEmptyBinds } from './keybinding-engine.js';
 import { RotaryMidi } from './rotary-input.js';
 
 const actionCategories = [
@@ -55,6 +55,8 @@ const actionCategories = [
       'step_boundary_next': '跳轉至下一個邊界',
       'prev_cue': '跳至上一條字幕並選取',
       'next_cue': '跳至下一條字幕並選取',
+      'next_subtitle_track': '依序切換至下一條字幕軌道',
+      'prev_subtitle_track': '依序切換至上一條字幕軌道',
       'first_cue': '跳至軌道第一條字幕',
       'last_cue': '跳至軌道最後一條字幕',
       'jump_cue_start': '將播放點移至選擇字幕的起點',
@@ -225,6 +227,12 @@ function renderSettingsTable(tbody, isCurrent, onChange, onConflict, inputRecord
         if (!isFixed) {
           const applyBind = (bind) => {
             if (!bind) return;
+            if (isReservedUiZoomBind(bind)) {
+              onConflict(`「${formatBind(bind)}」保留給縮放介面大小，無法指派為其他快捷鍵。`);
+              input.setAttribute('aria-invalid', 'true');
+              input.blur();
+              return;
+            }
             const dupInfo = checkDuplicate(bind);
             if (dupInfo) {
               onConflict(`「${formatBind(bind)}」已指派給「${dupInfo.label}」，請改用其他按鍵，或先清除原綁定。`);
@@ -262,7 +270,6 @@ function renderSettingsTable(tbody, isCurrent, onChange, onConflict, inputRecord
             if (e.isComposing || e.keyCode === 229) return;
             e.preventDefault();
             e.stopPropagation();
-            if (e.key === 'Tab') return;
             if ((e.key === 'Enter' || e.code === 'NumpadEnter') && !(e.shiftKey || e.ctrlKey || e.altKey || e.metaKey)) {
               input.blur();
               return;

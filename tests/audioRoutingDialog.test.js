@@ -54,14 +54,14 @@ it('MP3 多組音軌由使用者指名，保存 Lt/Rt 的左右對應並保留�
   expect(State.audioProject).toEqual(original);
 });
 
-it('輸出聲道格式重畫不預選控制項，新增後可直接輸入名稱', () => {
+it('輸出聲道格式重畫不預選控制項、不顯示配置範本，新增後可直接輸入名稱', () => {
   open();
   const original = structuredClone(State.audioProject);
   const layout = document.querySelector('.audio-output-layout');
-  document.querySelector('.audio-output-presets').open=false;
+  expect(document.querySelector('.audio-output-presets')).toBeNull();
 
   layout.focus(); layout.value='stereo'; layout.dispatchEvent(new Event('change')); vi.runAllTimers();
-  expect(document.querySelector('.audio-output-presets').open).toBe(false);
+  expect(document.querySelector('.audio-output-presets')).toBeNull();
   expect(document.activeElement.matches('button, select, input')).toBe(false);
   const add=document.getElementById('audioOutputAdd'); add.focus(); add.click(); vi.runAllTimers();
   const rows=[...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')];
@@ -192,12 +192,12 @@ it('多次 bus 預覽即時生效，取消恢復全來源配線且不留下 Hist
 it('多次 preview 只在保存建立一筆 History，Undo/Redo 恢復全部配線', () => {
   const initial=structuredClone(State.audioProject);
   open();
-  click('.audio-delivery-preset[data-preset="6-fm"]');
-  click('.audio-delivery-preset[data-preset="8-fm"]');
+  click('.audio-output-table tbody tr[data-stream-id]:last-child .audio-output-remove');
+  click('.audio-output-table tbody tr[data-stream-id]:last-child .audio-output-remove');
   expect(History.stack).toHaveLength(1);
   act('儲存輸出設定');
   const saved=structuredClone(State.audioProject);
-  expect(saved.exportLayout.streams).toHaveLength(2);
+  expect(saved.exportLayout.streams).toHaveLength(6);
   expect(History.stack).toHaveLength(2);
   expect(plan().buses[7].inputs[0].sourceChannel).toBe(7);
   History.undo(); expect(State.audioProject).toEqual(initial);
@@ -237,11 +237,12 @@ it('子頁返回只還原該頁，父頁保存來源配線與後續輸出變更�
   const parent=structuredClone(State.audioProject);
   click('#audioRouteOutput'); await resize('.audio-output-count-preset[data-count="4"]');
   act('取消修改並返回配線'); expect(State.audioProject).toEqual(parent);
-  click('#audioRouteOutput'); click('.audio-delivery-preset[data-preset="8-fm"]');
+  click('#audioRouteOutput');
+  click('.audio-output-table tbody tr[data-stream-id]:last-child .audio-output-remove');
   act('儲存輸出設定'); act('儲存配線');
   const saved=structuredClone(State.audioProject);
   expect(saved.sourceMaps.master.channels[0].busIds).toEqual([saved.buses[7].id]);
-  expect(saved.exportLayout.streams).toHaveLength(2);
+  expect(saved.exportLayout.streams).toHaveLength(7);
   expect(History.stack).toHaveLength(2);
   History.undo(); expect(State.audioProject).toEqual(initial);
   History.redo(); expect(State.audioProject).toEqual(saved);
@@ -282,7 +283,8 @@ it('交付列編輯與 WAV 排序只回傳自己的結果，不改專案或 Hist
 it('取消交付列更動也不影響來源專案', () => {
   const initial=structuredClone(State.audioProject), spec=createDeliveryAudioSpec(initial,{}), back=vi.fn();
   AudioRouting.openDeliveryOutputSettings(spec,back); vi.runAllTimers();
-  click('.audio-delivery-preset[data-preset="2-fm"]'); act('取消修改並返回匯出清單');
+  expect(document.querySelector('.audio-output-presets')).toBeNull();
+  click('.audio-output-table tbody tr[data-stream-id]:last-child .audio-output-remove'); act('取消修改並返回匯出清單');
   expect(back).toHaveBeenCalledWith({saved:false});
   expect(State.audioProject).toEqual(initial);
   expect(History.stack).toHaveLength(1);
@@ -292,7 +294,7 @@ it('交付音軌返回按鈕明示取消修改，取消後保留原交付與專�
   const initial=structuredClone(State.audioProject), spec=createDeliveryAudioSpec(initial,{}), back=vi.fn();
   const original=structuredClone(spec), history=structuredClone(History.stack);
   AudioRouting.openDeliveryOutputSettings(spec,back); vi.runAllTimers();
-  click('.audio-delivery-preset[data-preset="2-fm"]');
+  click('.audio-output-table tbody tr[data-stream-id]:last-child .audio-output-remove');
   expect(button('取消修改並返回匯出清單')).toBeDefined();
   act('取消修改並返回匯出清單');
   expect(back).toHaveBeenCalledWith({saved:false});
@@ -302,13 +304,11 @@ it('交付音軌返回按鈕明示取消修改，取消後保留原交付與專�
 
 it.each(['h264','prores','wav'])('%s 輸出選兩聲道後仍可直接選 A7 左、A8 右，專案配線與其他輸出不變', format => {
   const initial=structuredClone(State.audioProject), history=structuredClone(History.stack);
-  const spec=createDeliveryAudioSpec(initial,{}), back=vi.fn(), other={format:'h264',audioPlan:{streams:[{id:'other',layout:'stereo',busIds:initial.buses.slice(0,2).map(bus=>bus.id)}]}};
+  const spec=createDeliveryAudioSpec(initial,{audioPlan:{streams:[{id:'s20',name:'2.0-FM',layout:'stereo',busIds:initial.buses.slice(0,2).map(bus=>bus.id)}]}}), back=vi.fn(), other={format:'h264',audioPlan:{streams:[{id:'other',layout:'stereo',busIds:initial.buses.slice(0,2).map(bus=>bus.id)}]}};
   const otherBefore=structuredClone(other);
   AudioRouting.openDeliveryOutputSettings(spec,back,{deliveryFormat:format});vi.runAllTimers();
-  click('.audio-delivery-preset[data-preset="2-fm"]');
+  expect(document.querySelector('.audio-output-presets')).toBeNull();
   const row=document.querySelector('.audio-output-table tbody tr[data-stream-id]');
-  // Reach the existing selector too: before the fix the preset removed A7/A8
-  // from its actual options, despite eight available project tracks.
   const first=row.querySelector('.audio-output-bus,.audio-output-start');
   expect([...first.options].map(option=>option.value)).toContain(initial.buses[6].id);
   expect(document.getElementById('audioOutputBusCount')).toBeNull();
@@ -325,7 +325,7 @@ it.each(['h264','prores','wav'])('%s 輸出選兩聲道後仍可直接選 A7 左
   expect(compiled.buses.map(bus=>bus.inputs.map(input=>input.sourceChannel))).toEqual([[6],[7]]);
   expect(compiled.streams[0].busIds).toEqual(initial.buses.slice(6,8).map(bus=>bus.id));
   expect(State.audioProject).toEqual(initial);expect(History.stack).toEqual(history);
-  expect(spec).toEqual(createDeliveryAudioSpec(initial,{}));expect(other).toEqual(otherBefore);
+  expect(spec).toEqual(createDeliveryAudioSpec(initial,{audioPlan:{streams:[{id:'s20',name:'2.0-FM',layout:'stereo',busIds:initial.buses.slice(0,2).map(bus=>bus.id)}]}}));expect(other).toEqual(otherBefore);
   expect(Media.applyGains).not.toHaveBeenCalled();
 });
 
@@ -387,7 +387,7 @@ it('輸出編輯直接重入來源配線時先撤回舊草稿，不把預覽當�
 it('背景工作在預覽期間記錄 History 時只收已提交配線，保存後 Undo 保留背景工作', () => {
   const initial=structuredClone(State.audioProject);
   source(); click('#audioRouteClear'); click('#audioRouteOutput');
-  click('.audio-delivery-preset[data-preset="8-fm"]');
+  click('.audio-output-table tbody tr[data-stream-id]:last-child .audio-output-remove');
   State.clips[0].audioLimiterSpec={max:-6,min:-12,inputBoost:0};
   State.clips[0].hasAudioLimiter=true;
   recordHistory('背景音訊效果完成');
@@ -489,11 +489,17 @@ it('素材配置視窗可先設定 1-6 為 5.1FM-國語、7-8 為 2.0FM-國語�
   expect(State.audioProject.sourceMaps.master.channels[6].busIds).toEqual([State.audioProject.buses[6].id]);
 });
 
-it('專案音訊套用 5.1-FM + 2.0-FM 範本後將語言改為國語，名稱自動更新為 5.1FM-國語／2.0FM-國語並同步刷新音量表', () => {
+it('專案音訊編組將語言改為國語後，名稱自動更新為 5.1FM-國語／2.0FM-國語並同步刷新音量表', () => {
+  const ids = State.audioProject.buses.map(b => b.id);
+  State.audioProject.exportLayout = {
+    streams: [
+      { id: 's51', name: '5.1-FM', role: '5.1FM', language: '', layout: '5.1', busIds: ids.slice(0, 6) },
+      { id: 's20', name: '2.0-FM', role: '2.0FM', language: '', layout: 'stereo', busIds: ids.slice(6, 8) },
+    ],
+  };
   AudioRouting.openOutputSettings();
   vi.runAllTimers();
-  document.querySelector('.audio-delivery-preset[data-preset="8-fm"]').click();
-  vi.runAllTimers();
+  expect(document.querySelector('.audio-output-presets')).toBeNull();
 
   const rows = [...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')];
   expect(rows).toHaveLength(2);
@@ -517,17 +523,20 @@ it('專案音訊套用 5.1-FM + 2.0-FM 範本後將語言改為國語，名稱�
   ]);
 });
 
-it('輸出設定支援上下按鈕重排、衍生降混插入、4ch/10ch 無障礙範本、內嵌錯誤標示與交付 Esc 安全返回', async () => {
+it('輸出設定支援上下按鈕重排、衍生降混插入、內嵌錯誤標示與交付 Esc 安全返回（且不顯示配置範本）', async () => {
   State.audioProject.buses = Array.from({ length: 10 }, (_, i) => ({ id: `b${i + 1}`, name: `A${i + 1}`, volume: 1 }));
+  State.audioProject.exportLayout = {
+    streams: [
+      { id: 's51', name: '5.1-FM', role: '5.1FM', language: '', layout: '5.1', busIds: ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'] },
+      { id: 's20', name: '2.0-FM', role: '2.0FM', language: '', layout: 'stereo', busIds: ['b7', 'b8'] },
+      { id: 'shi', name: 'HI', role: 'HI', language: '', layout: 'mono', busIds: ['b9'] },
+      { id: 'svin', name: 'VI-N', role: 'VI-N', language: '', layout: 'mono', busIds: ['b10'] },
+    ],
+  };
   AudioRouting.openOutputSettings();
   vi.runAllTimers();
 
-  // 4ch 與 10ch 無障礙範本皆存在且可套用
-  expect(document.querySelector('.audio-delivery-preset[data-preset="4-fm-hi-vin"]')).not.toBeNull();
-  const preset10 = document.querySelector('.audio-delivery-preset[data-preset="10-hi-vin"]');
-  expect(preset10).not.toBeNull();
-  preset10.click();
-  vi.runAllTimers();
+  expect(document.querySelector('.audio-output-presets')).toBeNull();
   let rows = [...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')];
   expect(rows.map(r => r.querySelector('.audio-output-name').value)).toEqual(['5.1-FM', '2.0-FM', 'HI', 'VI-N']);
 
@@ -567,6 +576,7 @@ it('輸出設定支援上下按鈕重排、衍生降混插入、4ch/10ch 無障�
   const back = vi.fn();
   AudioRouting.openDeliveryOutputSettings(spec, back, { deliveryFormat: 'h264' });
   vi.runAllTimers();
+  expect(document.querySelector('.audio-output-presets')).toBeNull();
   const deriveBtn = document.querySelector('.audio-output-derive[data-derive="stereoFrom51"]');
   expect(deriveBtn).not.toBeNull();
   deriveBtn.click();
@@ -580,9 +590,14 @@ it('輸出設定支援上下按鈕重排、衍生降混插入、4ch/10ch 無障�
 });
 
 it('影片發音語言選單僅列國語／英語／粵語／原音與其他自己標注，並支援即時自訂語言', () => {
+  const ids = State.audioProject.buses.map(b => b.id);
+  State.audioProject.exportLayout = {
+    streams: [
+      { id: 's51', name: '5.1-FM', role: '5.1FM', language: '', layout: '5.1', busIds: ids.slice(0, 6) },
+      { id: 's20', name: '2.0-FM', role: '2.0FM', language: '', layout: 'stereo', busIds: ids.slice(6, 8) },
+    ],
+  };
   AudioRouting.openOutputSettings();
-  vi.runAllTimers();
-  document.querySelector('.audio-delivery-preset[data-preset="8-fm"]').click();
   vi.runAllTimers();
 
   const row = document.querySelector('.audio-output-table tbody tr[data-stream-id]');

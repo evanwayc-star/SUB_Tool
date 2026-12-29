@@ -68,7 +68,8 @@ it('交付視窗取代尚未儲存的音訊配線時，交付列不能沿用已�
   resetAudioProject();ensureAudioSourceMap('master',Array.from({length:8},(_,sourceChannel)=>({sourceStream:0,sourceChannel})));
   const original=structuredClone(State.audioProject.exportLayout);History.reset();
   AudioRouting.openOutputSettings();vi.runAllTimers();
-  document.querySelector('.audio-delivery-preset[data-preset="6-fm"]').click();vi.runAllTimers();
+  const layoutSel=document.querySelector('.audio-output-layout');
+  layoutSel.value='5.1';layoutSel.dispatchEvent(new Event('change'));vi.runAllTimers();
   expect(State.audioProject.exportLayout.streams[0].layout).toBe('5.1');
   await SubIO.showExportVideoDialog();vi.advanceTimersByTime(30);
   expect(State.audioProject.exportLayout).toEqual(original);

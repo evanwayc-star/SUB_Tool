@@ -10,7 +10,7 @@ import { emit } from './events.js';
 import { prepareSubtitleFileExport } from './subtitle-file-export.js';
 import { Seq } from './sequence.js';
 import { AudioRouting } from './audio-routing.js';
-import { applyDeliveryAudioSpec, createDeliveryAudioSpec, normalizeDeliverySplitMode, planExportSegments, toggleDelivery51Downmix, toggleDeliveryDownmix, videoExportCapability } from './export-job-engine.js';
+import { applyDeliveryAudioSpec, createDeliveryAudioSpec, normalizeDeliverySplitMode, planExportSegments, videoExportCapability } from './export-job-engine.js';
 import audioGroups from '../shared/audio-groups.cjs';
 const { audioLanguageLabel, subtitleLanguageLabel, isDownmixLayout, layoutOutputWidth, normalizeAudioLanguage, uiChannelLabels } = audioGroups;
 import { buildExportSnapshot } from './delivery-job.js';
@@ -703,13 +703,6 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     const ap = r.format === 'mp3' ? normalizeDeliveryPresetAudio(r.format, r.audioPlan) : r.audioPlan;
     let audioDesc = '依專案音軌順序';
     const streams = ap?.streams || ap?.groups;
-    const has71Stream = Array.isArray(streams) && streams.some(g => g?.layout === '7.1' && Array.isArray(g.busIds) && g.busIds.length === 8);
-    const has51Stream = Array.isArray(streams) && streams.some(g => g?.layout === '5.1' && Array.isArray(g.busIds) && g.busIds.length === 6);
-    const has21Stream = Array.isArray(streams) && streams.some(g => g?.layout === '2.1' && Array.isArray(g.busIds) && g.busIds.length === 3);
-    const hasDownmix51 = Array.isArray(streams) && streams.some(g => g?.layout === 'stereoFrom51' && Array.isArray(g.busIds) && g.busIds.length === 6);
-    const hasDownmix71To20 = Array.isArray(streams) && streams.some(g => g?.layout === 'stereoFrom71' && Array.isArray(g.busIds) && g.busIds.length === 8);
-    const hasDownmix71To51 = Array.isArray(streams) && streams.some(g => g?.layout === 'surround51From71' && Array.isArray(g.busIds) && g.busIds.length === 8);
-    const hasDownmix21 = Array.isArray(streams) && streams.some(g => g?.layout === 'stereoFrom21' && Array.isArray(g.busIds) && g.busIds.length === 3);
     const hasAnyDownmix = Array.isArray(streams) && streams.some(g => isDownmixLayout(g?.layout));
     const wavPerGroup = isWav && ap?.wavPackagingMode === 'perGroup' && Array.isArray(streams) && streams.length > 1;
     const proresDiscrete = r.format === 'prores' && ap?.proresAudioMode === 'discrete';
@@ -798,27 +791,6 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
         <div class="delivery-downmix-row"><span class="delivery-downmix-ch">左 (L)</span><span>← ${escapeHTML(l)}(L) 0dB ＋ ${escapeHTML(c)}(C) −3dB ＋ ${escapeHTML(lfe)}(LFE) −6dB ＋ ${escapeHTML(ls)}(Ls) −3dB</span></div>
         <div class="delivery-downmix-row"><span class="delivery-downmix-ch">右 (R)</span><span>← ${escapeHTML(rBus)}(R) 0dB ＋ ${escapeHTML(c)}(C) −3dB ＋ ${escapeHTML(lfe)}(LFE) −6dB ＋ ${escapeHTML(rs)}(Rs) −3dB</span></div>`;
     }).join('')}<div class="delivery-downmix-limit">防爆音：4× 超取樣 −1.0 dBTP 真峰值限制（LFE 均分左右、低於上限不壓縮）${r.format === 'mod-fhd' ? ' · MOD 另依 −12 dBTP／−18 LUFS 規範' : ''}</div></div>` : '';
-
-    const downmixBtns = [];
-    if (has71Stream) {
-      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-from="7.1" data-to="surround51From71" title="將 7.1 降混為 5.1（DVD / BD AC-3 適用）">7.1 → 5.1 降混</button>`);
-      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-from="7.1" data-to="stereoFrom71" title="將 7.1 降混為 2.0（LFE −6 dB 均分、側後環繞各 −6 dB）">7.1 → 2.0 降混</button>`);
-    } else if (hasDownmix71To51) {
-      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-from="surround51From71" data-to="7.1" title="還原為原始 7.1（8 聲道）輸出">改回 7.1</button>`);
-    } else if (hasDownmix71To20) {
-      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-from="stereoFrom71" data-to="7.1" title="還原為原始 7.1（8 聲道）輸出">改回 7.1</button>`);
-    }
-    if (has51Stream) {
-      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-downmix="1" data-from="5.1" data-to="stereoFrom51" title="將 5.1 降混為 2.0：L/R 0 dB、C/Ls/Rs −3 dB、LFE −6 dB 均分左右，並套用 −1.0 dBTP 真峰值限制防爆音">5.1 → 2.0 降混</button>`);
-    } else if (hasDownmix51) {
-      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-downmix="0" data-from="stereoFrom51" data-to="5.1" title="還原為原始 5.1（6 聲道）輸出">改回 5.1</button>`);
-    }
-    if (has21Stream) {
-      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix" data-idx="${i}" data-from="2.1" data-to="stereoFrom21" title="將 2.1 降混為 2.0（LFE −6 dB 均分左右）">2.1 → 2.0 降混</button>`);
-    } else if (hasDownmix21) {
-      downmixBtns.push(`<button type="button" class="ev-downmix-btn delivery-btn-audio delivery-btn-downmix is-active" data-idx="${i}" data-from="stereoFrom21" data-to="2.1" title="還原為原始 2.1（3 聲道）輸出">改回 2.1</button>`);
-    }
-    const downmixBtnHtml = downmixBtns.join('');
 
     const subSel = r.subtitleSelection;
     const allTracks = data.tracks || [];
@@ -948,7 +920,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
           </div></div>` : ''}
         </div>
         <div class="delivery-card-options">
-          <div class="delivery-audio-line"><span class="delivery-options-label">音訊</span>${hasAnyDownmix ? '<span class="delivery-downmix-badge">已啟用降混</span>' : ''}<span class="delivery-audio-info">${escapeHTML(audioDesc)}</span>${downmixBtnHtml}<button type="button" class="ev-audio-btn delivery-btn-audio" data-idx="${i}" title="獨立設定此輸出檔案的音軌群組、排序、降混與封裝方式">設定輸出音軌</button></div>
+          <div class="delivery-audio-line"><span class="delivery-options-label">音訊</span>${hasAnyDownmix ? '<span class="delivery-downmix-badge">已啟用降混</span>' : ''}<span class="delivery-audio-info">${escapeHTML(audioDesc)}</span><button type="button" class="ev-audio-btn delivery-btn-audio" data-idx="${i}" title="獨立設定此輸出檔案的音軌群組、排序、降混與封裝方式">設定輸出音軌</button></div>
           ${!audioDelivery ? `<div class="delivery-visual-options">${subtitleSelectHtml}
             <label class="ev-tc-wrap delivery-tc-label" title="在畫面上燒入交付用時間碼"><input type="checkbox" class="ev-tc" data-idx="${i}" ${r.burnTimecode?'checked':''}> 畫面燒入時間碼</label></div>` : ''}
           ${downmixDetailHtml}
@@ -1270,21 +1242,6 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       $('evRowsContainer')?.children[idx + 1]?.scrollIntoView?.({ block: 'nearest' });
     });
     $$('.ev-del').forEach(el => el.onclick = e => { list.removeAt(idxOf(e)); after(); });
-
-    $$('.ev-downmix-btn').forEach(el => el.onclick = e => {
-      const idx = idxOf(e);
-      const row = list.get(idx);
-      if (!row) return;
-      const fromLayout = e.currentTarget.dataset.from;
-      const toLayout = e.currentTarget.dataset.to;
-      const audioSpec = createDeliveryAudioSpec(data.audioProject, row);
-      const toggled = fromLayout && toLayout
-        ? toggleDeliveryDownmix(audioSpec, fromLayout, toLayout, { wav: row.format === 'wav' })
-        : toggleDelivery51Downmix(audioSpec, e.currentTarget.dataset.downmix === '1', { wav: row.format === 'wav' });
-      if (!toggled) return;
-      list.applyRow(idx, applyDeliveryAudioSpec(row, toggled));
-      after();
-    });
 
     $$('.ev-audio-btn').forEach(el => el.onclick = e => {
       const idx = idxOf(e);

@@ -37,6 +37,9 @@ describe('Mac 工具列 responsive 版面', () => {
     expect(menu).toContain('overflow-x:clip');
     expect(menu).not.toContain('overflow:hidden');
     expect(declarations('.menubar-group,.menubar-operations')).toContain('flex-wrap:wrap');
+    expect(standaloneDeclarations('.menubar-operations')).toContain('margin-inline-start:auto');
+    expect(standaloneDeclarations('.menubar-operations')).toContain('justify-content:flex-end');
+    expect(css).not.toMatch(/\.menubar-operations\s*\{[^}]*margin-inline-start\s*:\s*0/);
     expect(css).not.toMatch(/\.menubar[^{}]*\.lbl\s*\{[^}]*display\s*:\s*none/);
     expect(html).toMatch(/id="stMonitorBtn"[\s\S]*class="lbl">監控序列/);
     expect(html).toMatch(/data-act="exp-video"[\s\S]*class="lbl">匯出影片/);

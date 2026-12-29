@@ -190,11 +190,12 @@ function assFilledRect(x0, y0, x1, y1, colorBgr, alphaHex) {
 
 /**
  * 產生 mpv ASS 預覽專用 Dialogue 行（映射至目前專案比例的 PlayResX × 1080）。
- * 100% 藍色畫布邊界永遠常駐；其餘遮幅、安全框、構圖線與字幕基準線僅在 enabled 為 true 時輸出。
+ * 視窗模式下 100% 藍色畫布邊界常駐，全螢幕播放時隱藏；其餘遮幅、安全框、構圖線與字幕基準線僅在 enabled 為 true 時輸出。
  */
 export function buildMpvPreviewGuideEvents({
   guides,
   enabled = true,
+  fullscreen = false,
   safeEnd = '9:59:59.99',
   canvasWidth = 1920,
   canvasHeight = 1080,
@@ -227,8 +228,10 @@ export function buildMpvPreviewGuideEvents({
     }
   }
 
-  // 100% 藍色畫布外框常駐顯示畫面邊界（不論安全框檢視開關狀態）
-  pushEvent(1, assRectOutline(2, 2, W - 2, H - 2, 'FFA300', '00', 2));
+  // 100% 藍色畫布外框於視窗模式常駐顯示畫面邊界；全螢幕播放時不顯示藍色外框
+  if (!fullscreen) {
+    pushEvent(1, assRectOutline(2, 2, W - 2, H - 2, 'FFA300', '00', 2));
+  }
   if (!enabled) return lines;
 
   if (g.actionSafe90) {

@@ -1534,14 +1534,17 @@ describe('字幕列表修改樣式即時同步時間軸區塊', () => {
     expect(block.dataset.styleVertical).toBe('1');
     expect(block.querySelector('.cue-style-vert')?.textContent).toBe('直');
 
-    // 3. 修改字級（白字橫排一樣即時同步 .has-style、data-style-sig 與 title）
+    // 3. 修改字級（白字橫排一樣即時同步 .has-style、data-style-sig 與含句數／字級／座標／樣式名的 title）
     const sizeInput = document.getElementById('tsSize');
     sizeInput.value = '64';
     sizeInput.dispatchEvent(new Event('input', { bubbles: true }));
     block = document.querySelector('#tlTracks .cue-block[data-id="cue-1"]');
     expect(block.classList.contains('has-style')).toBe(true);
     expect(block.dataset.styleSig).toContain('64|');
+    expect(block.title).toContain('#1');
     expect(block.title).toContain('字 64');
+    expect(block.title).toContain('座標(50%,80%)');
+    expect(block.title).toContain('✱ 自訂-01');
   });
 });
 
@@ -1722,8 +1725,8 @@ describe('輸出語言多選與拖曳排序、音量表 Ctrl 多選提示與無�
 
     // 初始總計：6 組 · 20 軌（英語 3組·10軌、國語 1組·2軌、M&E 2組·8軌）
     expect(document.getElementById('audioLiveTotalReadout')?.textContent).toBe('6 組 · 20 軌');
-    // 多語專案預設將 19 顆固定配置範本收合於底部，不阻斷選取卡片與下方明細表
-    expect(document.querySelector('.audio-output-presets')?.open).toBe(false);
+    // 輸出設定不再顯示固定配置範本區塊
+    expect(document.querySelector('.audio-output-presets')).toBeNull();
 
     // 1. 在下方明細表直接點「−」移除 eng-51 (6軌) 與 eng-20-b (2軌) → 上方「本次輸出」與「英語」卡片軌數 0ms 即時連動減少！
     const removeRowById = id => {
