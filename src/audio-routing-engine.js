@@ -17,10 +17,10 @@ import {
   AUDIO_GROUP_ROLES,
   AUDIO_STREAM_LAYOUTS,
   layoutInputWidth,
+  isDownmixLayout,
   normalizeGroupRole,
   defaultLayoutForRole,
   normalizeAudioLanguage,
-  detectLanguageFromText,
   defaultAudioGroupName,
   audioGroupDisposition,
   channelOrderForLayout,
@@ -527,6 +527,48 @@ export class AudioRoutingModel {
         const prevStreams = p.exportLayout?.streams || [];
         if (JSON.stringify(nextStreams) !== JSON.stringify(prevStreams)) p.mode = 'manual';
         p.exportLayout = { streams: nextStreams };
+        const compact = str => String(str || '').replace(/[\s\-_]+/g, '').toLowerCase();
+        for (const stream of nextStreams) {
+          if (stream?.derivedFrom || !Array.isArray(stream?.busIds) || !stream.busIds.length) continue;
+          const busSet = new Set(stream.busIds.map(String));
+          const feeders = [];
+          for (const [sid, smap] of Object.entries(p.sourceMaps || {})) {
+            const feeds = (smap?.channels || []).some(r =>
+              r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.some(bid => busSet.has(String(bid)))
+            );
+            if (feeds) feeders.push({ sid, smap });
+          }
+          if (feeders.length !== 1) continue;
+          const feederMap = feeders[0].smap;
+          if (!Array.isArray(feederMap?.groups) || !feederMap.groups.length) continue;
+          const routeByKey = new Map((feederMap.channels || []).map(r => [`${r.sourceStream}:${r.sourceChannel}`, r]));
+          let groupsChanged = false;
+          for (const sg of feederMap.groups) {
+            if (!sg || sg.enabled === false || !Array.isArray(sg.channels) || sg.channels.length !== stream.busIds.length) continue;
+            const exact = sg.channels.every((ch, idx) => {
+              const r = routeByKey.get(`${ch.sourceStream}:${ch.sourceChannel}`);
+              return r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.length === 1 && String(r.busIds[0]) === String(stream.busIds[idx]);
+            });
+            if (!exact) continue;
+            const prevDefault = defaultAudioGroupName(sg);
+            const prevNoLang = defaultAudioGroupName({ role: sg.role, layout: sg.layout, language: '' });
+            const curSgName = String(sg.name || '').trim();
+            const wasDefaultName = !curSgName || /^A\d+\s+Mono$/i.test(curSgName)
+              || compact(curSgName) === compact(prevDefault)
+              || compact(curSgName) === compact(prevNoLang);
+            const nextLang = normalizeAudioLanguage(stream.language || '');
+            if (nextLang) sg.language = nextLang;
+            else delete sg.language;
+            if (stream.role && !isDownmixLayout(stream.layout)) sg.role = stream.role;
+            if (wasDefaultName) {
+              sg.name = defaultAudioGroupName({ role: sg.role, layout: sg.layout, language: sg.language || '' });
+            }
+            groupsChanged = true;
+          }
+          if (groupsChanged) {
+            feederMap.groups = normalizeSourceGroups(feederMap.groups, feederMap.channels || []) || feederMap.groups;
+          }
+        }
         if (p.monitor) p.monitor = normalizeMonitorState(p.monitor, p.exportLayout.streams);
       },
 
@@ -564,12 +606,56 @@ export class AudioRoutingModel {
         this.setRoutes(sourceId, changes);
       },
 
+      _syncSoleFeederStreamsFromSourceGroups(sourceId) {
+        const map = p.sourceMaps?.[sourceId];
+        const savedGroups = Array.isArray(map?.groups) ? map.groups : [];
+        const streams = Array.isArray(p.exportLayout?.streams) ? p.exportLayout.streams : [];
+        if (!map || !savedGroups.length || !streams.length) return false;
+        const otherUsedBusIds = new Set();
+        for (const [otherId, otherMap] of Object.entries(p.sourceMaps || {})) {
+          if (otherId === sourceId) continue;
+          for (const r of otherMap?.channels || []) {
+            if (r?.enabled === false) continue;
+            for (const bid of r?.busIds || []) otherUsedBusIds.add(String(bid));
+          }
+        }
+        const routeByKey = new Map((map.channels || []).map(r => [`${r.sourceStream}:${r.sourceChannel}`, r]));
+        let changed = false;
+        for (const g of savedGroups) {
+          if (!g || g.enabled === false) continue;
+          const width = layoutWidth(g.layout);
+          const mapped = (g.channels || []).map(ch => {
+            const r = routeByKey.get(`${ch.sourceStream}:${ch.sourceChannel}`);
+            return r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.length === 1 ? String(r.busIds[0]) : '';
+          });
+          if (mapped.length !== width || mapped.some(id => !id || otherUsedBusIds.has(id))) continue;
+          const hit = streams.find(s =>
+            !s?.derivedFrom
+            && Array.isArray(s?.busIds) && s.busIds.length === width
+            && s.busIds.every((id, i) => String(id) === mapped[i])
+          );
+          if (!hit) continue;
+          hit.layout = g.layout;
+          if (g.role) hit.role = g.role; else delete hit.role;
+          if (g.language) hit.language = g.language; else delete hit.language;
+          if (g.channelOrder === 'sideFirst') hit.channelOrder = 'sideFirst'; else delete hit.channelOrder;
+          if (g.disposition) hit.disposition = g.disposition; else delete hit.disposition;
+          hit.name = g.name || defaultAudioGroupName(g);
+          changed = true;
+        }
+        if (changed && p.monitor) {
+          p.monitor = normalizeMonitorState(p.monitor, p.exportLayout.streams);
+        }
+        return changed;
+      },
+
       setSourceGroups(sourceId, groups) {
         const map = p.sourceMaps?.[sourceId];
         if (!map) return false;
         const normalized = normalizeSourceGroups(groups, map.channels || []);
         if (normalized && normalized.length) {
           map.groups = normalized;
+          this._syncSoleFeederStreamsFromSourceGroups(sourceId);
         } else {
           delete map.groups;
         }
@@ -958,13 +1044,11 @@ export class AudioRoutingModel {
           const spec = byWidth[chs.length];
           if (!spec) return { ok: false, error: '請先為此多聲道素材設定音訊編組，再指派至專案音軌' };
           const [role, layout] = spec;
-          const lang = detectLanguageFromText(sourceName || map.sourceName || '');
           grp = {
             id: 'sg-1',
             role,
             layout,
-            ...(lang ? { language: lang } : {}),
-            name: defaultAudioGroupName({ role, layout, language: lang }),
+            name: defaultAudioGroupName({ role, layout, language: '' }),
             channels: chs.map(r => ({ sourceStream: r.sourceStream, sourceChannel: r.sourceChannel })),
           };
           allGroups = [grp];
@@ -1126,7 +1210,6 @@ export class AudioRoutingModel {
         if (!allGroups.length && forceNew) {
           const chs = Array.isArray(map.channels) ? map.channels : [];
           if (chs.length) {
-            const lang = detectLanguageFromText(sourceName || map.sourceName || '');
             const byWidth = { 1: ['mono', 'mono'], 2: ['2.0FM', 'stereo'], 3: ['2.1FM', '2.1'], 6: ['5.1FM', '5.1'], 8: ['7.1FM', '7.1'] };
             const spec = byWidth[chs.length];
             if (spec) {
@@ -1135,8 +1218,7 @@ export class AudioRoutingModel {
                 id: 'sg-1',
                 role,
                 layout,
-                ...(lang ? { language: lang } : {}),
-                name: defaultAudioGroupName({ role, layout, language: lang }),
+                name: defaultAudioGroupName({ role, layout, language: '' }),
                 channels: chs.map(r => ({
                   sourceStream: Math.max(0, Math.floor(Number(r?.sourceStream) || 0)),
                   sourceChannel: Math.max(0, Math.floor(Number(r?.sourceChannel) || 0)),

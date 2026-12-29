@@ -48,7 +48,6 @@ const {
   audioLanguageLabel,
   subtitleLanguageLabel,
   normalizeAudioLanguage,
-  detectLanguageFromText,
   uiChannelLabels,
   sourceChannelGroupLabel,
   hasStructuredAudioGroups,
@@ -273,33 +272,53 @@ function groupLayoutShortTag(layout, count){
   return `${count}ch`;
 }
 
-function isStandaloneMeText(text){
-  const s = String(text || '').trim();
-  if(!s) return false;
-  if(/國際音|音樂音效/.test(s)) return true;
-  return /(?:^|[\s_\-.\d])m&?e(?:$|[\s_\-.])/i.test(s) && !/(?:^|[\s_\-.\d])fm(?:$|[\s_\-.])/i.test(s);
-}
-
 function inferFlatSourceLaneLanguage(lane, sourceMap){
-  const savedGroups = sourceMap ? inferSourceGroupsFromMap(sourceMap, { allowFilename: false }) : [];
-  const enabledGroups = savedGroups.filter(sg => sg.enabled !== false);
-  const voiceGroup = enabledGroups.find(sg => {
-    const m = audioLanguageGroupMeta(sg.language, sg.role);
-    return Boolean(m.language && !m.isMe);
-  });
-  if(voiceGroup) return voiceGroup.language;
-  if(enabledGroups.length && enabledGroups.every(sg => audioLanguageGroupMeta(sg.language, sg.role).isMe)){
-    return 'zxx';
+  const hasExplicitGroups = Array.isArray(sourceMap?.groups) && sourceMap.groups.length > 0;
+  if(hasExplicitGroups){
+    const savedGroups = inferSourceGroupsFromMap(sourceMap, { allowFilename: false });
+    const enabledGroups = savedGroups.filter(sg => sg.enabled !== false);
+    const voiceGroup = enabledGroups.find(sg => {
+      const m = audioLanguageGroupMeta(sg.language, sg.role);
+      return Boolean(m.language && !m.isMe);
+    });
+    if(voiceGroup) return voiceGroup.language;
+    if(enabledGroups.length && enabledGroups.every(sg => audioLanguageGroupMeta(sg.language, sg.role).isMe)){
+      return 'zxx';
+    }
+    return '';
   }
-  const firstStreamLang = sourceMap?.streams?.[0]?.lang;
-  if(firstStreamLang && String(firstStreamLang).toLowerCase() !== 'und'){
-    const norm = normalizeAudioLanguage(firstStreamLang);
-    if(norm) return norm;
+  const routedBusIds = new Set(
+    (sourceMap?.channels || [])
+      .filter(r => r && r.enabled !== false && Array.isArray(r.busIds))
+      .flatMap(r => r.busIds.map(String))
+  );
+  if(routedBusIds.size){
+    const otherUsedBusIds = new Set();
+    const ownSourceId = lane?.sourceId ? String(lane.sourceId) : '';
+    for(const [otherId, otherMap] of Object.entries(State.audioProject?.sourceMaps || {})){
+      if(ownSourceId && String(otherId) === ownSourceId) continue;
+      if(!ownSourceId && otherMap === sourceMap) continue;
+      for(const r of otherMap?.channels || []){
+        if(r?.enabled === false) continue;
+        for(const bid of r?.busIds || []) otherUsedBusIds.add(String(bid));
+      }
+    }
+    const streams = State.audioProject?.exportLayout?.streams || [];
+    const ownerStreams = streams.filter(s =>
+      !s?.derivedFrom
+      && Array.isArray(s?.busIds) && s.busIds.length > 0
+      && s.busIds.some(bid => routedBusIds.has(String(bid)))
+      && !s.busIds.some(bid => otherUsedBusIds.has(String(bid)))
+    );
+    const voiceStream = ownerStreams.find(s => {
+      const m = audioLanguageGroupMeta(s.language, s.role);
+      return Boolean(m.language && !m.isMe);
+    });
+    if(voiceStream) return normalizeAudioLanguage(voiceStream.language);
+    if(ownerStreams.length && ownerStreams.every(s => audioLanguageGroupMeta(s.language, s.role).isMe)){
+      return 'zxx';
+    }
   }
-  const rawName = lane?.source?.name || lane?.label || '';
-  const detected = detectLanguageFromText(rawName);
-  if(detected) return detected;
-  if(isStandaloneMeText(rawName)) return 'zxx';
   return '';
 }
 
@@ -1047,7 +1066,12 @@ function bindTimelineSequenceTabsEvents(tablist, addBtn){
   _seqTabsEventsBound = true;
   addBtn?.addEventListener('click', e => {
     e.preventDefault();
-    openCreateSequenceModal({ onCreated: afterSequenceWorkspaceChanged });
+    createTimelineSequence({
+      mode: 'blank',
+      switchToNew: true,
+      announce: true,
+      onAfterSwitch: afterSequenceWorkspaceChanged,
+    });
   });
   tablist.addEventListener('click', e => {
     const closeBtn = e.target.closest?.('.tl-seq-close');
@@ -1197,17 +1221,45 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
   const { languages, hasMeAudio } = collectTimelineWorkspaceLanguages(precomputedTopItems);
   const seqs = ensureTimelineSequencesInitialized();
   const activeSeqName = seqs.find(s => s.id === State.activeSequenceId)?.name || '主序列';
-  if(languages.length < 2){
+  const showSingleSequenceLang = seqs.length > 1 && languages.length === 1;
+  if(languages.length === 0 || (languages.length < 2 && !showSingleSequenceLang)){
     if(State.timelineLangTab){
       State.timelineLangTab = '';
       _langTabMonitorSnapshot = null;
     }
     bar.hidden = true;
+    tablist.innerHTML = '';
     _lastLangTabsSignature = '';
     if(hint){
       hint.textContent = seqs.length > 1
-        ? `${activeSeqName}（共 ${seqs.length} 個序列 · 切換自動對齊時間碼）`
+        ? `${activeSeqName}（共 ${seqs.length} 個序列 · 右鍵序列可複製或抽出語言）`
         : '';
+    }
+    return;
+  }
+
+  if(showSingleSequenceLang){
+    if(State.timelineLangTab){
+      State.timelineLangTab = '';
+      _langTabMonitorSnapshot = null;
+    }
+    bar.hidden = false;
+    const onlyLang = languages[0];
+    const counts = [];
+    if(onlyLang.audioCount > 0) counts.push(`${onlyLang.audioCount}音`);
+    if(onlyLang.subCount > 0) counts.push(`${onlyLang.subCount}字`);
+    const metaText = counts.join('·');
+    const singleSig = `single:${State.activeSequenceId}|${onlyLang.code}:${onlyLang.label}:${onlyLang.color}:${onlyLang.audioCount}:${onlyLang.subCount}`;
+    if(singleSig !== _lastLangTabsSignature){
+      _lastLangTabsSignature = singleSig;
+      tablist.innerHTML = `<button type="button" role="tab" class="tl-lang-tab" data-lang-tab="${escapeHTML(onlyLang.code)}" aria-selected="true" tabindex="0" style="--tab-lang-color:${escapeHTML(onlyLang.color)}" title="目前序列「${escapeHTML(activeSeqName)}」的語言分類：${escapeHTML(onlyLang.label)}（右鍵可複製為獨立新序列）">`
+        + `<span class="tl-lang-tab-dot" aria-hidden="true"></span>`
+        + `<span>${escapeHTML(onlyLang.label)}</span>`
+        + (metaText ? `<span class="tl-lang-tab-meta">${escapeHTML(metaText)}</span>` : '')
+        + `</button>`;
+    }
+    if(hint){
+      hint.textContent = `${activeSeqName} · ${onlyLang.label}（右鍵序列可複製或抽出語言）`;
     }
     return;
   }
@@ -1221,7 +1273,7 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
   const currentTab = State.timelineLangTab || '';
   bar.hidden = false;
 
-  const sig = languages.map(l => `${l.code}:${l.label}:${l.color}:${l.audioCount}:${l.subCount}`).join('|') + `|me:${hasMeAudio ? 1 : 0}`;
+  const sig = `${State.activeSequenceId}|` + languages.map(l => `${l.code}:${l.label}:${l.color}:${l.audioCount}:${l.subCount}`).join('|') + `|me:${hasMeAudio ? 1 : 0}`;
   if(sig !== _lastLangTabsSignature){
     _lastLangTabsSignature = sig;
     let html = `<button type="button" role="tab" class="tl-lang-tab" data-lang-tab="" aria-selected="false" tabindex="-1" title="顯示所有語言音軌與字幕軌"><span>全部</span></button>`;
@@ -1260,8 +1312,8 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
   if(hint){
     if(!currentTab){
       hint.textContent = seqs.length > 1
-        ? `${activeSeqName} · 全部語言（右鍵語言序列可抽出為獨立序列）`
-        : '點選語言可同步篩選軌道與監聽；右鍵或點「＋ 新序列」可複製為獨立剪輯序列';
+        ? `${activeSeqName} · 全部語言（右鍵序列或語言可複製抽出為獨立序列）`
+        : '點選語言可同步篩選軌道與監聽；右鍵序列可複製或依語言抽出獨立序列';
     }else{
       const activeLang = languages.find(l => l.code === currentTab);
       hint.textContent = `${activeSeqName} · ${activeLang?.label || currentTab}序列`;
@@ -1274,6 +1326,10 @@ export function selectTimelineLanguageTab(langCode, { announce = true } = {}){
   const nextTab = (!raw || raw === '__all__' || raw === 'all') ? '' : normalizeAudioLanguage(raw);
   const { topItems, primaryGroups } = buildUnfilteredTimelineAudioTopItems();
   const { languages } = collectTimelineWorkspaceLanguages(topItems);
+  if(languages.length < 2){
+    State.timelineLangTab = '';
+    return;
+  }
   const validTab = (nextTab && languages.some(l => l.code === nextTab)) ? nextTab : '';
   const prevTab = normalizeAudioLanguage(State.timelineLangTab || '');
   // FPS-SYNC：保留切換當下唯一時間軸時間碼，零誤差帶到目標分頁
@@ -1427,7 +1483,8 @@ function audioRowLayout(){
   let rowIdx=0;
   for(const bucket of buckets){
     let collapsed=false;
-    if(useLangHeaders){
+    const showBucketHeader = useLangHeaders && Boolean(bucket.language);
+    if(showBucketHeader){
       collapsed=!!State.audioLanguageCollapsed?.[bucket.key];
       const projectBucketGroups=bucket.items.filter(it=>it.itemKind==='project-group').map(it=>it.group);
       const hasProjectGroups=projectBucketGroups.length>0;
@@ -1464,8 +1521,8 @@ function audioRowLayout(){
       if(collapsed) continue;
       y0=appendTopAudioItemRows(rows, item, y0, {
         buses,
-        inLangGroup:useLangHeaders,
-        langKey:bucket.key||'',
+        inLangGroup:showBucketHeader,
+        langKey:showBucketHeader ? (bucket.key||'') : '',
         monitor,
         monGroupSet,
         primaryGroupCount:primaryGroups.length,
@@ -3278,8 +3335,6 @@ function renderAtrackGutter(){
         : subMeta;
       const rangeBadge=isProjectGroup ? (row.rangeText || layoutTag) : (row.chRange || row.rangeText || layoutTag);
 
-      const groupSources=[...new Set(row.entries.map(entry=>entry?.source).filter(Boolean))];
-      const hasGroupVocal=groupSources.length>0;
       const isSourceLocked=!!row.source?.locked;
 
       g.innerHTML=
@@ -3293,7 +3348,6 @@ function renderAtrackGutter(){
         `<div class="aggrp-sub">`+
           `<span class="aggrp-range" title="對應音軌範圍">${escapeHTML(rangeBadge)}</span>`+
           `<span class="aggrp-meta" title="${escapeHTML(subMetaTitle)}">${escapeHTML(subMeta)}</span>`+
-          (hasGroupVocal ? `<button type="button" class="audio-vocal-toggle aggrp-vocal-btn"></button>` : '')+
           `<button type="button" class="audio-config-btn ${row.source?'is-source':'is-project'}" title="${row.source?'編輯素材音訊編組與配線':'開啟專案音訊與多語輸出設定'}">配置</button>`+
         `</div>`;
 
@@ -3356,46 +3410,6 @@ function renderAtrackGutter(){
         else window.AudioRouting?.openOutputSettings?.();
       });
 
-      const grpVocalBtn=g.querySelector('.aggrp-vocal-btn');
-      if(grpVocalBtn && hasGroupVocal){
-        const primarySrc=row.source||groupSources[0];
-        const paintGroupVocal=()=>{
-          const laneWave=Wave.getSourceWaveLaneState?.(groupSources);
-          const waveSelection=laneWave?.selection||(Wave.getSourceWaveSelection?.(primarySrc)||'mix');
-          const waveOptions=laneWave?.options||Wave.getSourceWaveOptions?.(primarySrc)||[];
-          const vocalOption=waveOptions.find(item=>item.id==='vocals');
-          const pending=laneWave?.pending??!!vocalOption?.preparing;
-          const selectedVocal=laneWave?.vocalsSelected??waveSelection==='vocals';
-          const lbl=pending?`取消 ${laneWave?.progress??vocalOption.progress}%`:selectedVocal?'原音':'人聲';
-          const ttl=pending
-            ? `${laneWave?.detail||vocalOption?.detail||'分離人聲'}；點擊取消分析`
-            : selectedVocal?'切換回原音波形':'分離配樂並顯示人聲波形';
-          grpVocalBtn.classList.toggle('on',selectedVocal);
-          grpVocalBtn.setAttribute('aria-pressed',laneWave?.mixed?'mixed':String(selectedVocal));
-          if(grpVocalBtn.title!==ttl) grpVocalBtn.title=ttl;
-          if(grpVocalBtn.textContent!==lbl) grpVocalBtn.textContent=lbl;
-        };
-        waveGutterPainters.push(paintGroupVocal);
-        paintGroupVocal();
-        grpVocalBtn.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
-        grpVocalBtn.addEventListener('click',ev=>{
-          ev.preventDefault(); ev.stopPropagation();
-          const liveLane=Wave.getSourceWaveLaneState?.(groupSources);
-          const liveOptions=liveLane?.options||Wave.getSourceWaveOptions?.(primarySrc)||[];
-          const liveVocal=liveOptions.find(item=>item.id==='vocals');
-          const livePending=liveLane?.pending??!!liveVocal?.preparing;
-          const liveSelected=liveLane?.vocalsSelected??((Wave.getSourceWaveSelection?.(primarySrc)||'mix')==='vocals');
-          const next=livePending?'cancel-vocals':liveSelected?'mix':'vocals';
-          const changed=Wave.setSourceWaveLaneSelection
-            ? Wave.setSourceWaveLaneSelection(groupSources,next)
-            : Wave.setSourceWaveSelection?.(primarySrc,next);
-          paintGroupVocal();
-          Promise.resolve(changed).catch(error=>{
-            showToast(`人聲分離未完成：${error?.message||'請重試'}`);
-          }).finally(()=>paintGroupVocal());
-        });
-      }
-
       const grpLockBtn=g.querySelector('.aggrp-lock');
       if(grpLockBtn && row.source){
         grpLockBtn.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
@@ -3416,7 +3430,7 @@ function renderAtrackGutter(){
       }
 
       g.addEventListener('click', ev => {
-        if (ev.target.closest('.aggrp-mon-dot,.aggrp-btn,.audio-config-btn,.audio-expand-btn,.aggrp-vocal-btn,.aggrp-lock,.aggrp-src-unmute')) return;
+        if (ev.target.closest('.aggrp-mon-dot,.aggrp-btn,.audio-config-btn,.audio-expand-btn,.aggrp-lock,.aggrp-src-unmute')) return;
         setSelection({ kind: 'audio', ids: [] });
         focusTrackKind('audio', row.laneId);
         refreshSelectionUI();
@@ -3459,7 +3473,6 @@ function renderAtrackGutter(){
     const g=document.createElement('div');
     const source=row.source;
     const laneSources=row.entries.map(entry=>entry.source);
-    let vocalPending,vocalSelected;
     const muted=timelineSourceMuted(source,row.external,row.sourceId);
     const selected=row.external&&State.selectedAudioClipId===source.id;
     const isLocked=!!source.locked;
@@ -3482,7 +3495,7 @@ function renderAtrackGutter(){
     g.innerHTML=`<span class="alabel">${expandBtn}S${row.index+1}</span>`+
       muteButtonMarkup(muted,row.external?'音檔':'影音素材')+
       `<span class="agsrc-head"><span class="aname" title="${escapeHTML(row.label)}">${escapeHTML(shownName)}</span>${statusPill}</span>`+
-      `<span class="audio-wave-controls"><span class="audio-clip-route"></span><button type="button" class="audio-vocal-toggle"></button><button type="button" class="audio-config-btn is-source" title="編輯素材音訊編組與配線（例：1–2 為 2.0FM、5–10 為 5.1FM）">配置</button></span>`+
+      `<span class="audio-wave-controls"><span class="audio-clip-route"></span><button type="button" class="audio-config-btn is-source" title="編輯素材音訊編組與配線（例：1–2 為 2.0FM、5–10 為 5.1FM）">配置</button></span>`+
       `<button class="alock${isLocked?' locked':''}" title="${isLocked?'解鎖此軌':'鎖定此軌'}">${isLocked?'🔒':'🔓'}</button>`;
     g.querySelector('.audio-expand-btn')?.addEventListener('click',ev=>{
       ev.preventDefault(); ev.stopPropagation();
@@ -3496,7 +3509,7 @@ function renderAtrackGutter(){
       openAudioRoutingForSource(source);
     });
     g.addEventListener('click', ev => {
-      if (ev.target.closest('.audio-clip-mute,.audio-vocal-toggle,.audio-config-btn,.alock,.audio-expand-btn')) return;
+      if (ev.target.closest('.audio-clip-mute,.audio-config-btn,.alock,.audio-expand-btn')) return;
       setSelection({ kind: 'audio', ids: [] });
       focusTrackKind('audio', row.sourceId);
       refreshSelectionUI();
@@ -3511,7 +3524,6 @@ function renderAtrackGutter(){
       ev.preventDefault(); ev.stopPropagation();
       toggleTimelineSourceMute(source,{external:row.external,fallbackSourceId:row.sourceId,select:row.external});
     });
-    const vocalBtn=g.querySelector('.audio-vocal-toggle');
     const routeLabel=g.querySelector('.audio-clip-route');
     const updateWaveControls=()=>{
       const laneWave=Wave.getSourceWaveLaneState?.(laneSources);
@@ -3521,39 +3533,12 @@ function renderAtrackGutter(){
       const waveLabel=selectedOption?waveOptionLabel(selectedOption):laneWave?.label||'MIX（所有聲道）';
       const waveError=selectedOption?.error;
       const waveTitle=waveError?`${waveLabel}\n${waveError.message||waveError}`:waveLabel;
-      const vocalOption=waveOptions.find(item=>item.id==='vocals');
-      vocalPending=laneWave?.pending??!!vocalOption?.preparing;
-      vocalSelected=laneWave?.vocalsSelected??waveSelection==='vocals';
-      const vocalButtonLabel=vocalPending?`取消 ${laneWave?.progress??vocalOption.progress}%`:vocalSelected?'原音':'人聲';
-      const vocalButtonTitle=vocalPending
-        ? `${laneWave?.detail||vocalOption?.detail||'分離人聲'}；目前保留既有波形，完成後切換；點擊取消整列分析`
-        : vocalSelected?'顯示整列原音波形':'分離配樂，顯示整列人聲波形（首次需要下載模型）';
-      const title=`${row.label}\n聲音：${muted?'已關閉':'已開啟'}（點喇叭按鈕切換）\n波形：${waveLabel}\n點人聲按鈕分離配樂；按右鍵可切換 MIX／來源聲道／人聲`;
+      const title=`${row.label}\n聲音：${muted?'已關閉':'已開啟'}（點喇叭按鈕切換）\n波形：${waveLabel}\n按右鍵可切換 MIX／來源聲道／人聲（分離配樂）`;
       if(g.title!==title)g.title=title;
       if(routeLabel.title!==waveTitle)routeLabel.title=waveTitle;
       if(routeLabel.textContent!==waveLabel)routeLabel.textContent=waveLabel;
-      vocalBtn.classList.toggle('on',vocalSelected);
-      vocalBtn.setAttribute('aria-pressed',laneWave?.mixed?'mixed':String(vocalSelected));
-      if(vocalBtn.title!==vocalButtonTitle)vocalBtn.title=vocalButtonTitle;
-      if(vocalBtn.textContent!==vocalButtonLabel)vocalBtn.textContent=vocalButtonLabel;
     };
     waveGutterPainters.push(updateWaveControls);updateWaveControls();
-    vocalBtn?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
-    vocalBtn?.addEventListener('click',ev=>{
-      ev.preventDefault(); ev.stopPropagation();
-      const liveLane=Wave.getSourceWaveLaneState?.(laneSources);
-      const liveOptions=liveLane?.options||Wave.getSourceWaveOptions?.(source)||[];
-      const liveVocal=liveOptions.find(item=>item.id==='vocals');
-      const livePending=liveLane?.pending??!!liveVocal?.preparing;
-      const liveSelected=liveLane?.vocalsSelected??((Wave.getSourceWaveSelection?.(source)||'mix')==='vocals');
-      const next=livePending?'cancel-vocals':liveSelected?'mix':'vocals';
-      const changed=Wave.setSourceWaveLaneSelection
-        ? Wave.setSourceWaveLaneSelection(laneSources,next) : Wave.setSourceWaveSelection?.(source,next);
-      updateWaveControls();
-      Promise.resolve(changed).catch(error=>{
-        showToast(`人聲分離未完成：${error?.message||'請重試'}`);
-      }).finally(()=>updateWaveControls());
-    });
     const lockBtn=g.querySelector('.alock');
     lockBtn?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
     lockBtn?.addEventListener('click',ev=>{

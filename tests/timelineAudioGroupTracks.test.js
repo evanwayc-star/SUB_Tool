@@ -593,4 +593,146 @@ describe('時間軸依音訊群組分軌渲染與控制（5.1FM + 2.0FM）', () 
     displaySpy.mockRestore();
     Media.seek.mockResolvedValue(true);
   });
+
+  it('＋ 新序列直接建立空白序列、右鍵序列才顯示複製選項、刪除確認視窗無 [object Object]、切換不同素材序列時徹底替換音軌且同步右側語言分類', async () => {
+    const { confirmDeleteTimelineSequence, showSequenceTabContextMenu } = await import('../src/timeline-sequences.js');
+    // 準備多語 FTR 序列
+    const ftrClip = {
+      id: 'clip-ftr',
+      name: 'Feature_FTR_24fps.mov',
+      path: 'C:/Feature_FTR_24fps.mov',
+      audioSourceId: 'src-ftr',
+      audioSrc: 'video',
+      dur: 600,
+      in: 0,
+      out: 600,
+      offset: 0,
+      vtrack: 0,
+      primary: true,
+    };
+    const ftrCh = Array.from({ length: 4 }, (_, ch) => ({ sourceStream: 0, sourceChannel: ch }));
+    const ftrProj = registerAudioSource(createBlankProject(4), 'src-ftr', ftrCh);
+    ftrProj.exportLayout = {
+      streams: [
+        { id: 'ftr-eng', name: '2.0FM-英語', role: '2.0FM', language: 'eng', layout: 'stereo', busIds: [ftrProj.buses[0].id, ftrProj.buses[1].id] },
+        { id: 'ftr-cmn', name: '2.0FM-國語', role: '2.0FM', language: 'cmn', layout: 'stereo', busIds: [ftrProj.buses[2].id, ftrProj.buses[3].id] },
+      ],
+    };
+    State.mediaName = ftrClip.name;
+    State.mediaPath = ftrClip.path;
+    State.fps = 24;
+    State.duration = 600;
+    State.clips = [ftrClip];
+    State.audioProject = ftrProj;
+    State.tracks = [
+      { name: 'CH_英語-01', visible: true, locked: false },
+      { name: 'CH_國語-01', visible: true, locked: false },
+    ];
+    State.trackCount = 2;
+    State.cues = [];
+    History.reset();
+
+    // 模擬 FTR 的 element 音軌
+    const ftrEl = { pause: vi.fn(), removeAttribute: vi.fn(), load: vi.fn(), src: 'file:///ftr_ch0.m4a' };
+    const ftrGain = { disconnect: vi.fn(), gain: { value: 1 } };
+    Media.tracks = [
+      Media.bindTrackRouting({ id: 'el0', kind: 'element', source: 'video', el: ftrEl, gain: ftrGain, muted: false, solo: false, volume: 1 }, ftrClip, ftrCh[0], 0),
+    ];
+
+    Timeline.drawTimeline();
+    // 主序列右側語言分類顯示「全部 / 英語 / 國語」
+    expect(document.getElementById('tlLangTabsBar').hidden).toBe(false);
+    expect([...document.querySelectorAll('#tlLangTabs button[role="tab"]')].map(b => b.dataset.langTab)).toEqual(['', 'eng', 'cmn']);
+
+    // 1. 點擊「＋ 新序列」按鈕直接建立空白序列（不跳出複製對話框）
+    document.getElementById('btnAddTimelineSeq').click();
+    expect(document.getElementById('modalBg')?.classList.contains('show')).toBe(false);
+    expect(State.timelineSequences).toHaveLength(2);
+    const blankId = State.activeSequenceId;
+    expect(State.clips).toHaveLength(0);
+    // 切到空白序列後：FTR 的舊 'video' 音軌必須被立即卸載，不可殘留播放；右側語言分類自動隱藏
+    expect(Media.tracks.filter(t => (t.source || 'video') === 'video' && t.kind === 'element')).toHaveLength(0);
+    expect(ftrEl.pause).toHaveBeenCalled();
+    expect(document.getElementById('tlLangTabsBar').hidden).toBe(true);
+
+    // 2. 在空白序列載入完全不同的素材 TLR.mp4（僅英語），取代 'video' 音軌
+    const tlrClip = {
+      id: 'clip-tlr',
+      name: 'Trailer_TLR_2997.mp4',
+      path: 'C:/Trailer_TLR_2997.mp4',
+      audioSourceId: 'src-tlr',
+      audioSrc: 'video',
+      dur: 150,
+      in: 0,
+      out: 150,
+      offset: 0,
+      vtrack: 0,
+      primary: true,
+    };
+    const tlrCh = Array.from({ length: 2 }, (_, ch) => ({ sourceStream: 0, sourceChannel: ch }));
+    const tlrProj = registerAudioSource(createBlankProject(2), 'src-tlr', tlrCh);
+    tlrProj.exportLayout = {
+      streams: [
+        { id: 'tlr-eng', name: '2.0FM-英語', role: '2.0FM', language: 'eng', layout: 'stereo', busIds: [tlrProj.buses[0].id, tlrProj.buses[1].id] },
+      ],
+    };
+    State.mediaName = tlrClip.name;
+    State.mediaPath = tlrClip.path;
+    State.duration = 150;
+    State.clips = [tlrClip];
+    State.audioProject = tlrProj;
+    State.tracks = [{ name: 'CH_英語-TLR', visible: true, locked: false }];
+    State.trackCount = 1;
+    const tlrEl = { pause: vi.fn(), removeAttribute: vi.fn(), load: vi.fn(), src: 'file:///tlr_ch0.m4a' };
+    const tlrGain = { disconnect: vi.fn(), gain: { value: 1 } };
+    Media.tracks = [
+      Media.bindTrackRouting({ id: 'el0', kind: 'element', source: 'video', el: tlrEl, gain: tlrGain, muted: false, solo: false, volume: 1 }, tlrClip, tlrCh[0], 0),
+    ];
+    Media.activeClipId = tlrClip.id;
+    Timeline.drawTimeline();
+    // TLR 序列為單一英語：多序列模式下右側語言分類直接顯示目前序列的「英語」
+    expect(document.getElementById('tlLangTabsBar').hidden).toBe(false);
+    expect([...document.querySelectorAll('#tlLangTabs button[role="tab"]')].map(b => b.dataset.langTab)).toEqual(['eng']);
+
+    // 3. 從 TLR 切回主序列（FTR）：必須立即卸載 TLR 的 'video' 音軌、切換 mediaPath 為 FTR、並透過 ensureClipRuntime 重建 FTR 音軌！
+    const ensureSpy = vi.spyOn(Media, 'ensureClipRuntime').mockResolvedValue();
+    try {
+      Timeline.switchTimelineSequence('seq1', { onAfterSwitch: Timeline.afterSequenceWorkspaceChanged });
+      expect(State.activeSequenceId).toBe('seq1');
+      expect(State.mediaPath).toBe('C:/Feature_FTR_24fps.mov');
+      expect(State.mediaName).toBe('Feature_FTR_24fps.mov');
+      expect(tlrEl.pause).toHaveBeenCalled();
+      expect(tlrGain.disconnect).toHaveBeenCalled();
+      expect(Media.tracks.some(t => t.audioSourceId === 'src-tlr')).toBe(false);
+      expect(ensureSpy).toHaveBeenCalledWith(expect.objectContaining({ path: 'C:/Feature_FTR_24fps.mov', audioSourceId: 'src-ftr' }));
+      // 右側語言分類自動切回主序列的「全部 / 英語 / 國語」
+      expect([...document.querySelectorAll('#tlLangTabs button[role="tab"]')].map(b => b.dataset.langTab)).toEqual(['', 'eng', 'cmn']);
+    } finally {
+      ensureSpy.mockRestore();
+    }
+
+    // 4. 在序列分頁上按右鍵：出現「複製…為新序列…」與「抽出語言」選項
+    showSequenceTabContextMenu({ preventDefault() {}, stopPropagation() {}, clientX: 50, clientY: 50 }, 'seq1', {
+      onChanged: Timeline.afterSequenceWorkspaceChanged,
+    });
+    const ctxText = document.getElementById('ctxmenu')?.textContent || '';
+    expect(ctxText).toContain('複製「主序列」為新序列');
+    expect(ctxText).toContain('抽出「英語」建立新序列');
+
+    // 5. 刪除序列確認視窗：標題與按鈕文字正確，絕不出現 [object Object]
+    HTMLDialogElement.prototype.showModal = HTMLDialogElement.prototype.showModal || function () { this.open = true; };
+    HTMLDialogElement.prototype.close = HTMLDialogElement.prototype.close || function () { this.open = false; };
+    const delPromise = confirmDeleteTimelineSequence(blankId, { onDeleted: Timeline.afterSequenceWorkspaceChanged });
+    const dlg = document.querySelector('dialog[data-confirmation-dialog]');
+    expect(dlg).not.toBeNull();
+    expect(dlg.querySelector('h2')?.textContent).not.toContain('[object Object]');
+    expect(dlg.querySelector('h2')?.textContent).toContain('刪除序列');
+    expect(dlg.querySelector('[data-approve]')?.textContent).toBe('刪除序列');
+    dlg.querySelector('[data-approve]').click();
+    const deleted = await delPromise;
+    expect(deleted).toBe(true);
+    expect(State.timelineSequences).toHaveLength(1);
+
+    Media.tracks = [];
+  });
 });

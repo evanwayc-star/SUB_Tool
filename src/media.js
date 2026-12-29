@@ -1096,6 +1096,7 @@ const Media = {
   bindTrackRouting(track, clip, channel, index=0){
     if(!track) return track;
     Object.assign(track,AudioPipeline.sourceDescriptorFor(clip,channel,index));
+    track._clipFingerprint = clip ? clipSourceFingerprint(clip) : null;
     if(clip && clip.muted) track.muted = true;
     return track;
   },
@@ -1636,10 +1637,19 @@ const Media = {
   _resetForFirstVideo(options={}){
     const replacingVideo=!options.keepVideoTracks&&this.seqOn();
     const preserved=this._captureImageOnlyTimeline();
+    const keepObjectURLs=new Set(preserved?.objectURLs instanceof Set ? preserved.objectURLs : []);
+    for(const seq of Array.isArray(State.timelineSequences)?State.timelineSequences:[]){
+      if(!seq||seq.id===State.activeSequenceId) continue;
+      for(const clip of seq.snapshot?.clips||[]){
+        if(clip?.web?.url) keepObjectURLs.add(clip.web.url);
+        if(clip?.web?.originalUrl) keepObjectURLs.add(clip.web.originalUrl);
+        if(clip?.proxyUrl) keepObjectURLs.add(clip.proxyUrl);
+      }
+    }
     // 首次影片不取代已有的外部音訊；已存在影片時仍採完整取代語意。
     const keepExternalAudioHistory=!this.seqOn();
     const keepExternalAudio=keepExternalAudioHistory&&this.externalAudioSources.length>0;
-    this.reset({keepObjectURLs:preserved?.objectURLs,keepExternalAudio,keepExternalAudioHistory, ...options});
+    this.reset({keepObjectURLs:keepObjectURLs.size?keepObjectURLs:undefined,keepExternalAudio,keepExternalAudioHistory, ...options});
     this._preservedImageTimeline=preserved;
     if(replacingVideo) emit('media:primaryReplaced');
     return !!preserved;
@@ -3595,8 +3605,77 @@ const Media = {
     }
     return target;
   },
-  restoreSequenceEditState(timelineTime){
+  restoreSequenceEditState(timelineTime, options={}){
     this._sequenceEditVersion+=1;
+    const switchingSequence=options?.switchingSequence===true;
+    const trackMatchesClip=(track,clip)=>{
+      if(!clip) return false;
+      if(track.audioSourceId&&clip.audioSourceId&&track.audioSourceId!==clip.audioSourceId) return false;
+      const clipFp=clipSourceFingerprint(clip);
+      if(track._clipFingerprint&&clipFp&&track._clipFingerprint!==clipFp) return false;
+      return true;
+    };
+    const wanted=new Map();
+    for(const clip of State.clips){
+      if(!clip||clip.type==='image') continue;
+      const sourceId=clip.audioSrc||(clip.primary?'video':('clip:'+clip.id));
+      if((sourceId.startsWith('clip:')||(switchingSequence&&sourceId==='video'))&&!wanted.has(sourceId)){
+        wanted.set(sourceId,clip);
+      }
+    }
+    let tracksChanged=false;
+    let videoSourceReplaced=false;
+    if(switchingSequence){
+      const nextTracks=[];
+      for(const track of this.tracks){
+        const sourceId=track.source||'video';
+        if(sourceId!=='video'&&!sourceId.startsWith('clip:')){
+          nextTracks.push(track);
+          continue;
+        }
+        const wantedClip=wanted.get(sourceId)||null;
+        if(track.kind==='native'){
+          if(!wantedClip){
+            track._srcHidden=true;
+            nextTracks.push(track);
+            continue;
+          }
+          if(!trackMatchesClip(track,wantedClip)){
+            videoSourceReplaced=true;
+            tracksChanged=true;
+            if(this.mpvMode){
+              try{ track.gain?.disconnect?.(); track.analyser?.disconnect?.(); }catch(error){}
+              continue;
+            }
+            this.bindTrackRouting(track,wantedClip,{sourceStream:track.sourceStream,sourceChannel:track.sourceChannel},track._nativeChannel??track.sourceChannel??0);
+          }
+          nextTracks.push(track);
+          continue;
+        }
+        if(!wantedClip||!trackMatchesClip(track,wantedClip)){
+          tracksChanged=true;
+          if(sourceId==='video') videoSourceReplaced=true;
+          this._disposeMediaElement(track.el);
+          try{ track.gain?.disconnect?.(); track.analyser?.disconnect?.(); }catch(error){}
+          continue;
+        }
+        nextTracks.push(track);
+      }
+      this.tracks=nextTracks;
+      if(tracksChanged){
+        this.stopElementSources();
+        this.stopBufferSources();
+        this._clipRuntimeReadySources?.clear();
+        if(videoSourceReplaced){
+          this._disposeAltPrimaryAudio();
+          this._stopPreviewMix();
+          this.pendingChannels=[];
+        }
+      }
+      const primaryClip=Seq.primary()||State.clips.find(clip=>clip&&clip.type!=='image')||null;
+      const nv=$('noVideo');
+      if(nv) nv.style.display=primaryClip?'none':'';
+    }
     for(const track of this.tracks){
       const source=track.source||'video';
       if(source!=='video'&&!source.startsWith('clip:'))continue;
@@ -3604,30 +3683,43 @@ const Media = {
         &&(!track.audioSourceId||!clip.audioSourceId||track.audioSourceId===clip.audioSourceId));
       if(clips.length)track.muted=clips.some(clip=>clip.muted);
     }
-    const wanted=new Map();
-    for(const clip of State.clips){
-      if(!clip||clip.type==='image') continue;
-      const sourceId=clip.audioSrc||(clip.primary?'video':('clip:'+clip.id));
-      if(sourceId.startsWith('clip:')&&!wanted.has(sourceId)) wanted.set(sourceId,clip);
+    if(!switchingSequence){
+      this.tracks=this.tracks.filter(track=>{
+        const sourceId=track.source||'video';
+        if(!sourceId.startsWith('clip:')||wanted.has(sourceId)) return true;
+        this._disposeMediaElement(track.el);
+        try{ track.gain?.disconnect?.(); }catch(error){}
+        this._clipRuntimeReadySources?.clear();
+        return false;
+      });
     }
-    this.tracks=this.tracks.filter(track=>{
-      const sourceId=track.source||'video';
-      if(!sourceId.startsWith('clip:')||wanted.has(sourceId)) return true;
-      this._disposeMediaElement(track.el);
-      try{ track.gain?.disconnect?.(); }catch(error){}
-      // The removed track no longer carries enough locator data to rebuild a
-      // full fingerprint.  Clearing is safe: still-live sources with tracks
-      // are skipped below, while trackless sources are revalidated.
-      this._clipRuntimeReadySources?.clear();
-      return false;
-    });
-    if(this.activeClipId&&!Seq.byId(this.activeClipId)) this.activeClipId=null;
+    if(switchingSequence){
+      const activeClip=this.activeClipId?Seq.byId(this.activeClipId):null;
+      const activeSourceStale=!activeClip
+        || tracksChanged
+        || (this.mpvMode && activeClip.path && this._mpvPath && this._clipPreviewPath(activeClip)!==this._mpvPath)
+        || (!this.mpvMode && activeClip.web?.url && video.currentSrc && !this._sameMediaUrl(this._clipPreviewUrl(activeClip),video.currentSrc||video.src));
+      if(activeSourceStale) this.activeClipId=null;
+    }else if(this.activeClipId&&!Seq.byId(this.activeClipId)){
+      this.activeClipId=null;
+    }
     this.applyGains();
 
     const pending=State.clips.filter(clip=>Seq.isFrozen(clip)).map(clip=>this.ensureClipFreezePreview(clip));
     for(const [sourceId,clip] of wanted){
-      const hasTrack=this.tracks.some(track=>(track.source||'video')===sourceId);
-      if(!hasTrack&&!this._clipRuntimeReadySources?.has(clipSourceFingerprint(clip))) pending.push(this.ensureClipRuntime(clip));
+      const hasTrack=switchingSequence
+        ? this.tracks.some(track=>(track.source||'video')===sourceId
+          &&(track.kind==='element'||track.kind==='buffer'||(!this.mpvMode&&track.kind==='native'))
+          &&trackMatchesClip(track,clip))
+        : this.tracks.some(track=>(track.source||'video')===sourceId);
+      if(!hasTrack&&!this._clipRuntimeReadySources?.has(clipSourceFingerprint(clip))){
+        if(switchingSequence&&sourceId==='video'&&!DESK&&!this.mpvMode&&clip.web?.url){
+          const stereoTracks=this._connectStereo('video',clip);
+          if(stereoTracks) this.tracks.push(...stereoTracks);
+        }else{
+          pending.push(this.ensureClipRuntime(clip));
+        }
+      }
     }
     notifyAudioTracks();
     if(this.seqOn()){
@@ -3774,13 +3866,26 @@ const Media = {
     const owns=()=>this._ownsAssetOperation(assetOperation)&&this._sourceStillReferenced(c);
     if(!owns()) return Promise.resolve();
     const sourceId=c.audioSrc||(c.primary?'video':('clip:'+c.id));
-    if(sourceId==='video'||this.tracks.some(track=>(track.source||'video')===sourceId)) return Promise.resolve();
+    const fingerprint=clipSourceFingerprint(c);
+    const hasMatchingTrack=this.tracks.some(track=>(track.source||'video')===sourceId
+      &&(track.kind==='element'||track.kind==='buffer'||(!this.mpvMode&&track.kind==='native'))
+      &&(!track.audioSourceId||!c.audioSourceId||track.audioSourceId===c.audioSourceId)
+      &&(!track._clipFingerprint||!fingerprint||track._clipFingerprint===fingerprint));
+    if(hasMatchingTrack) return Promise.resolve();
     // History restores a browser clip's still-live object URL, not a desktop path.
     // Rebuild its original audio through the same owner used by web import.
-    if(!DESK&&c.web?.url){ this._ensureWebClipAudio(c); return Promise.resolve(); }
+    if(!DESK&&c.web?.url){
+      if(sourceId==='video'){
+        const stereoTracks=this._connectStereo('video',c);
+        if(stereoTracks) this.tracks.push(...stereoTracks);
+        this.syncMuteState(); notifyAudioTracks();
+      }else{
+        this._ensureWebClipAudio(c);
+      }
+      return Promise.resolve();
+    }
     if(!c.path||!DESK) return Promise.resolve();
     if(!this._clipRuntimePromises) this._clipRuntimePromises=new Map();
-    const fingerprint=clipSourceFingerprint(c);
     const existing=this._clipRuntimePromises.get(sourceId);
     // History snapshots recreate plain clip objects.  Reusing work by sourceId
     // alone creates an ABA bug: Undo can remove the old object and Redo can
@@ -3824,7 +3929,7 @@ const Media = {
   /* 加入 clip 的背景音訊/波形（模式同 _bgAudioIngest；音軌以 source='clip:<id>' 標記） */
   async _clipIngest(c, info, operation=null){
     const assetOperation=this._assetOperation(operation,{kind:'clip-ingest',id:c?.id});
-    const sourceId=c.audioSrc||('clip:'+c.id);
+    const sourceId=c.audioSrc||(c.primary?'video':('clip:'+c.id));
     const fingerprint=clipSourceFingerprint(c),sourceCurrent=()=>clipSourceFingerprint(c)===fingerprint&&this._sourceStillReferenced(c);
     const myVer = this._bgVersion;
     const owns=()=>this._ownsAssetOperation(assetOperation)&&this._bgVersion===myVer&&sourceCurrent();
@@ -3894,16 +3999,18 @@ const Media = {
         const out = AudioEngine.createTrackMonitorOutput(); node.connect(out.gain);
         sourceClip=this._liveClipForSource(c);
         if(!sourceClip) return;
-        const tr = this.bindTrackRouting({ id: 'cl-' + sourceClip.id + '-' + i, name: sourceClip.name + '·' + (chs[i].label || ('軌 ' + (i + 1))),
-          kind: 'element', source: sourceId, el, gain: out.gain, gainL: out.gainL, gainR: out.gainR, muted: false, solo: false, volume: 1, file: chs[i].file },sourceClip,descriptors[i],i);
+        const tr = this.bindTrackRouting({ id: sourceId==='video' ? ('el'+i) : ('cl-' + sourceClip.id + '-' + i), name: sourceId==='video' ? (chs[i].label || ('音軌 ' + (i + 1))) : (sourceClip.name + '·' + (chs[i].label || ('軌 ' + (i + 1)))),
+          kind: 'element', source: sourceId, el, gain: out.gain, gainL: out.gainL, gainR: out.gainR, muted: !!sourceClip.muted, solo: false, volume: 1, file: chs[i].file },sourceClip,descriptors[i],i);
         this.attachMeter(tr, node); incoming.push(tr);
       }
-      this._commitOriginalAudioTracks(sourceClip,incoming);
+      this._commitOriginalAudioTracks(sourceClip,incoming,{replace:sourceId==='video'});
       // 依目前 active clip 重新套用可聽集合（新加入的預設隱藏，除非它正是 active）
-      const ac = this._activeClip(); if(ac) this._applyClipAudio(ac);
+      const ac = this._activeClip();
+      if(ac) this._applyClipAudio(ac);
+      else this.syncMuteState();
       // 若正在播這個新段：共同起播入口先確認 mpv 靜音，再啟動元素。
-      if(this.mpvMode && ac && (ac.audioSrc || ('clip:'+ac.id)) === sourceId){
-        if(this.playing) this._restartElements();
+      if(ac && (ac.audioSrc || (ac.primary ? 'video' : ('clip:'+ac.id))) === sourceId){
+        if(this.playing && !this.playbackTransitionPending()) this._restartElements();
       }
     }
     // Keep mother audio available until the cached playback channels can take over.

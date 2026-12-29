@@ -808,7 +808,7 @@ function parseSourceGroupsFromFilename(filename, routes, defaultLanguage = '') {
   if (!name || !Array.isArray(routes) || !routes.length) return null;
   const stem = name.replace(/\.[^.\\/]+$/, '');
   const totalCh = routes.length;
-  const baseLang = normalizeAudioLanguage(defaultLanguage) || detectLanguageFromText(stem);
+  const baseLang = normalizeAudioLanguage(defaultLanguage);
 
   // 1. 優先比對以「+」串接的規格鏈（如 20FM+20ME+51FM+51ME、51FM+20FM、51+20）
   const segments = stem.split(/[\s_\-()[\]{},;/\\]+/).filter(Boolean);
@@ -880,7 +880,45 @@ function parseSourceGroupsFromFilename(filename, routes, defaultLanguage = '') {
  * 3. 否則在母帶含多聲道 packed stream（單一 stream ≤ 8 軌）時由 `sourceMap.streams` 推斷；
  *    單一 >8 軌 stream（無檔名規格提示）不強行壓成 7.1FM 截斷後段聲道。
  */
-function inferSourceGroupsFromMap(sourceMap, { sourceName = '', allowFilename = true } = {}) {
+function hydrateUnsavedSourceGroupsFromProjectStreams(sourceMap, groups, projectStreams, otherUsedBusIds = null) {
+  if (!Array.isArray(groups) || !groups.length || !Array.isArray(projectStreams) || !projectStreams.length) return groups;
+  const routes = Array.isArray(sourceMap?.channels) ? sourceMap.channels : [];
+  const routeByKey = new Map(routes.map(r => [`${Math.max(0, Math.floor(Number(r?.sourceStream) || 0))}:${Math.max(0, Math.floor(Number(r?.sourceChannel) || 0))}`, r]));
+  const otherSet = otherUsedBusIds instanceof Set
+    ? otherUsedBusIds
+    : Array.isArray(otherUsedBusIds)
+      ? new Set(otherUsedBusIds.map(String))
+      : null;
+  return groups.map(g => {
+    const width = layoutInputWidth(g.layout);
+    const mapped = (g.channels || []).map(ch => {
+      const r = routeByKey.get(`${Math.max(0, Math.floor(Number(ch?.sourceStream) || 0))}:${Math.max(0, Math.floor(Number(ch?.sourceChannel) || 0))}`);
+      return r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.length === 1 ? String(r.busIds[0]) : '';
+    });
+    if (mapped.length !== width || mapped.some(id => !id)) return g;
+    if (otherSet && mapped.some(id => otherSet.has(id))) return g;
+    const hit = projectStreams.find(s =>
+      !s?.derivedFrom
+      && Array.isArray(s?.busIds) && s.busIds.length === width
+      && s.busIds.every((id, i) => String(id) === mapped[i])
+      && (s.language || s.role || s.name)
+    );
+    if (!hit) return g;
+    const role = hit.role ? normalizeGroupRole(hit.role, g.layout, hit.name, hit.disposition) : g.role;
+    const layout = defaultLayoutForRole(role, g.layout);
+    const language = normalizeAudioLanguage(hit.language || g.language || '');
+    const name = hit.name || defaultAudioGroupName({ role, layout, language });
+    return {
+      ...g,
+      role,
+      layout,
+      ...(language ? { language } : {}),
+      name,
+    };
+  });
+}
+
+function inferSourceGroupsFromMap(sourceMap, { sourceName = '', allowFilename = true, projectStreams = null, otherUsedBusIds = null } = {}) {
   const routes = Array.isArray(sourceMap?.channels) ? sourceMap.channels : [];
   if (!routes.length) return [];
   const saved = normalizeSourceGroups(sourceMap?.groups, routes);
@@ -888,13 +926,12 @@ function inferSourceGroupsFromMap(sourceMap, { sourceName = '', allowFilename = 
 
   const metaList = Array.isArray(sourceMap?.streams) ? sourceMap.streams : [];
   const firstMeta = metaList[0] || null;
-  const streamLang = firstMeta?.lang && String(firstMeta.lang).toLowerCase() !== 'und'
-    ? normalizeAudioLanguage(firstMeta.lang)
-    : '';
   if (allowFilename) {
     const candidateName = sourceName || sourceMap?.sourceName || firstMeta?.title || '';
-    const fromFilename = parseSourceGroupsFromFilename(candidateName, routes, streamLang);
-    if (fromFilename) return fromFilename;
+    const fromFilename = parseSourceGroupsFromFilename(candidateName, routes);
+    if (fromFilename) {
+      return hydrateUnsavedSourceGroupsFromProjectStreams(sourceMap, fromFilename, projectStreams, otherUsedBusIds);
+    }
   }
 
   const byStream = new Map();
@@ -908,20 +945,23 @@ function inferSourceGroupsFromMap(sourceMap, { sourceName = '', allowFilename = 
   if (!hasPackedMulti) return [];
   if (entries.some(([, list]) => list.length > 8)) return [];
 
-  return entries.map(([streamIdx, list], idx) => {
+  const inferredList = entries.map(([streamIdx, list], idx) => {
     const meta = metaList[streamIdx] || { channels: list.length };
     const inferred = inferGroupFromStream({ ...meta, channels: list.length }, idx);
+    const isMe = String(inferred.role || '').endsWith('ME');
+    const language = isMe ? 'zxx' : '';
     return {
       id: `sg-${idx + 1}`,
       role: inferred.role,
       layout: inferred.layout,
-      ...(inferred.language ? { language: inferred.language } : {}),
+      ...(language ? { language } : {}),
       ...(inferred.channelOrder === 'sideFirst' ? { channelOrder: 'sideFirst' } : {}),
       ...(inferred.disposition ? { disposition: inferred.disposition } : {}),
-      name: inferred.name,
+      name: defaultAudioGroupName({ role: inferred.role, layout: inferred.layout, language }),
       channels: list,
     };
   });
+  return hydrateUnsavedSourceGroupsFromProjectStreams(sourceMap, inferredList, projectStreams, otherUsedBusIds);
 }
 
 function buildSourceGroupsFromPreset(preset, routes) {

@@ -163,6 +163,16 @@ describe('FileAuthority', () => {
         { path: 'F:\\Audio\\voice.wav' },
         { path: 'E:\\B-roll\\shot-01.mov' },
       ],
+      sequences: [
+        {
+          id: 'seq2',
+          name: 'TLR',
+          clips: [{ path: 'D:\\Media\\trailer.mp4' }, { path: null }],
+          externalAudioSources: [{ path: 'F:\\Audio\\trailer-en.wav' }],
+          cues: [{ text: 'C:\\Users\\Evan\\seq-secret.txt' }],
+          notes: [{ text: 'C:\\Windows\\System32\\cmd.exe' }],
+        },
+      ],
       cues: [{ text: 'C:\\Users\\Evan\\secret.txt' }],
     });
 
@@ -170,6 +180,8 @@ describe('FileAuthority', () => {
       'D:\\Media\\master.mxf',
       'E:\\B-roll\\shot-01.mov',
       'F:\\Audio\\voice.wav',
+      'D:\\Media\\trailer.mp4',
+      'F:\\Audio\\trailer-en.wav',
     ]);
   });
 

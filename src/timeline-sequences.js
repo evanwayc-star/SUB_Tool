@@ -39,7 +39,6 @@ const {
   audioLanguageInfo,
   audioLanguageLabel,
   normalizeAudioLanguage,
-  detectLanguageFromText,
   inferSourceGroupsFromMap,
   audioLanguageGroupMeta,
   normalizeMonitorState,
@@ -74,35 +73,52 @@ function reserveSequenceId(rawId, used) {
   return nextSequenceId(used);
 }
 
-function isStandaloneMeName(text) {
-  const s = String(text || '').trim();
-  if (!s) return false;
-  if (/國際音|音樂音效/.test(s)) return true;
-  return /(?:^|[\s_\-.\d])m&?e(?:$|[\s_\-.])/i.test(s) && !/(?:^|[\s_\-.\d])fm(?:$|[\s_\-.])/i.test(s);
-}
-
 function inferExternalSourceLanguage(extSource, audioProject) {
   const srcId = extSource?.audioSourceId;
   const sm = srcId ? audioProject?.sourceMaps?.[srcId] : null;
-  const savedGroups = sm ? inferSourceGroupsFromMap(sm, { allowFilename: false }) : [];
-  const enabledGroups = savedGroups.filter(sg => sg.enabled !== false);
-  const voiceGrp = enabledGroups.find(sg => {
-    const m = audioLanguageGroupMeta(sg.language, sg.role);
-    return Boolean(m.language && !m.isMe);
-  });
-  if (voiceGrp) return normalizeAudioLanguage(voiceGrp.language);
-  if (enabledGroups.length && enabledGroups.every(sg => audioLanguageGroupMeta(sg.language, sg.role).isMe)) {
-    return 'zxx';
+  const hasExplicitGroups = Array.isArray(sm?.groups) && sm.groups.length > 0;
+  if (hasExplicitGroups) {
+    const savedGroups = inferSourceGroupsFromMap(sm, { allowFilename: false });
+    const enabledGroups = savedGroups.filter(sg => sg.enabled !== false);
+    const voiceGrp = enabledGroups.find(sg => {
+      const m = audioLanguageGroupMeta(sg.language, sg.role);
+      return Boolean(m.language && !m.isMe);
+    });
+    if (voiceGrp) return normalizeAudioLanguage(voiceGrp.language);
+    if (enabledGroups.length && enabledGroups.every(sg => audioLanguageGroupMeta(sg.language, sg.role).isMe)) {
+      return 'zxx';
+    }
+    return '';
   }
-  const streamLang = sm?.streams?.[0]?.lang;
-  if (streamLang && String(streamLang).toLowerCase() !== 'und') {
-    const norm = normalizeAudioLanguage(streamLang);
-    if (norm) return norm;
+  const routedBusIds = new Set(
+    (sm?.channels || [])
+      .filter(r => r && r.enabled !== false && Array.isArray(r.busIds))
+      .flatMap(r => r.busIds.map(String))
+  );
+  if (routedBusIds.size) {
+    const otherUsedBusIds = new Set();
+    for (const [otherId, otherMap] of Object.entries(audioProject?.sourceMaps || {})) {
+      if (String(otherId) === String(srcId)) continue;
+      for (const r of otherMap?.channels || []) {
+        if (r?.enabled === false) continue;
+        for (const bid of r?.busIds || []) otherUsedBusIds.add(String(bid));
+      }
+    }
+    const ownerStreams = (audioProject?.exportLayout?.streams || []).filter(s =>
+      !s?.derivedFrom
+      && Array.isArray(s?.busIds) && s.busIds.length > 0
+      && s.busIds.some(bid => routedBusIds.has(String(bid)))
+      && !s.busIds.some(bid => otherUsedBusIds.has(String(bid)))
+    );
+    const voiceStream = ownerStreams.find(s => {
+      const m = audioLanguageGroupMeta(s.language, s.role);
+      return Boolean(m.language && !m.isMe);
+    });
+    if (voiceStream) return normalizeAudioLanguage(voiceStream.language);
+    if (ownerStreams.length && ownerStreams.every(s => audioLanguageGroupMeta(s.language, s.role).isMe)) {
+      return 'zxx';
+    }
   }
-  const rawName = extSource?.name || extSource?.path || '';
-  const detected = normalizeAudioLanguage(detectLanguageFromText(rawName));
-  if (detected) return detected;
-  if (isStandaloneMeName(rawName)) return 'zxx';
   return '';
 }
 
@@ -630,11 +646,14 @@ function applySequenceSnapshotToLiveState(targetSeq, targetTime, { onSwitched = 
   const materializedClips = materializeClipsForRuntime(snap.clips);
   Seq.restore(materializedClips);
   Seq.recomputeDuration();
+  const primaryClip = Seq.primary() || State.clips.find(clip => clip && clip.type !== 'image') || null;
+  State.mediaPath = primaryClip?.path || null;
+  State.mediaName = primaryClip?.name || null;
 
   const clampedTime = State.duration > 0
     ? Math.min(Math.max(0, targetTime), State.duration)
     : Math.max(0, targetTime);
-  void Media.restoreSequenceEditState(clampedTime);
+  void Media.restoreSequenceEditState(clampedTime, { switchingSequence: true });
 
   if (targetSeq.history && Array.isArray(targetSeq.history.stack) && targetSeq.history.stack.length) {
     History.stack = targetSeq.history.stack;
@@ -848,6 +867,7 @@ export function openCreateSequenceModal({
   };
 
   const initialSuggested = suggestNameFor(initialSource.id, resolvedDefaultMode);
+  const initialIsBlank = resolvedDefaultMode === 'blank';
   const bodyHtml =
     `<div class="dlg-stack" style="display:flex;flex-direction:column;gap:12px">` +
       `<label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">` +
@@ -855,15 +875,15 @@ export function openCreateSequenceModal({
         `<input type="text" id="newSeqNameInput" maxlength="48" value="${escapeHTML(initialSuggested)}" placeholder="例如：90秒預告剪輯、英語序列" style="padding:6px 8px;font-size:13px">` +
       `</label>` +
       `<label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">` +
-        `<span style="color:var(--text-dim);font-weight:600">複製來源序列</span>` +
-        `<select id="newSeqSourceSel" style="padding:6px 8px;font-size:12.5px">${sourceOptionsHtml}</select>` +
-      `</label>` +
-      `<label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">` +
         `<span style="color:var(--text-dim);font-weight:600">內容建立方式</span>` +
         `<select id="newSeqModeSel" style="padding:6px 8px;font-size:12.5px">${buildModeOptionsHtml(initialSource.id, resolvedDefaultMode)}</select>` +
       `</label>` +
+      `<label id="newSeqSourceWrap" style="display:${initialIsBlank ? 'none' : 'flex'};flex-direction:column;gap:5px;font-size:12.5px">` +
+        `<span style="color:var(--text-dim);font-weight:600">複製來源序列</span>` +
+        `<select id="newSeqSourceSel" style="padding:6px 8px;font-size:12.5px">${sourceOptionsHtml}</select>` +
+      `</label>` +
       `<p class="dlg-hint" style="margin:0;font-size:12px;color:var(--text-dim);line-height:1.5">` +
-        `新序列為獨立時間軸：在新序列切割、刪減影片或修改字幕不會影響原序列；切換序列時會自動對齊當下的播放時間碼。` +
+        `新序列為獨立時間軸：在新序列載入不同素材、切割影片或修改字幕皆不會影響原序列；切換序列時會自動對齊播放時間碼。` +
       `</p>` +
     `</div>`;
 
@@ -893,6 +913,7 @@ export function openCreateSequenceModal({
 
   setTimeout(() => {
     const nameInp = document.getElementById('newSeqNameInput');
+    const srcWrap = document.getElementById('newSeqSourceWrap');
     const srcSel = document.getElementById('newSeqSourceSel');
     const modeSel = document.getElementById('newSeqModeSel');
     let userEditedName = false;
@@ -904,6 +925,7 @@ export function openCreateSequenceModal({
     });
     const refreshSuggested = () => {
       if (!srcSel || !modeSel || !nameInp) return;
+      if (srcWrap) srcWrap.style.display = modeSel.value === 'blank' ? 'none' : 'flex';
       const next = suggestNameFor(srcSel.value, modeSel.value);
       if (!userEditedName || nameInp.value === lastSuggested) {
         nameInp.value = next;
@@ -964,13 +986,11 @@ export async function confirmDeleteTimelineSequence(seqId, { onDeleted = null } 
   }
   const target = State.timelineSequences.find(s => s.id === seqId);
   if (!target) return false;
-  const ok = await requestConfirmation({
-    title: `刪除序列「${target.name}」`,
-    message: `確定要刪除序列「${target.name}」嗎？此動作不會影響其他序列的影片與字幕。`,
-    confirmLabel: '刪除序列',
-    cancelLabel: '取消',
-    danger: true,
-  });
+  const ok = await requestConfirmation(
+    `刪除序列「${target.name}」`,
+    `確定要刪除序列「${target.name}」嗎？此動作不會影響其他序列的影片與字幕。`,
+    '刪除序列',
+  );
   if (!ok) return false;
   return deleteTimelineSequence(seqId, { onAfterSwitch: onDeleted });
 }
@@ -994,6 +1014,10 @@ export function showSequenceTabContextMenu(e, seqId, { onChanged = null } = {}) 
       label: `從「${target.name}」抽出「${l.label}」建立新序列…`,
       act: () => openCreateSequenceModal({ defaultSourceId: target.id, defaultMode: `lang:${l.code}`, onCreated: onChanged }),
     })),
+    {
+      label: '新增空白序列',
+      act: () => createTimelineSequence({ mode: 'blank', switchToNew: true, announce: true, onAfterSwitch: onChanged }),
+    },
     { sep: true },
     {
       label: '重新命名序列…',

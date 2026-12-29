@@ -107,9 +107,9 @@ describe('16 軌 20FM+20ME+51FM+51ME 自動辨識與選擇性配置（僅配 20F
       sourceName: 'The Land of Sometimes_FTR_24fps_20FM+20ME+51FM+51ME.mov',
     });
     expect(parsed.map(g => [g.role, g.layout, g.language || '', g.channels.length, g.channels[0].sourceChannel])).toEqual([
-      ['2.0FM', 'stereo', 'eng', 2, 0],
+      ['2.0FM', 'stereo', '', 2, 0],
       ['2.0ME', 'stereo', 'zxx', 2, 2],
-      ['5.1FM', '5.1', 'eng', 6, 4],
+      ['5.1FM', '5.1', '', 6, 4],
       ['5.1ME', '5.1', 'zxx', 6, 10],
     ]);
 
@@ -163,9 +163,9 @@ describe('16 軌 20FM+20ME+51FM+51ME 自動辨識與選擇性配置（僅配 20F
     vi.runAllTimers();
 
     expect(State.audioProject.buses).toHaveLength(8);
-    expect(State.audioProject.exportLayout.streams.map(s => [s.name, s.role, s.language, s.busIds.length])).toEqual([
-      ['2.0FM-英語', '2.0FM', 'eng', 2],
-      ['5.1FM-英語', '5.1FM', 'eng', 6],
+    expect(State.audioProject.exportLayout.streams.map(s => [s.name, s.role, s.language || '', s.busIds.length])).toEqual([
+      ['2.0FM', '2.0FM', '', 2],
+      ['5.1FM', '5.1FM', '', 6],
     ]);
 
     // Ch 1-2 -> A1-A2，Ch 3-4 (2.0ME) 未配線，Ch 5-10 -> A3-A8，Ch 11-16 (5.1ME) 未配線
@@ -427,15 +427,15 @@ describe('依發音語言分組（時間軸／音量表／專案音軌設定）�
         },
       });
 
-      // 1. 時間軸：不擅自把尚未配置的 16ch 拆出 20ME/51ME，並直接依發音語言分成「英語 (S1, S2)」與「國語 (S3)」
+      // 1. 時間軸：不擅自把尚未配置的 16ch 拆出 20ME/51ME，也不把未配置新素材誤標為英語，依已設定的發音語言分成「英語」與「國語」，未配置素材列於下方且不產生未指定語言標題
       Timeline.drawTimeline();
       const langHeads = [...document.querySelectorAll('#tlGutterAtracks .tl-audlang-head .tl-audlang-name')].map(el => el.textContent);
       expect(langHeads).toEqual(['英語', '國語']);
       expect(document.querySelectorAll('#tlGutterAtracks .agtrack-group')).toHaveLength(0);
       const flatNames = [...document.querySelectorAll('#tlGutterAtracks .agtrack.has-vocal-control .aname')].map(el => el.textContent);
-      expect(flatNames).toEqual(['…20FM+20ME+51FM+51ME.mov', '…20FM.wav', '…20FM_國語.wav']);
+      expect(flatNames).toEqual(['…20FM.wav', '…20FM_國語.wav', '…20FM+20ME+51FM+51ME.mov']);
       const statusTexts = [...document.querySelectorAll('#tlGutterAtracks .audio-src-status')].map(el => el.textContent);
-      expect(statusTexts).toEqual(['16ch 未配置', 'A1–A2', 'A1–A2']);
+      expect(statusTexts).toEqual(['A1–A2', 'A1–A2', '16ch 未配置']);
 
       // 2. 音量表：同時揭露「16 聲道未配置」與「…20FM_國語.wav 與 …20FM.wav 共用 A1–A2」
       document.getElementById('mixerPanel').classList.add('show');
@@ -659,11 +659,16 @@ describe('依發音語言分組（時間軸／音量表／專案音軌設定）�
         },
       });
 
-      // 1. 更動上方 S1 (16ch MOV)：點「僅勾選 FM」後即使直接點「更新本素材專案軌（#audioSyncSourceGroupsToProject）」並儲存，
+      // 1. 更動上方 S1 (16ch MOV)：新素材預設為未指定語言，手動套用英語並點「僅勾選 FM」與「更新本素材專案軌（#audioSyncSourceGroupsToProject）」儲存後，
       //    下方兩個獨立 WAV 的 A1–A2 群組與配線必須完整保留，且時間軸上兩個獨立 WAV 都不得消失！
       AudioRouting.openForClip('clip-land');
       vi.runAllTimers();
+      expect(document.querySelector('.audio-src-grp-table .audio-sg-lang').value).toBe('');
       expect(document.getElementById('audioSyncSourceGroupsToProject').textContent).toContain('更新本素材專案軌');
+      const batchLang = document.getElementById('audioSgBatchLang');
+      batchLang.value = 'eng';
+      batchLang.dispatchEvent(new Event('change'));
+      vi.runAllTimers();
       document.getElementById('audioSgSelectFmOnly').click();
       vi.runAllTimers();
       document.getElementById('audioSyncSourceGroupsToProject').click();
@@ -895,10 +900,10 @@ describe('依發音語言分組（時間軸／音量表／專案音軌設定）�
     expect(allocateIndependentExternalAudioTrack(proj, 'src-16ch', { sourceName: 'Movie_20FM+20ME+51FM+51ME.wav' })).toBe(true);
 
     expect(proj.buses).toHaveLength(10);
-    expect(proj.exportLayout.streams.map(s => [s.name, s.language, s.busIds.length])).toEqual([
+    expect(proj.exportLayout.streams.map(s => [s.name, s.language || '', s.busIds.length])).toEqual([
       ['2.0FM-英語', 'eng', 2],
-      ['2.0FM-國語', 'cmn', 2],
-      ['5.1FM-英語', 'eng', 6],
+      ['2.0FM', '', 2],
+      ['5.1FM', '', 6],
     ]);
     expect(proj.sourceMaps['src-eng-20'].channels.map(c => c.busIds)).toEqual([['ab1'], ['ab2']]);
     expect(proj.sourceMaps['src-cmn-20'].channels.every(c => c.busIds.length === 1 && !['ab1', 'ab2'].includes(c.busIds[0]))).toBe(true);
@@ -1167,7 +1172,7 @@ describe('依發音語言分組（時間軸／音量表／專案音軌設定）�
     ]);
   });
 
-  it('時間軸配置鈕一律置於人聲鈕右側、ME 顯示國際音而非未指定、主專案音軌設定可直接選用哪個素材的哪個編組並自動消除未指定語言', () => {
+  it('時間軸不再顯示重複的綠色人聲按鈕（改由右鍵選單操作）、ME 顯示 M&E 而非未指定、主專案音軌設定可直接選用哪個素材的哪個編組並自動消除未指定語言', () => {
     const nMov = 'The Land of Sometimes_FTR_24fps_20FM+20ME+51FM+51ME.mov';
     const nWavEng = 'The Land of Sometimes_FTR_24fps_20FM.wav';
     const nWavCmn = 'The Land of Sometimes_FTR_24fps_20FM_國語.wav';
@@ -1244,17 +1249,17 @@ describe('依發音語言分組（時間軸／音量表／專案音軌設定）�
         },
       });
 
-      // 1. 時間軸上每條音軌的「配置」按鈕一律在「人聲」按鈕右邊，且群組軌皆有鎖頭、不放多餘的 M/S 按鈕
+      // 1. 時間軸上每條音軌皆保留「配置」按鈕與鎖頭、不放多餘的綠色「人聲」按鈕（右鍵選單已有「人聲（分離配樂）」）及 M/S 按鈕
       Timeline.drawTimeline();
       const flatRow = document.querySelector('#tlGutterAtracks .agtrack.has-vocal-control');
       expect(flatRow).not.toBeNull();
       const flatBtns = [...flatRow.querySelectorAll('.audio-wave-controls > button')].map(b => b.className);
-      expect(flatBtns[0]).toContain('audio-vocal-toggle');
-      expect(flatBtns[1]).toContain('audio-config-btn');
+      expect(flatBtns).toHaveLength(1);
+      expect(flatBtns[0]).toContain('audio-config-btn');
       const groupRows = [...document.querySelectorAll('#tlGutterAtracks .agtrack-group')];
       expect(groupRows.length).toBeGreaterThanOrEqual(2);
       expect(groupRows.every(r => r.querySelector('.aggrp-lock') !== null)).toBe(true);
-      expect(document.querySelectorAll('#tlGutterAtracks .aggrp-mute, #tlGutterAtracks .aggrp-solo, #tlGutterAtracks .tl-audlang-mute')).toHaveLength(0);
+      expect(document.querySelectorAll('#tlGutterAtracks .audio-vocal-toggle, #tlGutterAtracks .aggrp-vocal-btn, #tlGutterAtracks .aggrp-mute, #tlGutterAtracks .aggrp-solo, #tlGutterAtracks .tl-audlang-mute')).toHaveLength(0);
 
       // 2. 單檔配置視窗裡 2.0ME / 5.1ME 語言顯示「M&E」而非「未指定」或「國際音」
       AudioRouting.openForClip('clip-land');
@@ -1870,5 +1875,113 @@ describe('輸出語言多選與拖曳排序、音量表 Ctrl 多選提示與無�
     } finally {
       extListSpy.mockRestore();
     }
+  });
+
+  it('新素材匯入預設為「未指定」語言（忽略容器預設 eng 與檔名文字），且改回「未指定」時時間軸語言標籤即時與儲存後皆完全移除', () => {
+    // 模擬多序列下在「空白序列 3」載入容器預設帶 lang:'eng' 且檔名含「(國語)」的新影片素材
+    State.timelineSequences = [
+      { id: 'seq1', name: '主序列', snapshot: null },
+      { id: 'seq2', name: '空白序列 2', snapshot: null },
+      { id: 'seq3', name: '空白序列 3', snapshot: null },
+    ];
+    State.activeSequenceId = 'seq3';
+    State.timelineLangTab = '';
+    State.tracks = [{ name: '軌道 1', visible: true, locked: false }];
+    State.trackCount = 1;
+    State.clips = [{
+      id: 'hail-clip',
+      name: 'V_九品芝麻官 (國語) Hail the Judge | 預告 Trailer.mp4',
+      path: 'C:/V_九品芝麻官 (國語) Hail the Judge _ 預告 Trailer.mp4',
+      audioSourceId: 'video',
+      audioSrc: 'video',
+      primary: true,
+      dur: 151, in: 0, out: 151, offset: 0, vtrack: 0,
+    }];
+    State.audioProject = registerAudioSource(
+      normalizeAudioProject({ buses: [], sourceMaps: {}, exportLayout: { streams: [] } }),
+      'video',
+      [{ sourceStream: 0, sourceChannel: 0 }, { sourceStream: 0, sourceChannel: 1 }],
+      { streams: [{ sourceStream: 0, channels: 2, lang: 'eng' }] },
+    );
+
+    // 1. 新素材剛進入：時間軸不得出現「英語 1音」或「國語 1音」標籤
+    Timeline.drawTimeline();
+    const langBar = document.getElementById('tlLangTabsBar');
+    expect(langBar.hidden).toBe(true);
+    expect(document.querySelectorAll('#tlLangTabs button[role="tab"]')).toHaveLength(0);
+
+    // 開啟「配置」：語言預設為「未指定」（''），群組名稱為「2.0FM」
+    AudioRouting.openForClip('hail-clip');
+    vi.runAllTimers();
+    let langSel = document.querySelector('.audio-src-grp-table .audio-sg-lang');
+    let nameInput = document.querySelector('.audio-src-grp-table .audio-sg-name');
+    expect(langSel.value).toBe('');
+    expect(nameInput.value).toBe('2.0FM');
+
+    // 2. 使用者手動將語言設為「英語」並儲存 → 時間軸顯示「英語 1音」
+    langSel.value = 'eng';
+    langSel.dispatchEvent(new Event('change'));
+    vi.runAllTimers();
+    expect(document.querySelector('.audio-src-grp-table .audio-sg-name').value).toBe('2.0FM-英語');
+    modalBtn('儲存配線').click();
+    vi.runAllTimers();
+
+    Timeline.drawTimeline();
+    expect(langBar.hidden).toBe(false);
+    expect(document.querySelector('#tlLangTabs')?.textContent).toContain('英語');
+    expect(State.audioProject.exportLayout.streams[0].language).toBe('eng');
+
+    // 3. 再次開啟「配置」並改回「未指定」→ 視窗尚未關閉的即時預覽與按「儲存配線」後，背景「英語 1音」皆立即消失！
+    AudioRouting.openForClip('hail-clip');
+    vi.runAllTimers();
+    langSel = document.querySelector('.audio-src-grp-table .audio-sg-lang');
+    expect(langSel.value).toBe('eng');
+    langSel.value = '';
+    langSel.dispatchEvent(new Event('change'));
+    vi.runAllTimers();
+
+    // 視窗開啟當下背景時間軸的「英語 1音」已即時移除，群組名稱同步退回「2.0FM」
+    expect(document.querySelector('.audio-src-grp-table .audio-sg-name').value).toBe('2.0FM');
+    expect(langBar.hidden).toBe(true);
+    expect(document.querySelectorAll('#tlLangTabs button[role="tab"]')).toHaveLength(0);
+
+    modalBtn('儲存配線').click();
+    vi.runAllTimers();
+    Timeline.drawTimeline();
+    expect(langBar.hidden).toBe(true);
+    expect(document.querySelectorAll('#tlLangTabs button[role="tab"]')).toHaveLength(0);
+    expect(State.audioProject.sourceMaps.video.groups[0].language).toBeUndefined();
+    expect(State.audioProject.exportLayout.streams[0].language).toBeUndefined();
+    expect(State.audioProject.exportLayout.streams[0].name).toBe('2.0FM');
+
+    // 4. 從「專案音軌設定」設為英語後再改回「未指定」，同樣雙向清除不殘留
+    AudioRouting.openOutputSettings();
+    vi.runAllTimers();
+    let outLangSel = document.querySelector('.audio-output-table .audio-output-lang');
+    outLangSel.value = 'eng';
+    outLangSel.dispatchEvent(new Event('change', { bubbles: true }));
+    vi.runAllTimers();
+    modalBtn('儲存輸出設定').click();
+    vi.runAllTimers();
+    Timeline.drawTimeline();
+    expect(langBar.hidden).toBe(false);
+    expect(document.querySelector('#tlLangTabs')?.textContent).toContain('英語');
+
+    AudioRouting.openOutputSettings();
+    vi.runAllTimers();
+    outLangSel = document.querySelector('.audio-output-table .audio-output-lang');
+    outLangSel.value = '';
+    outLangSel.dispatchEvent(new Event('change', { bubbles: true }));
+    vi.runAllTimers();
+    expect(langBar.hidden).toBe(true);
+    modalBtn('儲存輸出設定').click();
+    vi.runAllTimers();
+    Timeline.drawTimeline();
+    expect(langBar.hidden).toBe(true);
+    expect(State.audioProject.sourceMaps.video.groups[0].language).toBeUndefined();
+    expect(State.audioProject.exportLayout.streams[0].language).toBeUndefined();
+
+    State.timelineSequences = [];
+    State.activeSequenceId = 'seq1';
   });
 });

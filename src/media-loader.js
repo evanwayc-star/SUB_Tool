@@ -617,7 +617,7 @@ export async function _loadViaMpv(ctx, p, info, projectRestore=null, intakeToken
     // metadata／聲道準備，但母素材繼續播放時仍須接收 mpv 的實際時鐘。
     const ownsTransport=ctx.captureMediaOwnership();
     adapter.onEvent(e=>{
-      if(!ownsTransport()||getPlayerAdapter()!==adapter||!ctx.mpvMode||!ctx._sourceStillReferenced(primary)) return;
+      if(!ownsTransport()||getPlayerAdapter()!==adapter||!ctx.mpvMode||!ctx.seqOn()) return;
       ctx.observeMpvEvent(e);
     });
 

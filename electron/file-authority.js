@@ -33,7 +33,9 @@ const QUEUE_LOG_FILE = /\.log$/i;
  * 從專案資料物件中萃取明確宣告的外部媒體檔案路徑。
  * 
  * 安全限制：
- * 僅限 `project.media.path`、`project.clips[].path` 及 `project.externalAudioSources[].path`，
+ * 僅限 `project.media.path`、`project.clips[].path`、`project.externalAudioSources[].path`，
+ * 以及多序列專案內各序列明確宣告之 `project.sequences[].clips[].path` 與
+ * `project.sequences[].externalAudioSources[].path`，
  * 避免字幕文字或備註中看似路徑的字串意外取得讀取權限。
  * 
  * @param {object} [project] 專案資料物件
@@ -58,6 +60,19 @@ function collectProjectMediaPaths(project) {
   const audioSources = Array.isArray(project?.externalAudioSources) ? project.externalAudioSources : [];
   for (const source of audioSources) {
     add(source?.path);
+  }
+
+  const sequences = Array.isArray(project?.sequences) ? project.sequences : [];
+  for (const seq of sequences) {
+    if (!seq || typeof seq !== 'object') continue;
+    const seqClips = Array.isArray(seq.clips) ? seq.clips : [];
+    for (const clip of seqClips) {
+      add(clip?.path);
+    }
+    const seqAudioSources = Array.isArray(seq.externalAudioSources) ? seq.externalAudioSources : [];
+    for (const source of seqAudioSources) {
+      add(source?.path);
+    }
   }
 
   return paths;

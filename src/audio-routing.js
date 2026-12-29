@@ -43,7 +43,6 @@ const {
   groupAudioItemsByLanguage,
   shouldGroupAudioByLanguage,
   formatDistinctiveSourceName,
-  detectLanguageFromText,
 } = audioGroups;
 
 const PRESET_AUDIO_LANG_CODES = new Set(AUDIO_LANGUAGES.map(l => l.code));
@@ -375,7 +374,11 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, {
   manualTargetAssigned = false,
 } = {}) {
   if (!routes.length) return '';
-  const groups = inferSourceGroupsFromMap(sourceMap, { sourceName });
+  const groups = inferSourceGroupsFromMap(sourceMap, {
+    sourceName,
+    projectStreams,
+    otherUsedBusIds,
+  });
   const totalCh = routes.length;
   const enabledGroups = groups.filter(g => g.enabled !== false);
   const enabledChCount = enabledGroups.reduce((sum, g) => sum + layoutWidth(g.layout), 0);
@@ -779,7 +782,11 @@ function openForRoutingSource(source, editor=null, uiState=null){
     `<button class="audio-count-preset" type="button" data-count="${n}">${n}</button>`
   ).join('');
   const sourceName=source.name||'';
-  const inferredGroups=inferSourceGroupsFromMap(sourceMap,{sourceName});
+  const inferredGroups=inferSourceGroupsFromMap(sourceMap,{
+    sourceName,
+    projectStreams:p.exportLayout?.streams,
+    otherUsedBusIds,
+  });
   const enabledGroups=inferredGroups.filter(g=>g.enabled!==false);
   const hasUnroutedEnabledGroups=enabledGroups.some(g=>
     (g.channels||[]).every(ch=>{
@@ -834,9 +841,6 @@ function openForRoutingSource(source, editor=null, uiState=null){
         const curP=editor.current();
         const curMap=curP.sourceMaps?.[sourceId];
         const curRoutes=curMap?.channels||[];
-        const curGroups=inferSourceGroupsFromMap(curMap,{sourceName});
-        const curEnabled=curGroups.filter(g=>g.enabled!==false);
-        const otherProtected=hasProtectedOtherAudioSources(curP, sourceId);
         const curOtherUsedBusIds=new Set();
         for(const [otherKey, otherMap] of Object.entries(curP.sourceMaps||{})){
           if(otherKey===sourceId) continue;
@@ -845,6 +849,13 @@ function openForRoutingSource(source, editor=null, uiState=null){
             for(const bid of r?.busIds||[]) curOtherUsedBusIds.add(String(bid));
           }
         }
+        const curGroups=inferSourceGroupsFromMap(curMap,{
+          sourceName,
+          projectStreams:curP.exportLayout?.streams,
+          otherUsedBusIds:curOtherUsedBusIds,
+        });
+        const curEnabled=curGroups.filter(g=>g.enabled!==false);
+        const otherProtected=hasProtectedOtherAudioSources(curP, sourceId);
         const needAutoSync=curEnabled.some(g=>
           (g.channels||[]).every(ch=>{
             const r=curRoutes.find(item=>item.sourceStream===ch.sourceStream && item.sourceChannel===ch.sourceChannel);
@@ -894,14 +905,27 @@ function openForRoutingSource(source, editor=null, uiState=null){
       rerender();
     });
     const currentInferredGroups=()=>{
-      const curMap=editor.current().sourceMaps?.[sourceId];
-      return inferSourceGroupsFromMap(curMap,{sourceName});
+      const curP=editor.current();
+      const curMap=curP.sourceMaps?.[sourceId];
+      const curOther=new Set();
+      for(const [otherKey, otherMap] of Object.entries(curP.sourceMaps||{})){
+        if(otherKey===sourceId) continue;
+        for(const r of otherMap?.channels||[]){
+          if(r?.enabled===false) continue;
+          for(const bid of r?.busIds||[]) curOther.add(String(bid));
+        }
+      }
+      return inferSourceGroupsFromMap(curMap,{
+        sourceName,
+        projectStreams:curP.exportLayout?.streams,
+        otherUsedBusIds:curOther,
+      });
     };
     const commitSourceGroupsFromDom=({ rebuild = false } = {})=>{
       const cur=editor.current();
       const curMap=cur.sourceMaps?.[sourceId];
       const curRoutes=curMap?.channels||[];
-      const existing=inferSourceGroupsFromMap(curMap,{sourceName});
+      const existing=currentInferredGroups();
       const nextGroups=readSourceGroupsFromDialog(curRoutes,existing);
       editor.setSourceGroups(sourceId,nextGroups);
       if(rebuild) rerender();
@@ -1353,7 +1377,10 @@ function collectProjectAudioSourceCatalog(p){
     const routes=map.channels||[];
     const fullName=nameById.get(sid)||sid;
     const shortName=formatDistinctiveSourceName(fullName, allFullNames, { maxLen: 26 });
-    const inferred=inferSourceGroupsFromMap(map, { sourceName: fullName });
+    const inferred=inferSourceGroupsFromMap(map, {
+      sourceName: fullName,
+      projectStreams: p.exportLayout?.streams,
+    });
     let items;
     if(inferred.length){
       items=inferred.map((g, gIdx)=>{
@@ -1377,15 +1404,14 @@ function collectProjectAudioSourceCatalog(p){
       });
     }else if(byWidth[routes.length]){
       const [role, layout]=byWidth[routes.length];
-      const lang=detectLanguageFromText(fullName);
-      const name=defaultAudioGroupName({ role, layout, language: lang });
+      const name=defaultAudioGroupName({ role, layout, language: '' });
       const chRange=routes.length===1 ? 'Ch 1' : `Ch 1–${routes.length}`;
       items=[{
         sourceId:sid,
         sourceName:fullName,
         shortName,
         groupIndex:-1,
-        group:{ role, layout, ...(lang?{language:lang}:{}), name, channels:routes.map(r=>({sourceStream:r.sourceStream,sourceChannel:r.sourceChannel})) },
+        group:{ role, layout, name, channels:routes.map(r=>({sourceStream:r.sourceStream,sourceChannel:r.sourceChannel})) },
         width:routes.length,
         chRange,
         enabled:true,

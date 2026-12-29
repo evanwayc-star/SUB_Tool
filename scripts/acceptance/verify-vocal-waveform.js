@@ -36,8 +36,22 @@ $voice.Dispose()`;
 
 const snapshot='JSON.stringify({clips:SUB.State.clips,audio:SUB.State.audioProject,active:SUB.Media.activeSource,history:SUB.History.committedSnapshot()})';
 async function clickToggle(client){
-  const rect=await client.evaluate(`(()=>{const r=document.querySelector('.audio-vocal-toggle').getBoundingClientRect();
-    return {left:r.left,top:r.top,width:r.width,height:r.height}})()`);
+  const isVocalOrPending=await client.evaluate(`(()=>{
+    const c=SUB.State.clips[0], s=SUB.Wave._sourceState(c);
+    return Boolean(s?.vocals?.loading || SUB.Wave.getSourceWaveSelection(c)==='vocals');
+  })()`);
+  const menuId=isVocalOrPending ? 'wave:mix' : 'wave:vocals';
+  await client.evaluate(`(()=>{
+    const row=document.querySelector('#tlGutterAtracks .agtrack');
+    const r=row.getBoundingClientRect();
+    row.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:r.left+12,clientY:r.top+12}));
+  })()`);
+  const rect=await waitFor(()=>client.evaluate(`(()=>{
+    const item=document.querySelector('#ctxmenu [data-menu-id="${menuId}"]');
+    if(!item) return null;
+    const r=item.getBoundingClientRect();
+    return r.width>0 && r.height>0 ? {left:r.left,top:r.top,width:r.width,height:r.height} : null;
+  })()`),'右鍵波形選單項目 '+menuId,10000);
   await dispatchClick(client,rect);
 }
 
@@ -72,7 +86,7 @@ async function closeWindow(client,child){
     const version=await waitFor(()=>client.evaluate("document.querySelector('#appVersion')?.textContent"),'App 內版本標記',30000);
     if(version!=='v'+require(path.join(ROOT,'package.json')).version)throw new Error('App 內版本不符：'+version);
     await waitFor(()=>client.evaluate(`Boolean(window.SUB?.State.clips.length&&SUB.Media.tracks.length&&
-      SUB.Wave.getSourceWaveform(SUB.State.clips[0]).peaks&&document.querySelector('.audio-vocal-toggle'))`),'母素材與原音波形',60000);
+      SUB.Wave.getSourceWaveform(SUB.State.clips[0]).peaks&&document.querySelector('#tlGutterAtracks .agtrack'))`),'母素材與原音波形',60000);
     await delay(3000);
     const before=await client.evaluate(snapshot),started=Date.now();
     await client.evaluate('window.__originalVocalAcceptancePeaks=SUB.Wave.getSourceWaveform(SUB.State.clips[0]).peaks');
@@ -129,7 +143,7 @@ async function closeWindow(client,child){
     if(restored.pending||JSON.stringify(restored.peaks)!==JSON.stringify(persistedPeaks)||!restored.label.includes('快取'))
       throw new Error('重開後未直接使用完整人聲快取');
     const restoreSeconds=(Date.now()-reopened)/1000;
-    await waitFor(()=>client.evaluate(`Boolean(document.querySelector('.audio-vocal-toggle'))`),'重開後列頭按鈕',10000);
+    await waitFor(()=>client.evaluate(`Boolean(document.querySelector('#tlGutterAtracks .agtrack'))`),'重開後音軌列頭',10000);
     await clickToggle(client);
     await closeWindow(client,child);client=null;child=null;
     child=launch();client=await connectWindow(port);
