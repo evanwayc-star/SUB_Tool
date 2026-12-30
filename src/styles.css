@@ -1386,6 +1386,8 @@ body.sub-mode-on .sub-row.active { background: transparent; box-shadow: none; }
 .track-style .ts-angle-dial.is-dragging:not(:disabled)::after{background:var(--accent-hover)}
 .track-style .ts-angle-dial:disabled{cursor:not-allowed;opacity:.5}
 .track-style select{background:var(--panel2);border:1px solid var(--border2);border-radius:4px;color:var(--text);font-size:12px;padding:2px 4px;max-width:150px}
+.track-style select[hidden]{display:none}
+.track-style .ts-font-group{min-width:0;max-width:100%;flex:0 1 auto}
 .track-style input[type=color]{width:26px;height:22px;padding:0;border:1px solid var(--line,#3a4150);border-radius:4px;background:none;cursor:pointer}
 .ts-edit-preview{font-size:12px;padding:4px 6px;border-radius:4px;border:1px solid var(--border2);background:var(--panel2);color:var(--text);margin-left:8px;width:210px;height:44px;resize:vertical;vertical-align:middle;line-height:1.25}
 /* v4.25.6 字幕列表右側：樣式摘要（分組膠囊）＋ 常用樣式名稱徽章。
@@ -3074,7 +3076,7 @@ dialog:modal{overscroll-behavior:contain}
   border-color: var(--red) !important;
 }
 @media(prefers-reduced-motion:reduce){
-  button,.sub-row,.splitter-v,.splitter-h,.splitter-v::before,.splitter-h::before,.splitter-v::after,.splitter-h::after,.tl-lane-divider,.tl-lane-divider::after,.toast,.toast-action,.tl-seq-pill,.tl-seq-tab,.tl-seq-add-btn,.tl-lang-tab,.gh-filter-btn,.audio-output-drag,.transport .btns .icon,.transport .tp-btn,.track-style .ts-toggle,.track-style .ts-angle-dial,.track-style .ts-angle-dial::after,.track-style .ts-angle-dial .ts-angle-needle,.mx-strip,.mx-btn,.mx-fader-val{transition:none}
+  button,.sub-row,.splitter-v,.splitter-h,.splitter-v::before,.splitter-h::before,.splitter-v::after,.splitter-h::after,.tl-lane-divider,.tl-lane-divider::after,.toast,.toast-action,.tl-seq-pill,.tl-seq-tab,.tl-seq-add-btn,.tl-lang-tab,.gh-filter-btn,.audio-output-drag,.transport .btns .icon,.transport .tp-btn,.track-style .ts-toggle,.track-style .ts-angle-dial,.track-style .ts-angle-dial::after,.track-style .ts-angle-dial .ts-angle-needle,.mx-strip,.mx-btn,.mx-fader-val,.combobox-toggle .icon,.listbox-option,.segmented-item,.chip,.switch,.switch::before{transition:none}
   button:active:not(:disabled),.toast-action:active,.tl-seq-tab:active,.tl-lang-tab:active,.gh-filter-btn:active{transform:none}
   .input-error{animation:none;outline:2px solid var(--red);outline-offset:2px}
   .statusbar .dot.busy{animation:none;opacity:1;box-shadow:0 0 0 2px rgba(245,158,11,.35)}
@@ -3712,7 +3714,194 @@ button.icon.sub-active .scene-cut-badge{background:rgba(13,16,23,.82);border-col
 .settings-perf-label{font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap}
 .settings-perf-bar select{height:28px;padding:0 8px;border-radius:6px;border:1px solid var(--border2);background:var(--bg);color:var(--text);font-family:inherit;font-size:12.5px}
 .settings-perf-summary{font-size:12px;color:var(--text-dim);margin-left:auto}
+.settings-category-bar{display:flex;align-items:center;flex-wrap:wrap;gap:5px;padding:0 18px 10px;flex-shrink:0}
+@media(max-width:620px){
+  .settings-perf-bar{padding-inline:14px}
+  .settings-perf-summary{margin-left:0;flex-basis:100%}
+  .settings-category-bar{padding-inline:14px}
+}
 body.low-spec .menubar::before{backdrop-filter:none;background:rgba(13,16,23,0.98)}
 body.low-spec .sc-hover-tag{backdrop-filter:none}
 body.low-spec .sc-hover-card,body.low-spec .modal{box-shadow:0 4px 12px rgba(0,0,0,.45)}
 body.low-spec *{transition-duration:0s!important}
+
+/* ===== Master UI Native Component Contracts (Obsidian Material) =====
+   注意：本專案既有樣式表未使用 @layer base，若放入 @layer components 會低於上方未分層的
+   通用 button / input 規則；因此直接置於同層級末端，以明確契約類別與原生／ARIA 屬性驅動狀態。 */
+.visually-hidden:where(:not(:focus-within,:active)){
+  position:absolute;inline-size:1px;block-size:1px;margin:-1px;padding:0;border:0;
+  overflow:hidden;clip-path:inset(50%);white-space:nowrap;
+}
+
+/* 1. Combobox + Input Group + Listbox */
+.combobox{position:relative;display:inline-flex;align-items:center;min-inline-size:0}
+.ts-font-combobox{inline-size:126px;max-inline-size:100%}
+.combobox .input-group{
+  display:inline-flex;align-items:stretch;inline-size:100%;min-inline-size:0;
+  min-block-size:var(--control-height,24px);block-size:var(--control-height,24px);
+  background:var(--panel2);border:1px solid var(--border2);border-radius:5px;
+  transition:border-color .14s ease,background-color .14s ease,box-shadow .14s ease;
+}
+.combobox .input-group:hover:not(:has(:disabled)){border-color:var(--border-strong);background:var(--panel3)}
+.combobox .input-group:has(.input-group-field:focus){
+  border-color:var(--accent);background:var(--bg);
+  box-shadow:0 0 0 1px rgba(245,158,11,.35);
+}
+.combobox .input-group:has(:disabled){opacity:.55;cursor:not-allowed}
+.combobox .input-group-field{
+  flex:1 1 auto;min-inline-size:0;inline-size:100%;block-size:100%;
+  padding:0 4px 0 7px;border:0;border-radius:4px 0 0 4px;background:transparent;
+  color:var(--text);font:inherit;font-size:12px;line-height:1.2;
+  text-overflow:ellipsis;
+}
+.combobox .input-group-field:focus{border-color:transparent}
+.combobox .input-group-field:disabled{cursor:not-allowed}
+button.combobox-toggle{
+  flex:0 0 22px;inline-size:22px;min-block-size:0;block-size:100%;padding:0;
+  display:inline-flex;align-items:center;justify-content:center;
+  border:0;border-inline-start:1px solid rgba(255,255,255,.07);border-radius:0 4px 4px 0;
+  background:transparent;color:var(--text-dim);cursor:pointer;transform:none;
+}
+button.combobox-toggle:hover:not(:disabled){color:var(--text);background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.07)}
+button.combobox-toggle:active:not(:disabled){transform:none}
+button.combobox-toggle:disabled{cursor:not-allowed}
+button.combobox-toggle svg.icon{
+  display:block;flex:none;inline-size:13px;block-size:13px;padding:0;border:0;background:none;
+  transition:transform .16s cubic-bezier(.16,1,.3,1),color .14s ease;
+}
+.input-group-field[aria-expanded="true"] + button.combobox-toggle svg.icon{transform:rotate(180deg);color:var(--accent)}
+
+.listbox{
+  position:fixed;z-index:10020;display:flex;flex-direction:column;gap:2px;
+  padding:5px;margin:0;overflow-y:auto;overscroll-behavior:contain;
+  background:#121621;border:1px solid rgba(255,255,255,.22);border-radius:9px;
+  box-shadow:0 14px 36px rgba(0,0,0,.72),0 0 0 1px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.06);
+  color:var(--text);font-size:12.5px;
+}
+.listbox[hidden]{display:none}
+.listbox-option{
+  display:flex;align-items:center;gap:7px;min-block-size:29px;padding:4px 9px;
+  border-radius:6px;cursor:pointer;user-select:none;color:var(--text);
+  transition:background-color .1s ease,color .1s ease;
+}
+.listbox-option[hidden]{display:none}
+.listbox-option[aria-selected="true"]{background:rgba(245,158,11,.18);color:#fffbeb}
+.listbox-option[aria-checked="true"] .listbox-check{color:var(--accent);font-weight:700}
+.listbox-check,.listbox-action-plus{
+  flex:0 0 14px;inline-size:14px;text-align:center;font-size:12px;line-height:1;color:var(--text-dim);
+}
+.listbox-option-label{
+  flex:1 1 auto;min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.listbox-action{
+  margin-block-start:3px;padding-block-start:6px;
+  border-block-start:1px solid rgba(255,255,255,.09);color:#fcd34d;font-weight:600;
+}
+.listbox-action .listbox-action-plus{color:var(--accent);font-weight:700}
+.listbox-action[aria-selected="true"]{background:rgba(245,158,11,.24);color:#fffbeb}
+.listbox-empty{
+  padding:8px 10px;color:var(--text-dim);font-size:12px;text-align:center;white-space:normal;line-height:1.45;
+}
+.listbox-empty[hidden]{display:none}
+
+/* 2. Segmented Control */
+.segmented{
+  --segmented-inset:3px;
+  --segmented-item-radius:6px;
+  --segmented-font-size:12.5px;
+  display:inline-flex;align-items:center;gap:2px;max-inline-size:100%;overflow-x:auto;
+  min-block-size:36px;padding:var(--segmented-inset);
+  background:#0a0d14;border:1px solid var(--border2);
+  border-radius:calc(var(--segmented-item-radius) + var(--segmented-inset));
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.45);
+}
+.segmented-sm{min-block-size:30px;--segmented-font-size:12px;--segmented-item-radius:5px}
+.segmented-item{
+  position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  min-block-size:calc(30px - 2 * var(--segmented-inset));padding:3px 11px;
+  border-radius:var(--segmented-item-radius);border:1px solid transparent;
+  background:transparent;color:var(--text-dim);
+  font-size:var(--segmented-font-size);font-weight:600;white-space:nowrap;
+  cursor:pointer;user-select:none;
+  transition:background-color .14s ease,color .14s ease,border-color .14s ease,box-shadow .14s ease;
+}
+.segmented-item:hover:not(:has(:disabled)):not([disabled]){color:var(--text)}
+input.segmented-input{
+  position:absolute;inset:0;margin:0;padding:0;border:0;background:none;opacity:0;cursor:inherit;inline-size:100%;block-size:100%;
+}
+.segmented-item:is(:has(.segmented-input:checked),[aria-pressed="true"],[aria-selected="true"]){
+  background:linear-gradient(180deg,#252e42 0%,#1c2333 100%);
+  border-color:rgba(245,158,11,.5);
+  color:#fef3c7;
+  box-shadow:0 1px 3px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.1);
+}
+.segmented-item:has(.segmented-input:focus-visible),
+button.segmented-item:focus-visible{
+  border-color:rgba(245,158,11,.65);outline:none;
+}
+.segmented-item:is(:has(.segmented-input:disabled),[disabled],[aria-disabled="true"]){
+  opacity:.48;cursor:not-allowed;
+}
+
+/* 3. Filter Chips */
+.chip{
+  --chip-height:28px;
+  --chip-inset:4px;
+  position:relative;display:inline-flex;align-items:center;gap:5px;flex:0 0 auto;
+  block-size:var(--chip-height);padding-inline:10px;
+  border-radius:999px;border:1px solid var(--border2);
+  background:rgba(15,19,28,.85);color:var(--text-dim);
+  font-size:12px;font-weight:550;white-space:nowrap;
+  cursor:pointer;user-select:none;
+  transition:background-color .14s ease,border-color .14s ease,color .14s ease;
+}
+.chip-sm{--chip-height:25px;padding-inline:8px;gap:4px;font-size:11.5px}
+.chip:hover:not(:has(:disabled)){border-color:var(--border-strong);color:var(--text);background:var(--panel3)}
+input.chip-input{
+  position:absolute;inset:0;margin:0;padding:0;border:0;background:none;opacity:0;cursor:inherit;inline-size:100%;block-size:100%;
+}
+.chip-label{overflow:hidden;text-overflow:ellipsis}
+.chip-count{
+  display:inline-flex;align-items:center;justify-content:center;
+  min-inline-size:17px;block-size:16px;padding-inline:4.5px;margin-inline-end:-2px;
+  border-radius:999px;background:rgba(255,255,255,.07);color:var(--text-faint);
+  font-size:10.5px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1;
+}
+.chip-count[hidden]{display:none}
+.chip:has(.chip-input:checked){
+  background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.55);color:#fef3c7;font-weight:650;
+}
+.chip:has(.chip-input:checked) .chip-count{
+  background:rgba(245,158,11,.28);color:#fde68a;
+}
+.chip:has(.chip-input:focus-visible){
+  border-color:rgba(245,158,11,.65);outline:none;
+}
+.chip:has(.chip-input:disabled){
+  opacity:.48;cursor:not-allowed;
+}
+
+/* 4. Semantic Meter */
+meter.meter{
+  --meter-height:6px;
+  --meter-background:rgba(255,255,255,.08);
+  -webkit-appearance:none;appearance:none;
+  display:block;inline-size:100%;block-size:var(--meter-height);
+  border:0;border-radius:999px;background:var(--meter-background);overflow:hidden;
+}
+meter.meter::-webkit-meter-inner-element{display:block;block-size:100%}
+meter.meter::-webkit-meter-bar{
+  background:var(--meter-background);border:0;border-radius:999px;block-size:var(--meter-height);
+}
+meter.meter::-webkit-meter-optimum-value{
+  background:linear-gradient(90deg,#0284c7,#38bdf8);border-radius:999px;
+}
+meter.meter::-webkit-meter-suboptimum-value{
+  background:linear-gradient(90deg,#d97706,#fbbf24);border-radius:999px;
+}
+meter.meter::-webkit-meter-even-less-good-value{
+  background:linear-gradient(90deg,#dc2626,#f87171);border-radius:999px;
+}
+meter.meter::-moz-meter-bar{border-radius:999px;background:#38bdf8}
+meter.meter:-moz-meter-sub-optimum::-moz-meter-bar{background:#fbbf24}
+meter.meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:#f87171}

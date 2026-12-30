@@ -329,17 +329,35 @@ export function showSettingsModal() {
         </button>
       </div>
       <div class="settings-perf-bar" role="region" aria-label="效能模式設定">
-        <label class="settings-perf-label" for="settingsPerfMode">效能模式</label>
-        <select id="settingsPerfMode" aria-label="效能模式">
-          <option value="auto">自動偵測（建議）</option>
-          <option value="balanced">標準模式（720p Proxy／完整快取）</option>
-          <option value="low-spec">低配備模式（480p Proxy／省記憶體與低重繪負載）</option>
-        </select>
+        <span class="settings-perf-label" id="settingsPerfLabel">效能模式</span>
+        <div class="segmented segmented-sm" id="settingsPerfMode" role="radiogroup" aria-labelledby="settingsPerfLabel">
+          <label class="segmented-item" title="依核心數與記憶體自動套用最佳效能設定（建議）">
+            <input type="radio" class="segmented-input" name="settingsPerfModeRadio" value="auto" checked>
+            自動偵測
+          </label>
+          <label class="segmented-item" title="720p Proxy／完整快取">
+            <input type="radio" class="segmented-input" name="settingsPerfModeRadio" value="balanced">
+            標準模式
+          </label>
+          <label class="segmented-item" title="480p Proxy／省記憶體與低重繪負載">
+            <input type="radio" class="segmented-input" name="settingsPerfModeRadio" value="low-spec">
+            低配備
+          </label>
+        </div>
         <span id="settingsPerfSummary" class="settings-perf-summary" role="status" aria-live="polite"></span>
       </div>
       <div class="settings-search-bar">
         <div class="settings-search-controls"><input id="settingsSearch" type="search" aria-label="搜尋快捷鍵" placeholder="搜尋動作或按鍵（如：播放、Ctrl+S）" autocomplete="off" aria-controls="settingsTbody" aria-describedby="settingsResultCount"><button id="settingsSearchClear" class="btn" type="button" hidden>清除</button></div>
         <span id="settingsResultCount" role="status" aria-live="polite"></span>
+      </div>
+      <div class="settings-category-bar" id="settingsCategoryChips" role="radiogroup" aria-label="快捷鍵分類篩選">
+        ${[{ name: '', shortLabel: '全部' }, ...actionCategories.map(c => ({ name: c.name, shortLabel: c.name.replace('（Betacam）', '') }))].map((cat, idx) => (
+          `<label class="chip chip-sm" title="${cat.name || '顯示全部快捷鍵分類'}">` +
+          `<input type="radio" class="chip-input" name="settingsCategoryFilter" value="${cat.name}"${idx === 0 ? ' checked' : ''}>` +
+          `<span class="chip-label">${cat.shortLabel}</span>` +
+          `<span class="chip-count" data-category-count="${cat.name}">0</span>` +
+          `</label>`
+        )).join('')}
       </div>
       <p id="settingsKeyboardHelp" class="settings-keyboard-help">點擊欄位後按下按鍵、轉動旋鈕／滾輪（含水平滾輪、滑鼠中／側鍵、MIDI 旋鈕）即可錄製 · Delete／Backspace 清除 · Esc 結束 · 「固定」不可修改</p>
       <div id="settingsMidiStatus" class="settings-midi-status" role="status" aria-live="polite" hidden></div>
@@ -402,11 +420,15 @@ export function showSettingsModal() {
   };
   activeSettingsClose = close;
 
-  const perfSelect = modal.querySelector('#settingsPerfMode');
+  const perfGroup = modal.querySelector('#settingsPerfMode');
   const perfSummary = modal.querySelector('#settingsPerfSummary');
   const renderPerfSummary = () => {
     const profile = syncPerformanceModeClass();
-    if (perfSelect) perfSelect.value = profile.mode;
+    if (perfGroup) {
+      for (const radio of perfGroup.querySelectorAll('input[type="radio"]')) {
+        radio.checked = radio.value === profile.mode;
+      }
+    }
     if (!perfSummary) return;
     const hw = State.hardwareInfo;
     const hwLabel = hw?.cpuCount && hw?.totalMemBytes
@@ -418,15 +440,17 @@ export function showSettingsModal() {
     perfSummary.textContent = hwLabel ? `${modeText} · ${hwLabel}` : modeText;
   };
   renderPerfSummary();
-  if (perfSelect) {
-    perfSelect.onchange = () => {
-      State.performanceMode = perfSelect.value;
+  if (perfGroup) {
+    perfGroup.addEventListener('change', e => {
+      const radio = e.target.closest('input[type="radio"]');
+      if (!radio || !radio.checked) return;
+      State.performanceMode = radio.value;
       const profile = syncPerformanceModeClass();
       renderPerfSummary();
       void saveConfig();
       emit('timeline:invalidate');
       showToast(profile.lowSpec ? '已切換為低配備模式（新轉檔與播放器將套用省資源設定）' : '已切換為標準模式');
-    };
+    });
   }
 
   const midiStatusEl = modal.querySelector('#settingsMidiStatus');
@@ -483,19 +507,55 @@ export function showSettingsModal() {
 
   const tbody = document.getElementById('settingsTbody');
   const search = modal.querySelector('#settingsSearch');
-  const filterRows = () => {
-    const query=search.value.trim().toLocaleLowerCase().replace(/\s+/g,'');
-    const rows=[...tbody.querySelectorAll('tr[data-search]')];
-    let count=0;
-    for(const row of rows){
-      const text=(row.dataset.search+' '+[...row.querySelectorAll('input')].map(input=>input.value).join(' ')).toLocaleLowerCase().replace(/\s+/g,'');
-      row.hidden=!!query&&!text.includes(query);if(!row.hidden) count++;
+  const categoryBar = modal.querySelector('#settingsCategoryChips');
+  let activeCategory = '';
+  const resetCategoryFilter = () => {
+    activeCategory = '';
+    if (categoryBar) {
+      for (const radio of categoryBar.querySelectorAll('input[type="radio"]')) {
+        radio.checked = radio.value === '';
+      }
     }
-    for(const heading of tbody.querySelectorAll('.settings-category')) heading.hidden=!rows.some(row=>row.dataset.category===heading.dataset.category&&!row.hidden);
-    modal.querySelector('#settingsResultCount').textContent=query?`${count} / ${rows.length} 項動作`:`共 ${rows.length} 項動作`;
-    modal.querySelector('#settingsEmpty').hidden=count!==0;
-    modal.querySelector('#settingsSearchClear').hidden=!search.value;
   };
+  const filterRows = () => {
+    const query = search.value.trim().toLocaleLowerCase().replace(/\s+/g, '');
+    const rows = [...tbody.querySelectorAll('tr[data-search]')];
+    const catQueryCounts = new Map();
+    let totalQueryMatches = 0;
+    let count = 0;
+    for (const row of rows) {
+      const text = (row.dataset.search + ' ' + [...row.querySelectorAll('input')].map(input => input.value).join(' ')).toLocaleLowerCase().replace(/\s+/g, '');
+      const matchesQuery = !query || text.includes(query);
+      if (matchesQuery) {
+        totalQueryMatches++;
+        const cat = row.dataset.category || '';
+        catQueryCounts.set(cat, (catQueryCounts.get(cat) || 0) + 1);
+      }
+      const matchesCategory = !activeCategory || row.dataset.category === activeCategory;
+      row.hidden = !(matchesQuery && matchesCategory);
+      if (!row.hidden) count++;
+    }
+    if (categoryBar) {
+      for (const badge of categoryBar.querySelectorAll('[data-category-count]')) {
+        const cat = badge.dataset.categoryCount || '';
+        badge.textContent = String(cat ? (catQueryCounts.get(cat) || 0) : totalQueryMatches);
+      }
+    }
+    for (const heading of tbody.querySelectorAll('.settings-category')) {
+      heading.hidden = !rows.some(row => row.dataset.category === heading.dataset.category && !row.hidden);
+    }
+    modal.querySelector('#settingsResultCount').textContent = (query || activeCategory)
+      ? `${count} / ${rows.length} 項動作`
+      : `共 ${rows.length} 項動作`;
+    modal.querySelector('#settingsEmpty').hidden = count !== 0;
+    modal.querySelector('#settingsSearchClear').hidden = !search.value && !activeCategory;
+  };
+  categoryBar?.addEventListener('change', e => {
+    const radio = e.target.closest('input[type="radio"]');
+    if (!radio || !radio.checked) return;
+    activeCategory = radio.value;
+    filterRows();
+  });
   let restoreSnapshot = null;
   const restoreNotice = modal.querySelector('#settingsRestoreNotice');
   const hideRestoreNotice = () => {
@@ -507,7 +567,7 @@ export function showSettingsModal() {
     for(const input of tbody.querySelectorAll('[aria-invalid],.flash-duplicate')) {input.removeAttribute('aria-invalid');input.classList.remove('flash-duplicate');}
   }, message=>{
     for(const input of tbody.querySelectorAll('[aria-invalid],.flash-duplicate')) {input.removeAttribute('aria-invalid');input.classList.remove('flash-duplicate');}
-    search.value='';filterRows();showError(message);
+    search.value='';resetCategoryFilter();filterRows();showError(message);
   }, inputRecorders);filterRows();};
   const dialog = modal.querySelector('[role="dialog"]');
   const containFocus = event => { if(isCurrent()&&!modal.contains(event.target)) dialog.focus({preventScroll:true}); };
@@ -519,7 +579,7 @@ export function showSettingsModal() {
   };
   renderDraft();
   search.addEventListener('input',filterRows);
-  modal.querySelector('#settingsSearchClear').onclick=()=>{search.value='';filterRows();search.focus();};
+  modal.querySelector('#settingsSearchClear').onclick=()=>{search.value='';resetCategoryFilter();filterRows();search.focus();};
 
   document.getElementById('settingsRestoreBtn').onclick = () => {
     if (!canEdit()) return;
@@ -593,6 +653,12 @@ export function showSettingsModal() {
     if (saving) { e.preventDefault(); e.stopPropagation(); return; }
     const t = e.target;
     if (t===search && search.value) {e.preventDefault();e.stopPropagation();search.value='';filterRows();return;}
+    if (t?.classList?.contains('chip-input') && activeCategory) {
+      e.preventDefault();e.stopPropagation();
+      resetCategoryFilter();filterRows();
+      categoryBar?.querySelector('input[value=""]')?.focus();
+      return;
+    }
     if (t?.classList?.contains('key-input')) return; // 錄製中：讓輸入框自己 blur
     e.preventDefault();
     e.stopPropagation();

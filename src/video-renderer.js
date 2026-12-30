@@ -166,6 +166,7 @@ export function _syncMpvPanel(){
   if($('ctxmenu')?.classList.contains('show')) add($('ctxmenu'));
   if($('ctxsubmenu')?.classList.contains('show')) add($('ctxsubmenu'));
   if($('toast')?.classList.contains('show')) add($('toast'));
+  if($('tsFontListbox') && !$('tsFontListbox').hidden) add($('tsFontListbox'));
   document.querySelectorAll('.menu.open .items').forEach(add);
   _watchMpvOverlays(observed);
   getNativePreviewRuntime().setNativeViewport({

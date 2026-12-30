@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { parse } from 'acorn';
@@ -20,6 +20,7 @@ describe('桌面驗收的設定隔離契約', () => {
     const mainTestLaunches = [];
     for (const directory of ['../scripts/acceptance/', '../.agents/skills/verify-sub-tool/scripts/', './']) {
       const dir = new URL(directory, import.meta.url);
+      if (!existsSync(dir)) continue;
       for (const file of readdirSync(dir).filter(file => /\.(?:js|cjs|mjs)$/.test(file))) {
         const source = readFileSync(new URL(file, dir), 'utf8');
         const ast = parse(source, { ecmaVersion: 'latest', sourceType: directory === './' && file.endsWith('.js') ? 'module' : 'script' });

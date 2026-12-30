@@ -13,6 +13,7 @@ import { emit } from './events.js';
 import { ensureProjectSaved, Project } from './project.js';
 import { beginCueEdit } from './subtitle-model.js';
 import { showCtx, hideCtx } from './menus.js';
+import { initFontCombobox, syncFontCombobox } from './font-combobox.js';
 
 let renderAll, renderVideoSub, refreshMpvSubs, drawTimeline, refreshStyleSummaries, initPresetLibrary, styleChanged;
 
@@ -84,6 +85,7 @@ function setStylePanelInteractivity(panel, { hasCue, editingPreset }){
   panel.querySelectorAll('button, input, select, textarea').forEach(control=>{
     control.disabled=!enabled || (editingPreset && CUE_SOURCE_CONTROL_IDS.has(control.id));
   });
+  if(!enabled) syncFontCombobox();
 }
 
 function renderTrackStyle(){
@@ -126,6 +128,7 @@ function renderTrackStyle(){
   if(fsel){ if(![...fsel.options].some(o=>o.value===st.font||o.text===st.font)){
       const o=document.createElement('option'); o.text=st.font; o.value=st.font; fsel.appendChild(o); }
     if(document.activeElement!==fsel) fsel.value=st.font; }
+  syncFontCombobox();
   for(const [id,key] of [['tsBold','bold'],['tsItalic','italic'],['tsVertical','vertical'],['tsBgBox','bgBox']]){
     const button=$(id);setPressed(button,!!st[key]);
     if(button?.title)button.setAttribute('aria-label',button.title);
@@ -472,6 +475,7 @@ let _tsDialDragging = false;
       if (!window.subtool) {
         showToast('網頁版無法直接匯入字型檔案。請使用桌面版。');
         e.target.value = effStyle().font || STYLE_DEFAULTS.font;
+        syncFontCombobox();
         return;
       }
       const imported = await window.subtool.importFont();
@@ -640,7 +644,8 @@ let _tsDialDragging = false;
   });
   // 對齊改下拉（v4.32.2）：左右／上下＝多行多句彼此的對齊方式；位置一律由 X/Y 數值決定
   $('tsAlign')?.addEventListener('change',e=>tsSet('align', e.target.value));
-  $('tsValign')?.addEventListener('change',e=>tsSet('valign', e.target.value))
+  $('tsValign')?.addEventListener('change',e=>tsSet('valign', e.target.value));
+  initFontCombobox();
 }
 
 export const StylePanelController = {

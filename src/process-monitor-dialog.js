@@ -82,12 +82,12 @@ export function renderHardwareSummaryCards(snapshot) {
   return (
     `<div class="proc-hw-card">` +
       `<div class="proc-hw-head"><span class="proc-hw-title">CPU 運算負載</span><span class="proc-hw-val${heatClass(cpuPct)}">${esc(cpuHeadline)}</span></div>` +
-      `<div class="proc-hw-bar" aria-hidden="true"><div class="proc-hw-fill proc-hw-fill--cpu" style="inline-size:${cpuWidth}%"></div></div>` +
+      `<meter class="meter proc-hw-meter" min="0" max="100" low="50" high="85" optimum="0" value="${cpuWidth}" aria-label="CPU 運算負載">${esc(cpuHeadline)}</meter>` +
       `<div class="proc-hw-sub">${esc(cpuSub)}</div>` +
     `</div>` +
     `<div class="proc-hw-card">` +
       `<div class="proc-hw-head"><span class="proc-hw-title" title="${esc(gpuTitle)}">${esc(gpuTitle)}</span><span class="proc-hw-val${heatClass(totalGpu)}">${esc(gpuHeadline)}</span></div>` +
-      `<div class="proc-hw-bar" aria-hidden="true"><div class="proc-hw-fill proc-hw-fill--gpu" style="inline-size:${gpuWidth}%"></div></div>` +
+      `<meter class="meter proc-hw-meter" min="0" max="100" low="55" high="88" optimum="0" value="${gpuWidth}" aria-label="${esc(gpuTitle)}">${esc(gpuHeadline)}</meter>` +
       `<div class="proc-hw-sub">${esc(gpuSub)}</div>` +
     `</div>`
   );

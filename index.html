@@ -245,11 +245,21 @@
                   style="background:#3399ff"></button>
               </div>
             </div>
-            <div class="ts-group">
-              <select id="tsFont" aria-label="字幕字型" title="字幕字型">
+            <div class="ts-group ts-font-group">
+              <select id="tsFont" aria-label="字幕字型" title="字幕字型" hidden aria-hidden="true" tabindex="-1">
                 <option>更紗黑體</option><option>台北黑體</option><option>思源黑體</option><option>思源宋體</option>
                 <option>粉圓字體</option><option>標楷體</option><option value="__custom">匯入自訂字型...</option>
               </select>
+              <div class="combobox ts-font-combobox" id="tsFontCombobox">
+                <div class="input-group">
+                  <input type="text" class="input-group-field" id="tsFontInput" role="combobox" aria-expanded="false" aria-controls="tsFontListbox" aria-autocomplete="list" autocomplete="off" spellcheck="false" aria-label="字幕字型（可輸入關鍵字搜尋）" title="點擊或輸入關鍵字即時篩選字幕字型">
+                  <button type="button" class="combobox-toggle" id="tsFontToggle" tabindex="-1" aria-label="展開字型清單" title="展開／收合字型清單">
+                    <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 6 3.5 4 3.5-4"/></svg>
+                  </button>
+                </div>
+                <div id="tsFontListbox" class="listbox" role="listbox" aria-label="字幕字型清單" hidden></div>
+                <div class="combobox-status visually-hidden" id="tsFontStatus" role="status" aria-live="polite"></div>
+              </div>
             </div>
           </div>
           <div class="ts-line">
