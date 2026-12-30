@@ -2056,7 +2056,11 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
       let lastMode = initialTaskMode;
       const updateProviderUI = () => {
         document.getElementById('asrOpenAiTimingField').hidden=providerEl.value!=='openai';
+        const isInitialSetup = lastProvider === null;
         if (lastProvider && keyDrafts.has(lastProvider)) keyDrafts.set(lastProvider, apiKeyEl.value);
+        else if (isInitialSetup && apiKeyEl?.value && !keyDrafts.get(providerEl.value)) {
+          keyDrafts.set(providerEl.value, apiKeyEl.value);
+        }
         if (languageEl) languages[lastMode] = languageEl.value;
         const p = providerEl.value;
         lastProvider = p;

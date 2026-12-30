@@ -387,6 +387,9 @@ function createExportQueue(deps) {
     }
     pendingTerminalMutations.delete(jobId);
     persistedTerminalJobs.add(jobId);
+    if (status === JOB_STATUS.DONE && job.payload?.outPath) {
+      try { grantCompletedOutputReveal?.(job.payload.outPath); } catch (_) {}
+    }
     return { ok: true, job, error: null };
   };
   const requeueInterruptedShutdownJob = jobId => {

@@ -36,7 +36,8 @@ it('播放頭追蹤只在實際視窗改變時重畫，保留邊界限制與過�
   await import('../src/app.js');
   await vi.waitFor(() => expect(initialized).toBe(true));
   expect(State.keymap.scroll_playhead).toEqual([{key:'u'}]);
-  expect(State.keymap.toggle_mixer).toEqual([{key:'y'}]);
+  expect(State.keymap.toggle_mixer).toEqual([{key:'r'}]);
+  expect(State.keymap.jump_prev_untimed_or_overlap).toEqual([{key:'y'}]);
   expect(State.keymap.toggle_sub_mode).toEqual([{key:'y',shift:true}]);
 
   const scroll = document.getElementById('tlScroll');
@@ -115,15 +116,16 @@ it('播放頭追蹤只在實際視窗改變時重畫，保留邊界限制與過�
   expect(sourceTime).not.toHaveBeenCalled();
 
   const mixer=document.getElementById('mixerPanel'),wasOpen=mixer.classList.contains('show'),subMode=State.subMode;
-  press('y','KeyY');expect(mixer.classList.contains('show')).toBe(!wasOpen);
-  press('y','KeyY');expect(mixer.classList.contains('show')).toBe(wasOpen);expect(State.subMode).toBe(subMode);
+  press('r','KeyR');expect(mixer.classList.contains('show')).toBe(!wasOpen);
+  press('r','KeyR');expect(mixer.classList.contains('show')).toBe(wasOpen);expect(State.subMode).toBe(subMode);
   expect(seek).not.toHaveBeenCalled();expect(play).not.toHaveBeenCalled();expect(pause).not.toHaveBeenCalled();
 
   const {showSettingsModal}=await import('../src/settings.js');showSettingsModal();
   expect(document.getElementById('settings-input-scroll_playhead-0')?.value).toBe('U');
   expect(document.getElementById('settings-row-scroll_playhead')?.textContent).toContain('將時間軸視野對齊目前播放點');
   expect(document.getElementById('settings-input-scroll_playhead-0')?.title).toContain('只捲動視野');
-  expect(document.getElementById('settings-input-toggle_mixer-0')?.value).toBe('Y');
+  expect(document.getElementById('settings-input-toggle_mixer-0')?.value).toBe('R');
+  expect(document.getElementById('settings-input-jump_prev_untimed_or_overlap-0')?.value).toBe('Y');
   expect(document.getElementById('settings-input-toggle_sub_mode-0')?.value).toBe('Shift + Y');
   document.getElementById('settingsCancelBtn').click();
   // Persisting the migrated map makes future loads idempotent. A deliberate

@@ -34,7 +34,7 @@ afterEach(() => {
 describe('MediaAudioRouter buffer drift clock', () => {
   it('來源替換後重啟會走 Media 的反向音訊準備入口並轉換正確來源時間', () => {
     const clip = { id: 'reverse', in: 1, out: 4, offset: 20, speed: 2, reverse: true };
-    const media = { playing: true, seqOn: () => true, _activeClip: () => clip, tlTime: () => 20.5,
+    const media = { playing: true, seqOn: () => true, activeClip: () => clip, tlTime: () => 20.5,
       startElementSources: vi.fn() };
     const router = new MediaAudioRouter(media, { playbackRate: 1 }, { muted: false });
     router.restartElements();

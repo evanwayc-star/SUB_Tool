@@ -151,6 +151,26 @@ function verifyMacosBundle(options = {}) {
     if (!fs.existsSync(noticePath)) failures.push(`缺少必要授權聲明檔：${path.relative(appPath, noticePath)}`);
   }
 
+  const paddleDir = path.join(frameOcrDir, 'paddle');
+  if (!fs.existsSync(paddleDir)) {
+    failures.push(`缺少 PP-OCRv5 模型目錄：${path.relative(appPath, paddleDir)}`);
+  } else {
+    const paddleFiles = fs.readdirSync(paddleDir);
+    const onnxFiles = paddleFiles.filter(name => name.endsWith('.onnx'));
+    const dictFiles = paddleFiles.filter(name => name.endsWith('characters.json'));
+    if (onnxFiles.length === 0) failures.push('PP-OCRv5 模型目錄內沒有任何 .onnx 模型檔');
+    if (dictFiles.length === 0) failures.push('PP-OCRv5 模型目錄內沒有任何 characters.json 字典檔');
+    for (const file of [...onnxFiles, ...dictFiles]) {
+      const full = path.join(paddleDir, file);
+      if (fs.statSync(full).size <= 0) failures.push(`PP-OCRv5 資源檔大小為 0：${file}`);
+    }
+  }
+
+  const bundledFontDir = path.join(appPath, 'Contents', 'Resources', 'font');
+  if (!fs.existsSync(bundledFontDir) || fs.readdirSync(bundledFontDir).length === 0) {
+    failures.push(`缺少內建字型資源目錄或內容為空：${path.relative(appPath, bundledFontDir)}`);
+  }
+
   const binaries = [
     { label: 'SUB Tool', path: path.join(appPath, 'Contents', 'MacOS', 'SUB Tool') },
     { label: 'ffmpeg', path: path.join(unpackedDir, 'electron', 'ffmpeg', 'darwin-arm64', 'ffmpeg') },

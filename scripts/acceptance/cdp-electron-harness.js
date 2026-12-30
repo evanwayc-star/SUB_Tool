@@ -10,7 +10,13 @@ const { execFileSync } = require('child_process');
 const WebSocket = require('ws');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const ELECTRON = path.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+const ELECTRON = (() => {
+  try {
+    const resolved = require('electron');
+    if (typeof resolved === 'string' && fs.existsSync(resolved)) return resolved;
+  } catch (_) {}
+  return path.join(ROOT, 'node_modules', 'electron', 'dist', process.platform === 'win32' ? 'electron.exe' : 'electron');
+})();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // Electron 主視窗載入 dist/index.html；--dev 則載入固定的 Vite 位址。

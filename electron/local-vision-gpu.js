@@ -405,7 +405,11 @@ function createLocalVisionGpuEngine({
         async function getDictionary(config) {
           if (!dictionaries.has(config.model)) {
             dictionaries.set(config.model, fs.readFile(path.join(paddleDir, config.dictionary), 'utf8')
-              .then(raw => ['', ...JSON.parse(raw), ' ']));
+              .then(raw => ['', ...JSON.parse(raw), ' '])
+              .catch(err => {
+                dictionaries.delete(config.model);
+                throw err;
+              }));
           }
           return dictionaries.get(config.model);
         }

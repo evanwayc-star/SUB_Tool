@@ -157,4 +157,5 @@ async function verify(source, name, overlay) {
   const results = [await verify(progressive, 'progressive-with-tc', true), await verify(interlaced, 'interlaced', false)];
   fs.writeFileSync(path.join(dir, 'result.json'), JSON.stringify(results, null, 2));
   console.log(`PASS: ${dir}`);
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (_) {}
 })().catch(error => { console.error(error); console.error(`Evidence: ${dir}`); process.exitCode = 1; });

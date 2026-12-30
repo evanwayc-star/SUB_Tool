@@ -148,9 +148,9 @@ export class MediaAudioRouter {
       playbackRate: () => this.video.playbackRate || 1,
       playbackRateFor: (source,t) => this.media.audioSourceRate(source,t),
       timelineTime: () => this.media.tlTime(),
-      sourceTimeFor: (s, t) => this.media._srcLocalT(s, t),
+      sourceTimeFor: (s, t) => this.media.sourceLocalTime(s, t),
       externalSourceTimeFor: (s, t) => this.media.externalAudio.sourceTime(s, t),
-      clipSourceTimeFor: (t, c) => this.media._transport.sourceTime(t, c),
+      clipSourceTimeFor: (t, c) => this.media.clipSourceTime(t, c),
       interpretation:()=>this.media.projectAudioInterpretation(),
       sourcePlaybackFor:(source,t)=>this.media.audioSourcePlayback?.(source,t)||null,
       sourcePlaybacksFor:(source,t)=>this.media.audioSourcePlaybacks?.(source,t)||null,
@@ -179,7 +179,7 @@ export class MediaAudioRouter {
 
   restartElements() {
     if (!this.media.playing) return;
-    const c = this.media.seqOn() ? this.media._activeClip() : null;
+    const c = this.media.seqOn() ? this.media.activeClip() : null;
     const tl = this.media.tlTime();
     this.media.startElementSources(c ? Seq.toSource(tl, c) : this.media.vTime(), tl);
   }

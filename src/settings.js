@@ -55,6 +55,7 @@ const actionCategories = [
       'step_boundary_next': '跳轉至下一個邊界',
       'prev_cue': '跳至上一條字幕並選取',
       'next_cue': '跳至下一條字幕並選取',
+      'jump_prev_untimed_or_overlap': '跳至下一個無時間碼或重疊字幕的上一句',
       'next_subtitle_track': '依序切換至下一條字幕軌道',
       'prev_subtitle_track': '依序切換至上一條字幕軌道',
       'first_cue': '跳至軌道第一條字幕',
@@ -627,6 +628,7 @@ export function showSettingsModal() {
       return;
     }
     State.keymap = keymap;
+    emit('keymap:changed');
     close();
     setStatus('快捷鍵設定已儲存', 'ok');
   };

@@ -916,7 +916,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
       syncRouteDraftFromDialog(editor,sourceId);
       const countInput=document.getElementById('audioBusCount');
       const countManuallyEdited=Boolean(countInput && countInput.dataset.userEdited==='1');
-      if(!state.clearedRoutes && !state.manualStep2Edit && !state.manualTargetAssigned && (!state.syncedExplicitly || state.groupsEdited) && !countManuallyEdited){
+      if(!state.clearedRoutes && !state.manualStep2Edit && !state.manualTargetAssigned && (!state.syncedExplicitly || state.groupsEdited) && (!countManuallyEdited || state.groupsEdited)){
         const curP=editor.current();
         const curMap=curP.sourceMaps?.[sourceId];
         const curRoutes=curMap?.channels||[];
@@ -1372,6 +1372,7 @@ function openForRoutingSource(source, editor=null, uiState=null){
           if (droppedOld.length) editor.assignGroupRoute(sourceId, droppedOld, []);
           editor.assignGroupRoute(sourceId, nextChannels, prevMappedBusIds);
         } else {
+          state.manualStep2Edit = false;
           state.manualTargetAssigned = false;
         }
         state.groupsEdited = true;
@@ -1769,7 +1770,31 @@ function openForRoutingSource(source, editor=null, uiState=null){
       sync();
       rerender();
     });
-    document.getElementById('audioRouteOutput')?.addEventListener('click',()=>{ sync(); const child=editor.output(); if(child) openOutputSettingsEditor(child,rerender,{touchedSources:state.touchedOutputSources}); });
+    document.getElementById('audioRouteOutput')?.addEventListener('click',()=>{
+      sync();
+      if(state.groupsEdited && !state.clearedRoutes && !state.manualStep2Edit && !state.manualTargetAssigned){
+        const curP=editor.current();
+        const curRoutes=curP.sourceMaps?.[sourceId]?.channels||[];
+        const otherProtected=hasProtectedOtherAudioSources(curP, sourceId);
+        const selfRouted=curRoutes.some(r=>r?.enabled!==false && Array.isArray(r.busIds) && r.busIds.length>0)
+          || (state.initialSelfBusIds?.size > 0);
+        const syncMode=(otherProtected || selfRouted) ? 'source-scoped' : 'replace';
+        const res=editor.syncSourceGroupsToProject(sourceId,{
+          mode:syncMode,
+          sourceName,
+          allowEmpty:true,
+          ownedBusIds:[...(state.initialSelfBusIds||[])],
+        });
+        if(res && !res.ok){
+          showAudioDialogError(res.error);
+          showToast(res.error,'error');
+          return;
+        }
+        state.groupsEdited=false;
+      }
+      const child=editor.output();
+      if(child) openOutputSettingsEditor(child,rerender,{touchedSources:state.touchedOutputSources});
+    });
   },0);
 }
 function openForClip(clipId){
@@ -2511,7 +2536,51 @@ function deliveryPackagingHtml(p, deliveryFormat, delivery){
   return '';
 }
 
-function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delivery=false,focusTarget=null,touchedSources=null,langOrder=null,langStreamCatalog=null,baselineStreamIds=null,statusAnnouncement=''}={}){
+function prefersReducedMotion(){
+  return typeof window!=='undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+}
+
+function captureFlipRects(selector, keyAttr){
+  const rects=new Map();
+  if(typeof document==='undefined') return rects;
+  for(const el of document.querySelectorAll(selector)){
+    const key=el.dataset?.[keyAttr];
+    if(!key || typeof el.getBoundingClientRect!=='function') continue;
+    const r=el.getBoundingClientRect();
+    if(r && (r.width>0 || r.height>0)) rects.set(String(key), { left:r.left, top:r.top, width:r.width, height:r.height });
+  }
+  return rects;
+}
+
+function playFlipReorder(snapshot){
+  if(!snapshot || typeof document==='undefined') return;
+  const { selector, keyAttr, rects, movedKey } = snapshot;
+  const reduced=prefersReducedMotion();
+  for(const el of document.querySelectorAll(selector)){
+    const key=String(el.dataset?.[keyAttr]||'');
+    if(!key) continue;
+    if(movedKey && key===String(movedKey)){
+      el.classList.add('is-just-moved');
+      setTimeout(()=>el.classList.remove('is-just-moved'), 360);
+    }
+    if(reduced || !(rects instanceof Map) || typeof el.animate!=='function') continue;
+    const prev=rects.get(key);
+    if(!prev) continue;
+    const next=el.getBoundingClientRect();
+    const dx=prev.left-next.left;
+    const dy=prev.top-next.top;
+    if(Math.abs(dx)<1 && Math.abs(dy)<1) continue;
+    el.animate(
+      [
+        { transform:`translate3d(${dx.toFixed(1)}px,${dy.toFixed(1)}px,0)` },
+        { transform:'translate3d(0,0,0)' },
+      ],
+      { duration:180, easing:'cubic-bezier(0.22, 1, 0.36, 1)' },
+    );
+  }
+}
+
+function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delivery=false,focusTarget=null,touchedSources=null,langOrder=null,langStreamCatalog=null,baselineStreamIds=null,statusAnnouncement='',flipSnapshot=null}={}){
   if(!editor.isActive()) return;
   const trackedSources = touchedSources instanceof Set ? touchedSources : new Set();
   const sessionCatalog = langStreamCatalog instanceof Map ? langStreamCatalog : new Map();
@@ -2671,6 +2740,7 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
       if(onBack){ editor.cancel(); closeModal({committed:true}); onBack({saved:false}); }
       else closeModal();
     }}],{width:delivery?'980px':'1040px',closeOnBackdrop:!delivery,onUserDismiss:delivery&&onBack?()=>onBack({saved:false}):null,rerender:()=>openOutputSettingsEditor(editor,onBack,{deliveryFormat,delivery,touchedSources:trackedSources,langOrder:liveDeliveryOrder,langStreamCatalog:sessionCatalog,baselineStreamIds:effectiveBaselineIds})});
+  if(flipSnapshot) playFlipReorder(flipSnapshot);
   setTimeout(()=>{
     if(!modalSession.isCurrent()||!editor.isActive()) return;
     const syncIndeterminateCheckboxes=()=>{
@@ -2965,9 +3035,16 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
           if(!resolved) return false;
           const movedName=(delivery ? deliveryLangEntries : langBuckets).find(e=>e.key===fromKey)?.label || fromKey;
           const newPos=resolved.nextOrder.indexOf(fromKey)+1;
+          const flipSnapshot={
+            selector:'.audio-lang-order-chip[data-lang-key]',
+            keyAttr:'langKey',
+            rects:captureFlipRects('.audio-lang-order-chip[data-lang-key]','langKey'),
+            movedKey:fromKey,
+          };
           const extra={
             ...(viaKeyboard ? {focusTarget:{langKey:fromKey,langControl:'handle'}} : {}),
             statusAnnouncement:`已將 ${movedName} 移至第 ${newPos} 順位`,
+            flipSnapshot,
           };
           if(delivery){
             return applyDeliveryStreamsFromCatalog(
@@ -2988,6 +3065,7 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
             draggedLangKey=chip.dataset.langKey||'';
             if(!draggedLangKey){ e.preventDefault(); return; }
             chip.classList.add('is-dragging');
+            langChipContainer.classList.add('is-reordering');
             if(e.dataTransfer){
               e.dataTransfer.effectAllowed='move';
               e.dataTransfer.setData('text/plain',draggedLangKey);
@@ -3038,6 +3116,7 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
           chip.addEventListener('dragend',()=>{
             draggedLangKey=null;
             clearDropIndicators();
+            langChipContainer.classList.remove('is-reordering');
             draggableLangChips.forEach(el=>el.classList.remove('is-dragging'));
           });
 
@@ -3365,47 +3444,81 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
         const isUp=btn.classList.contains('audio-output-move-up');
         const delta=isUp?-1:1;
         const idx=nextList.findIndex(s=>String(s.id)===String(id));
+        const flipSnapshot={
+          selector:'.audio-output-table tr[data-stream-id]',
+          keyAttr:'streamId',
+          rects:captureFlipRects('.audio-output-table tr[data-stream-id]','streamId'),
+          movedKey:id,
+        };
         if(editor.moveStream?.(idx>=0?idx:id,delta)){
-          reopen({focusTarget:{streamId:id,selector:isUp?'.audio-output-move-up':'.audio-output-move-down',restoreButton:true}});
+          reopen({focusTarget:{streamId:id,selector:isUp?'.audio-output-move-up':'.audio-output-move-down',restoreButton:true},flipSnapshot});
         }
       });
     });
     let draggedStreamId=null;
     const outputTbody=document.querySelector('.audio-output-table tbody');
     if(outputTbody && !mp3Delivery){
+      const clearRowIndicators=()=>outputTbody.querySelectorAll('tr').forEach(r=>r.classList.remove('is-drag-over','is-drop-before','is-drop-after'));
+      const streamRowOrder=()=>[...outputTbody.querySelectorAll('tr[data-stream-id]')].map(r=>String(r.dataset.streamId||'')).filter(Boolean);
       outputTbody.querySelectorAll('tr[data-stream-id][draggable="true"]').forEach(row=>{
         row.addEventListener('dragstart',e=>{
           if(isTextEntry(e.target) || e.target?.closest?.('select,button,input')){ e.preventDefault(); return; }
           draggedStreamId=row.dataset.streamId;
           row.classList.add('is-dragging');
+          outputTbody.classList.add('is-reordering');
           if(e.dataTransfer){ e.dataTransfer.effectAllowed='move'; e.dataTransfer.setData('text/plain',draggedStreamId); }
         });
         row.addEventListener('dragover',e=>{
           if(!draggedStreamId || row.dataset.streamId===draggedStreamId) return;
           e.preventDefault();
           if(e.dataTransfer) e.dataTransfer.dropEffect='move';
-          row.classList.add('is-drag-over');
+          const order=streamRowOrder();
+          const fromIdx=order.indexOf(String(draggedStreamId));
+          const targetIdx=order.indexOf(String(row.dataset.streamId));
+          const rect=row.getBoundingClientRect();
+          const preferAfter=rect.height>0 && Number.isFinite(e.clientY)
+            ? e.clientY >= rect.top + rect.height/2
+            : fromIdx < targetIdx;
+          clearRowIndicators();
+          row.classList.add('is-drag-over', preferAfter ? 'is-drop-after' : 'is-drop-before');
         });
-        row.addEventListener('dragleave',()=>row.classList.remove('is-drag-over'));
+        row.addEventListener('dragleave',e=>{
+          if(!row.contains(e.relatedTarget)) row.classList.remove('is-drag-over','is-drop-before','is-drop-after');
+        });
         row.addEventListener('drop',e=>{
           e.preventDefault();
-          row.classList.remove('is-drag-over');
           const targetId=row.dataset.streamId;
-          if(!draggedStreamId || !targetId || draggedStreamId===targetId) return;
+          const activeId=draggedStreamId;
+          const rect=row.getBoundingClientRect();
+          const dropAfter=row.classList.contains('is-drop-after') || (rect.height>0 && Number.isFinite(e.clientY) && e.clientY >= rect.top + rect.height/2);
+          clearRowIndicators();
+          outputTbody.classList.remove('is-reordering');
+          if(!activeId || !targetId || activeId===targetId){ draggedStreamId=null; return; }
           const current=editor.current();
           const list=outputStreamsFromDialog(current.buses,current.exportLayout.streams);
-          const fromIdx=list.findIndex(s=>String(s.id)===String(draggedStreamId));
-          const toIdx=list.findIndex(s=>String(s.id)===String(targetId));
-          if(fromIdx<0 || toIdx<0 || fromIdx===toIdx) return;
+          const fromIdx=list.findIndex(s=>String(s.id)===String(activeId));
+          const rawToIdx=list.findIndex(s=>String(s.id)===String(targetId));
+          if(fromIdx<0 || rawToIdx<0 || fromIdx===rawToIdx){ draggedStreamId=null; return; }
+          let insertIdx=dropAfter ? rawToIdx+1 : rawToIdx;
+          if(fromIdx<insertIdx) insertIdx--;
+          if(insertIdx===fromIdx){ draggedStreamId=null; return; }
+          const flipSnapshot={
+            selector:'.audio-output-table tr[data-stream-id]',
+            keyAttr:'streamId',
+            rects:captureFlipRects('.audio-output-table tr[data-stream-id]','streamId'),
+            movedKey:activeId,
+          };
           const [moved]=list.splice(fromIdx,1);
-          list.splice(toIdx,0,moved);
+          list.splice(insertIdx,0,moved);
           editor.setStreams(list);
           draggedStreamId=null;
-          reopen();
+          reopen({flipSnapshot});
         });
         row.addEventListener('dragend',()=>{
           draggedStreamId=null;
-          outputTbody.querySelectorAll('tr').forEach(r=>r.classList.remove('is-dragging','is-drag-over'));
+          clearRowIndicators();
+          outputTbody.classList.remove('is-reordering');
+          outputTbody.querySelectorAll('tr').forEach(r=>r.classList.remove('is-dragging'));
         });
       });
     }

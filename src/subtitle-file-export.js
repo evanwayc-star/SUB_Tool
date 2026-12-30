@@ -98,6 +98,12 @@ async function writeFiles(files, desktop, desk) {
   }
 }
 
+function sanitizeDocumentPrefix(mediaName) {
+  const rawBase = mediaName ? String(mediaName).replace(/\.[^.]+$/, '') : '';
+  const tokens = rawBase.split('_').map(s => s.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').replace(/^_+|_+$/g, '').trim()).filter(Boolean);
+  return tokens[0] || 'subtitle';
+}
+
 // snapshot 由編輯 owner 排除未提交預覽並收尾暫存字幕時間；這個 module
 // 只接收該份內容，不反查 live State。所有格式成功後才可關閉選項及寫出，
 // 因此 ASS 保真失敗不會留下半批成品。字幕與備註跨同一個完成 seam。
@@ -107,7 +113,7 @@ export function prepareSubtitleFileExport(snapshot, {
 }={}) {
   const document=structuredClone({cues:snapshot.cues||[],tracks:snapshot.tracks||[],notes:snapshot.notes||[],
     fps:snapshot.fps,dropFrame:snapshot.dropFrame,canvasW:snapshot.canvasW,canvasH:snapshot.canvasH,
-    name:(snapshot.mediaName?String(snapshot.mediaName).replace(/\.[^.]+$/,''):'subtitle').split('_')[0]});
+    name:sanitizeDocumentPrefix(snapshot.mediaName)});
   const selected=[...new Set(trackIndices)];
   if(formats.length && selected.some(index=>!Number.isInteger(index)||index<0||index>=document.tracks.length))
     throw new Error('所選字幕軌已變更，請重新開啟匯出視窗');
@@ -132,10 +138,25 @@ export function prepareSubtitleFileExport(snapshot, {
       for(const grp of subGroups.groups){
         const activeIdx=grp.trackIndices.filter(idx=>selectedSet.has(idx));
         if(!activeIdx.length) continue;
-        activeIdx.forEach(idx=>coveredIndices.add(idx));
-        const mergedCues=activeIdx.flatMap(idx=>document.cues.filter(cue=>(cue.track||0)===idx)).sort((a,b)=>a.start-b.start);
-        const suffix=formatSubtitleLangSuffix(grp.subtitleLanguage,grp.audioLanguage);
-        if(mergedCues.length) files.push(subtitleFile(kind,mergedCues,grp.name,document,suffix));
+        // 防護：即使手動指定相同分組名，不同語言簽章的軌道也絕不跨語言合併成單一檔案
+        const byLangSig=new Map();
+        for(const idx of activeIdx){
+          const meta=resolveSubtitleTrackMeta(document.tracks[idx]);
+          const sig=`${meta.subtitleLanguage}|${meta.audioLanguage}`;
+          if(!byLangSig.has(sig)) byLangSig.set(sig, { indices:[], meta });
+          byLangSig.get(sig).indices.push(idx);
+        }
+        for(const { indices, meta } of byLangSig.values()){
+          indices.forEach(idx=>coveredIndices.add(idx));
+          const mergedCues=indices.flatMap(idx=>document.cues.filter(cue=>(cue.track||0)===idx)).sort((a,b)=>a.start-b.start);
+          const subLang=byLangSig.size>1 ? meta.subtitleLanguage : (grp.subtitleLanguage||meta.subtitleLanguage);
+          const audLang=byLangSig.size>1 ? meta.audioLanguage : (grp.audioLanguage||meta.audioLanguage);
+          const suffix=formatSubtitleLangSuffix(subLang,audLang);
+          const exportGrpName=byLangSig.size>1 && indices.length===1
+            ? (document.tracks[indices[0]]?.name||grp.name)
+            : grp.name;
+          if(mergedCues.length) files.push(subtitleFile(kind,mergedCues,exportGrpName,document,suffix));
+        }
       }
       for(const group of groups){
         if(!coveredIndices.has(group.index)){

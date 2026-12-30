@@ -219,26 +219,102 @@ describe('repository structure', () => {
     expect(implementationFiles.filter(file => !reachable.has(file)).sort()).toEqual([]);
   });
 
-  it('Markdown 與內嵌 HTML 的本地連結、圖片目標都存在', () => {
+  it('Markdown 與內嵌 HTML 的本地連結、圖片目標、標題錨點與 code fence 均完整有效', () => {
     const missing = [];
+    const anchorCache = new Map();
+    const gfmSlug = heading => {
+      const stripped = heading
+        .replace(/`([^`]*)`/g, '$1')
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+        .replace(/<[^>]+>/g, '')
+        .trim()
+        .toLowerCase();
+      return stripped
+        .replace(/[^\p{L}\p{M}\p{N}\s_-]/gu, '')
+        .replace(/\s+/g, '-');
+    };
+    const anchorsForFile = absPath => {
+      if (anchorCache.has(absPath)) return anchorCache.get(absPath);
+      const text = readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
+      const anchors = new Set();
+      const slugCounts = new Map();
+      let fence = null;
+      for (const line of text.split('\n')) {
+        const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+        if (fenceMatch) {
+          const ch = fenceMatch[1][0], len = fenceMatch[1].length;
+          if (!fence) fence = { ch, len };
+          else if (fence.ch === ch && len >= fence.len && /^ {0,3}[`~]+\s*$/.test(line)) fence = null;
+          continue;
+        }
+        if (fence) continue;
+        for (const idMatch of line.matchAll(/\b(?:id|name)\s*=\s*['"]([^'"]+)['"]/gi)) {
+          anchors.add(idMatch[1]);
+        }
+        const hMatch = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(line);
+        if (hMatch) {
+          const base = gfmSlug(hMatch[1]);
+          if (base) {
+            const seen = slugCounts.get(base) || 0;
+            anchors.add(seen === 0 ? base : `${base}-${seen}`);
+            slugCounts.set(base, seen + 1);
+          }
+        }
+      }
+      anchorCache.set(absPath, anchors);
+      return anchors;
+    };
+
+    const unclosedFences = [];
     const markdownFiles = trackedFiles().filter(file => file.endsWith('.md'));
 
     for (const file of markdownFiles) {
-      const source = readFileSync(path.join(ROOT, file), 'utf8');
+      const absSelf = path.join(ROOT, file);
+      const source = readFileSync(absSelf, 'utf8');
+      const normLines = source.replace(/\r\n/g, '\n').split('\n');
+      let openFence = null;
+      const fencedLineRanges = [];
+      normLines.forEach((line, idx) => {
+        const fm = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+        if (!fm) return;
+        const ch = fm[1][0], len = fm[1].length;
+        if (!openFence) openFence = { ch, len, startLine: idx + 1 };
+        else if (openFence.ch === ch && len >= openFence.len && /^ {0,3}[`~]+\s*$/.test(line)) {
+          fencedLineRanges.push([openFence.startLine, idx + 1]);
+          openFence = null;
+        }
+      });
+      if (openFence) unclosedFences.push(`${file}:${openFence.startLine}`);
+
       for (const { raw, offset } of localMarkdownTargets(source)) {
+        const line = source.slice(0, offset).split('\n').length;
+        if (fencedLineRanges.some(([s, e]) => line >= s && line <= e)) continue;
         let target = raw.replace(/^<|>$/g, '');
-        if (!target || target.startsWith('#') || target.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
-        target = target.split(/[?#]/, 1)[0];
-        if (!target) continue;
-        try { target = decodeURIComponent(target); } catch { /* 保留原字串，交由 existsSync 判定 */ }
-        const absolute = path.resolve(ROOT, path.dirname(file), target);
+        if (!target || target.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(target)) continue;
+        const hashIdx = target.indexOf('#');
+        const rawPathPart = (hashIdx >= 0 ? target.slice(0, hashIdx) : target).split('?', 1)[0];
+        const rawFragPart = hashIdx >= 0 ? target.slice(hashIdx + 1) : '';
+        let decodedPath = rawPathPart;
+        if (decodedPath) {
+          try { decodedPath = decodeURIComponent(decodedPath); } catch { /* 保留原字串，交由 existsSync 判定 */ }
+        }
+        const absolute = decodedPath ? path.resolve(ROOT, path.dirname(file), decodedPath) : absSelf;
         if (!existsSync(absolute)) {
-          const line = source.slice(0, offset).split('\n').length;
           missing.push(`${file}:${line} -> ${raw}`);
+          continue;
+        }
+        if (rawFragPart && absolute.endsWith('.md')) {
+          let decodedFrag = rawFragPart;
+          try { decodedFrag = decodeURIComponent(rawFragPart); } catch {}
+          const validAnchors = anchorsForFile(absolute);
+          if (!validAnchors.has(decodedFrag) && !validAnchors.has(decodedFrag.toLowerCase())) {
+            missing.push(`${file}:${line} -> ${raw} (missing anchor #${decodedFrag})`);
+          }
         }
       }
     }
 
+    expect(unclosedFences).toEqual([]);
     expect(missing).toEqual([]);
   });
 

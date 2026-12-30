@@ -13,7 +13,7 @@ const path = require('node:path');
 const { fileURLToPath } = require('node:url');
 const { execFileSync, spawn } = require('node:child_process');
 const { ROOT, ELECTRON, reservePort, getJSON, waitFor, delay, isMainWindowTarget,
-  CdpClient, trackElectron, stopElectron, dispatchClick, verifiedCleanup } = require('./cdp-electron-harness');
+  CdpClient, trackElectron, stopElectron, dispatchClick, dispatchKey, verifiedCleanup } = require('./cdp-electron-harness');
 const installedExe = process.env.SUBTOOL_ACCEPTANCE_EXE ? path.resolve(process.env.SUBTOOL_ACCEPTANCE_EXE) : null;
 const executable = installedExe || ELECTRON;
 const nativeRoot = installedExe
@@ -46,12 +46,15 @@ async function selectOption(client, selector, value) {
   const index = await client.evaluate(`Array.from(document.querySelector(${JSON.stringify(selector)}).options)
     .findIndex(option => option.value === ${JSON.stringify(value)})`);
   assert.ok(index >= 0, `${selector} 缺少選項 ${value}`);
+  await client.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus({preventScroll:true}); true`);
   await clickControl(client, selector);
-  await pressKey(client,'Home','Home',36);
-  for (let i = 0; i < index; i++) await pressKey(client,'ArrowDown','ArrowDown',40);
-  await pressKey(client,'Enter','Enter',13);
+  await delay(60);
+  await dispatchKey(client, 'Home', 'Home');
+  for (let i = 0; i < index; i++) await dispatchKey(client, 'ArrowDown', 'ArrowDown');
+  await dispatchKey(client, 'Enter', 'Enter');
   await waitFor(() => client.evaluate(`document.querySelector(${JSON.stringify(selector)}).value === ${JSON.stringify(value)}`),
     `${selector} 選擇 ${value}`);
+  await delay(60);
 }
 
 async function typeText(client, selector, text) {

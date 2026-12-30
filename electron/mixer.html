@@ -594,10 +594,34 @@
       closeDbDialog();
       if (cb) cb(val);
     });
+    function matchesToggleMixerKey(e) {
+      const binds = Array.isArray(lastState?.toggleBinds) ? lastState.toggleBinds : [{ key: 'r' }];
+      const ctrl = e.ctrlKey || e.metaKey;
+      const isNumpad = typeof e.code === 'string' && e.code.startsWith('Numpad');
+      const eKey = String(e.key || '').toLowerCase();
+      return binds.some((b) => {
+        if (!b || b.wheel || b.mouse || b.midi) return false;
+        if (!!b.ctrl !== ctrl || !!b.shift !== e.shiftKey || !!b.alt !== e.altKey) return false;
+        if (b.code) return e.code === b.code;
+        if (isNumpad) return false;
+        return Boolean(b.key) && eKey === String(b.key).toLowerCase();
+      });
+    }
+
     window.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && $('dbDialogBg').classList.contains('show')) {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      if ($('dbDialogBg').classList.contains('show')) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closeDbDialog();
+        }
+        return;
+      }
+      if (e.repeat) return;
+      if (e.target?.matches?.('input:not([type="range"]), textarea, select, [contenteditable="true"]')) return;
+      if (matchesToggleMixerKey(e)) {
         e.preventDefault();
-        closeDbDialog();
+        send({ type: 'toggle-mixer' });
       }
     });
 

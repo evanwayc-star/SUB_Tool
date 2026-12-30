@@ -143,7 +143,7 @@
             <div class="transport-sep" aria-hidden="true"></div>
             <button class="icon tp-btn" data-act="safe-frame" id="safeFrameBtn" aria-pressed="false" aria-label="安全框與遮幅參考線" title="安全框與遮幅參考線（預設 Ctrl+H；右鍵設定安全區、三分線、遮幅比例與字幕基準線，僅預覽參考，不燒入匯出）"><span data-ui-icon="safe-frame" aria-hidden="true"></span></button>
             <button class="icon tp-btn" data-act="timecode-watermark" id="timecodeWatermarkBtn" title="顯示／隱藏時間碼浮水印（預設 Ctrl+G，僅播放器監看，不燒入匯出）" aria-pressed="false">TC</button>
-            <button class="icon tp-btn" data-act="mixer" title="顯示／隱藏音量表（預設 Y）與匯出軌道對應設定" aria-controls="mixerPanel" aria-expanded="false"><span data-ui-icon="mixer" aria-hidden="true"></span></button>
+            <button class="icon tp-btn" data-act="mixer" title="顯示／隱藏音量表（預設 R）與匯出軌道對應設定" aria-controls="mixerPanel" aria-expanded="false"><span data-ui-icon="mixer" aria-hidden="true"></span></button>
           </div>
         </div>
 
@@ -428,6 +428,7 @@
             <div id="tlSnapGuide"
               style="display:none;position:absolute;top:0;bottom:0;width:2px;background:#4ade80;z-index:999;pointer-events:none;">
             </div>
+            <div id="tlDragHud" class="tl-drag-hud" hidden aria-hidden="true"></div>
           </div>
         </div>
       </div>

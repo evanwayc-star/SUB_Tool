@@ -210,7 +210,10 @@ const { connectMainInspector } = require('../diagnostics/main-inspector.js');
           const form = await req.formData();
           const file = form.get('file');
           const buf = Buffer.from(await file.arrayBuffer());
-          const win = BrowserWindow.getAllWindows()[0];
+          const allWins = BrowserWindow.getAllWindows();
+          const win = allWins.find(w => !w.isDestroyed() && w.webContents.getURL().includes('dist/index.html'))
+            || allWins.find(w => !w.isDestroyed() && w.webContents.getURL().includes('localhost:8777'))
+            || allWins[0];
           const jsonText = await win.webContents.executeJavaScript(
             'window.__handleFakeGroqUpload(' + JSON.stringify(buf.toString('base64')) + ',' + JSON.stringify(file.type || 'audio/wav') + ')'
           );

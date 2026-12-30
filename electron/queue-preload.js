@@ -29,8 +29,14 @@ contextBridge.exposeInMainWorld('queueAPI', {
   /* 自訂尺寸送 targetW/targetH；只選高度的工作沿用專案比例。主行程驗證規格與輸出路徑。 */
   updateDelivery: (id, patch) => ipcRenderer.invoke('queue:updateDelivery', id, patch),
   showMainWindow: () => ipcRenderer.invoke('app:showMainWindow'),
-  openPath: (p) => ipcRenderer.invoke('app:openPath', p),
-  showItemInFolder: (p) => ipcRenderer.invoke('app:showItemInFolder', p),
+  openPath: (p) => {
+    if (typeof p !== 'string' || !p) throw new TypeError('path must be a non-empty string');
+    return ipcRenderer.invoke('app:openPath', p);
+  },
+  showItemInFolder: (p) => {
+    if (typeof p !== 'string' || !p) throw new TypeError('path must be a non-empty string');
+    return ipcRenderer.invoke('app:showItemInFolder', p);
+  },
   onUpdate: (cb) => {
     if (typeof cb !== 'function') return () => {};
     ipcRenderer.removeAllListeners('queue:update');

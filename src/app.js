@@ -5,6 +5,7 @@ import { bindPlayerFullscreen } from './media-player-adapter.js';
 import {
   buildSubtitleGroups,
   hasActiveSubtitleTrackInWorkspace,
+  isSubtitleTrackInLanguageTab,
   shouldShowTimelineSubtitleGroups,
   visibleSubtitleTrackIndicesInTab,
 } from './subtitle-groups.js';
@@ -58,7 +59,7 @@ import { refreshAudioNormalizerDialog } from './audio-normalizer-dialog.js';
 import { bindPreviewStatusView, bindProxyStatusView } from './preview-status-view.js';
 import { renderProjectCanvasButton } from './project-canvas-preview.js';
 import { AudioRouting } from './audio-routing.js';
-import { RULER_H, ROW_H, tracksTop, tracksScrollTop, viewportW, layoutTimeline, drawRuler, niceStep, fmtTick, drawWave, renderTrackRows, renderCueBlocks, trackFromY, addTrack, removeTrack, moveSelectedToTrack, updatePlayhead, drawTimeline, setZoom, zoomFit, zoomFitVideo, refreshTrackGutterActive, refreshClipEffectBadges, setWaveGain, stepWaveGain, refreshWaveGainUI } from './timeline-renderer.js';
+import { RULER_H, ROW_H, tracksTop, tracksScrollTop, viewportW, layoutTimeline, drawRuler, niceStep, fmtTick, drawWave, renderTrackRows, renderCueBlocks, trackFromY, addTrack, removeTrack, moveSelectedToTrack, updatePlayhead, drawTimeline, setZoom, zoomFit, zoomFitVideo, refreshTrackGutterActive, refreshClipEffectBadges, setWaveGain, stepWaveGain, refreshWaveGainUI, selectTimelineLanguageTab } from './timeline-renderer.js';
 import { renderSubList, renderCheckPanel, renderSubRow, selectCue, selectCueSingle, bindSubtitleJumpInput, refreshSelectionUI, updateTlSel, deleteSelected, refreshStyleSummaries, updateSearchCount, refreshSearchHighlights, subtitleRow, applyCueStylePatch } from './subtitles.js';
 import { addCue, addCueRelative, deleteCue, sortCues, trimTrackSpaces, snapAllCuesToFrames, hasActiveCueEdit } from './subtitle-model.js';
 import { searchUpdate, searchNav, searchReplace, searchSelectAll, setSelectCueHandler } from './subtitle-search.js';
@@ -325,7 +326,11 @@ function onDurationKnown(){
     const minPps = (vw-40)/State.duration;
     $('zoomBar').min = Math.min(10, minPps).toFixed(3);
   }
-  if(_firstLoad && State.duration>0){ zoomFitVideo(); setFirstLoad(false); }
+  if(_firstLoad && State.duration>0){
+    setFirstLoad(false);
+    if(!State._explicitZoomRestored) zoomFitVideo();
+    State._explicitZoomRestored=false;
+  }
   else if(State.pxPerSec*State.duration < vw) zoomFitVideo();
   else drawTimeline();
 }
@@ -1281,7 +1286,17 @@ async function initDesktop(){
         const abr = actualAbr ? `，音訊 ${codec} 實測 ${actualAbr}` : (targetAbr ? `，音訊 ${codec} 目標 ${targetAbr}` : '');
         const secs = (r.elapsedMs / 1000).toFixed(1);
         setStatus(`已匯出${kindLabel}（${acc}${br}${abr}，耗時 ${secs}s）`, 'ok', 'unlock');
-        showToast(`${kindLabel}已匯出（${acc}${br}${abr}）`);
+        const outPath = typeof r.outPath === 'string' && r.outPath.trim() ? r.outPath : null;
+        showToast(`${kindLabel}已匯出（${acc}${br}${abr}）`, {
+          tone: 'ok',
+          duration: outPath ? 6500 : 4000,
+          ...(outPath && typeof DESK.showItemInFolder === 'function' ? {
+            action: {
+              label: '在檔案總管中顯示',
+              onClick: () => { Promise.resolve(DESK.showItemInFolder(outPath)).catch(() => {}); },
+            },
+          } : {}),
+        });
         setTimeout(_updateQueueStatusUI, 100);
       } else {
         if ($('stStopBtn')) $('stStopBtn').style.display = 'inline-block';
@@ -1310,6 +1325,9 @@ async function initDesktop(){
       const cue = State.cues.find(item => item.id === cueId);
       if (!cue) return false;
       const trackIndex = cue.track || 0;
+      if (State.timelineLangTab && !isSubtitleTrackInLanguageTab(State.tracks, trackIndex, State.timelineLangTab)) {
+        selectTimelineLanguageTab('', { announce: false });
+      }
       if (State.listTrack !== trackIndex) {
         State.listTrack = trackIndex;
         renderListTrackSel();

@@ -13,7 +13,8 @@ import { State, deselect, focusTrackKind, cueSuffix } from './state.js';
 import { fmtClock, snapTimeToFrame, getExactFps } from './time.js';
 import { Media } from './media.js';
 import { Seq } from './sequence.js';
-import { selectCueSingle, commitCueTimeEdit } from './subtitles.js';
+import { selectCue, selectCueSingle, commitCueTimeEdit } from './subtitles.js';
+import { detectOverlaps } from './subtitle-audit.js';
 import { addCue, cueTrackLocked, subtitleTimeOnFrame, finalizeProvisionalCueEnds, planContainedCueRemovals, maybeSnapIoToSpeech } from './subtitle-model.js';
 import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
 import { Project, ensureProjectSaved } from './project.js';
@@ -713,6 +714,49 @@ function jumpToAdjacentCue(dir) {
   }
 }
 
+function jumpToPrevOfNextUntimedOrOverlappingCue() {
+  const res = getPrevOfNextUntimedOrOverlappingCue({
+    cues: State.cues,
+    selectedId: State.selectedId,
+    listTrack: State.listTrack,
+    fps: State.fps,
+    dropFrame: State.dropFrame,
+  });
+  if (res.status === 'no-cues') {
+    const msg = '目前字幕軌尚無字幕';
+    showToast(msg);
+    setStatus(msg, '');
+    return false;
+  }
+  if (res.status === 'clean' || !res.targetCue) {
+    const msg = '目前字幕軌沒有無時間碼或重疊的字幕';
+    showToast(msg);
+    setStatus(msg, 'ok');
+    return false;
+  }
+  if (_jklSpeed !== 0) resetPlaybackSpeed();
+  if (Media.playing) Media.pause({ seekOnPause: false });
+  focusTrackKind('sub', State.listTrack);
+  const filterEl = $('subStyleFilter');
+  if (filterEl && filterEl.value) {
+    filterEl.value = '';
+    emit('render:subList');
+  }
+  selectCue(res.targetCue.id, { seek: false, revealBlock: 'center' });
+  Media.seek(res.targetTime);
+  updatePlayhead();
+  emit('playhead:ensure');
+  emit('render:videoSub');
+  updateNoteActive(res.targetTime);
+  const reasonLabel = res.reason === 'overlap' ? '時間碼重疊' : '無時間碼';
+  if (res.issueIndex === 0) {
+    setStatus(`已選取第 1 句（#1 ${reasonLabel}）`, 'ok');
+  } else {
+    setStatus(`已跳至第 ${res.targetIndex + 1} 句（下一句 #${res.issueIndex + 1} ${reasonLabel}）`, 'ok');
+  }
+  return true;
+}
+
 function jumpToCueInMinusFrames(dir, frames) {
   const result = getCueInMinusFrames({
     cues: State.cues,
@@ -1108,6 +1152,7 @@ export {
   jumpToSceneCut,
   jumpToFirstLastCue,
   jumpToAdjacentCue,
+  jumpToPrevOfNextUntimedOrOverlappingCue,
   jumpToCueInMinusFrames,
   stepBoundary,
   stepMediaBoundary,
@@ -1147,6 +1192,80 @@ export function getFirstLastCue({ cues, listTrack, dir }) {
   const list = cues.filter(c => (c.track || 0) === listTrack && c.timed !== false);
   if (!list.length) return null;
   return dir < 0 ? list[0] : list[list.length - 1];
+}
+
+export function getPrevOfNextUntimedOrOverlappingCue({
+  cues,
+  selectedId = null,
+  listTrack = 0,
+  fps = 30,
+  dropFrame = false,
+  overlapEps = 0.001,
+} = {}) {
+  const list = (Array.isArray(cues) ? cues : []).filter(c => (c.track || 0) === listTrack);
+  if (!list.length) {
+    return { status: 'no-cues', targetCue: null, targetIndex: -1, issueCue: null, issueIndex: -1, reason: '', targetTime: null };
+  }
+  const isUntimed = c => !c || c.timed === false || !Number.isFinite(c.start) || !Number.isFinite(c.end) || c.end <= c.start;
+  const overlapIds = detectOverlaps(list, overlapEps);
+  const overlapsEarlier = idx => {
+    const cur = list[idx];
+    if (isUntimed(cur)) return false;
+    for (let j = 0; j < idx; j++) {
+      const prev = list[j];
+      if (isUntimed(prev)) continue;
+      if (Math.max(prev.start, cur.start) < Math.min(prev.end, cur.end) - overlapEps) return true;
+    }
+    return false;
+  };
+
+  const entries = [];
+  const seenTargets = new Set();
+  for (let i = 0; i < list.length; i++) {
+    let reason = '';
+    if (isUntimed(list[i])) {
+      if (i === 0 || !isUntimed(list[i - 1])) reason = 'untimed';
+    } else if (overlapIds.has(list[i].id) && !overlapsEarlier(i)) {
+      reason = 'overlap';
+    }
+    if (!reason) continue;
+    const targetIndex = i === 0 ? 0 : i - 1;
+    if (seenTargets.has(targetIndex)) continue;
+    seenTargets.add(targetIndex);
+    entries.push({ targetIndex, issueIndex: i, reason });
+  }
+
+  if (!entries.length) {
+    return { status: 'clean', targetCue: null, targetIndex: -1, issueCue: null, issueIndex: -1, reason: '', targetTime: null };
+  }
+
+  const selIdx = selectedId != null ? list.findIndex(c => c.id === selectedId) : -1;
+  const chosen = selIdx < 0
+    ? entries[0]
+    : (entries.find(e => e.targetIndex > selIdx) || entries[0]);
+
+  const targetCue = list[chosen.targetIndex];
+  let targetTime = 0;
+  if (!isUntimed(targetCue)) {
+    targetTime = snapTimeToFrame(Math.max(0, targetCue.start), fps || 30, !!dropFrame);
+  } else {
+    for (let k = chosen.targetIndex - 1; k >= 0; k--) {
+      if (!isUntimed(list[k])) {
+        targetTime = snapTimeToFrame(Math.max(0, list[k].end), fps || 30, !!dropFrame);
+        break;
+      }
+    }
+  }
+
+  return {
+    status: 'found',
+    targetCue,
+    targetIndex: chosen.targetIndex,
+    issueCue: list[chosen.issueIndex],
+    issueIndex: chosen.issueIndex,
+    reason: chosen.reason,
+    targetTime,
+  };
 }
 
 export function getAdjacentCue({ cues, selectedId, listTrack, activeSubTrack, currentTime, isPlaying, dir }) {

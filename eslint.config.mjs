@@ -2,7 +2,7 @@ import globals from 'globals';
 
 /* 開發期靜態安全網。ESLint 9+ 的 flat config【不會】預設套用 recommended——
    規則沒寫在這裡就是沒開。這份刻意維持小而窄：只收「違反後會靜默壞掉」的規則
-   （見 AGENTS.md §7 與 docs/技術架構說明.md §0），不做風格檢查。
+   （見 AGENTS.md §6 與 docs/技術架構說明.md §0），不做風格檢查。
 
    真實事故：State 物件曾有 8 個欄位重複宣告（後者覆蓋前者），
    在版控裡活了好幾個版本沒被發現——因為 no-dupe-keys 從來沒開。 */
@@ -42,7 +42,7 @@ const selectionFence = {
    mpvPresenting() / webCodecsTakeover() / setWebCodecsTakeover() … */
 /* ── 這道圍籬守的是【識別字】，不是接縫 ──────────────────────────────
    選擇器比對的是「物件叫什麼名字」。所以任何模組只要把 Media 換個名字持有，
-   就自動免疫：`src/loaders/media-loader.js` 收下的參數叫 `ctx`，
+   就自動免疫：`src/media-loader.js` 收下的參數叫 `ctx`，
    於是它存取 Media 的 17 個私有欄位、共 40 處，lint 從頭到尾看不到。
 
    兩件事要分開看：
@@ -54,7 +54,7 @@ const selectionFence = {
       **新增別名時要回來加**——沒有純靜態的方法能認出「這個參數其實就是 Media」，
       這是本規則的維護成本，寫在這裡以免下一個人以為它是萬全的。 */
 const mediaPrivateFence = {
-  selector: "MemberExpression[object.name=/^(Media|ctx)$/][property.name=/^_/]",
+  selector: "MemberExpression[property.name=/^_/]:matches([object.name=/^(Media|ctx|media)$/], [object.type='MemberExpression'][object.property.name='media'])",
   message: 'Media 的底線名稱是內部欄位，請改用它的公開入口（activeClip／inGap／sourceLocalTime／mpvPresenting／webCodecsTakeover…）。若你的模組確實屬於 Media 的實作，請列進 eslint.config.mjs 的 MEDIA_INTERNAL_FILES，並在該檔案標明。',
 };
 
@@ -153,7 +153,7 @@ export default [
      setSelection() 裡，違反時【不會報錯】，只會讓 Delete／Ctrl+K／↑↓
      作用在使用者以為沒選中的東西上。
 
-     這條規則就是那個接縫的圍籬：state.js 以外一律不准直接寫這五個欄位，
+     這條規則就是那個接縫的圍籬：state.js 以外一律不准直接寫這六個欄位，
      要改就走 setSelection / deselect / pruneSelection / focusTrackKind。 */
   /* ── 模組內部狀態的圍籬 ──────────────────────────────────────────────
      `no-restricted-syntax` 的設定在 flat config 裡是【整組取代】而非累加，

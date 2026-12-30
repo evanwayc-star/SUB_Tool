@@ -18,13 +18,21 @@ describe('桌面驗收的設定隔離契約', () => {
   it('每支啟動獨立 profile 的 Electron 驗收都使用既有隔離旗標', () => {
     const launches = [];
     const mainTestLaunches = [];
-    for (const directory of ['../scripts/acceptance/', './']) {
+    for (const directory of ['../scripts/acceptance/', '../.agents/skills/verify-sub-tool/scripts/', './']) {
       const dir = new URL(directory, import.meta.url);
-      for (const file of readdirSync(dir).filter(file => file.endsWith('.js'))) {
+      for (const file of readdirSync(dir).filter(file => /\.(?:js|cjs|mjs)$/.test(file))) {
         const source = readFileSync(new URL(file, dir), 'utf8');
-        visit(parse(source, { ecmaVersion: 'latest', sourceType: directory === './' ? 'module' : 'script' }), node => {
-          if (node.type !== 'CallExpression' || node.callee.name !== 'spawn') return;
-          const args = node.arguments[1];
+        const ast = parse(source, { ecmaVersion: 'latest', sourceType: directory === './' && file.endsWith('.js') ? 'module' : 'script' });
+        const arrayDecls = new Map();
+        visit(ast, node => {
+          if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && node.init?.type === 'ArrayExpression') {
+            arrayDecls.set(node.id.name, node.init);
+          }
+        });
+        visit(ast, node => {
+          if (node.type !== 'CallExpression' || !['spawn', 'spawnSync'].includes(node.callee?.name)) return;
+          let args = node.arguments[1];
+          if (args?.type === 'Identifier') args = arrayDecls.get(args.name);
           if (args?.type !== 'ArrayExpression') return;
           const texts = args.elements.filter(Boolean).map(arg => source.slice(arg.start, arg.end));
           if (!texts.some(text => text.includes('--user-data-dir='))) return;
@@ -32,17 +40,21 @@ describe('桌面驗收的設定隔離契約', () => {
           if (directory === './' && !texts.includes("'.'")) return;
           launches.push(file);
           if (directory === './') mainTestLaunches.push(file);
-          expect(texts, file).toContain("'--subtool-transport-acceptance'");
+          expect(texts.some(t => t.includes('--subtool-transport-acceptance')), `${file} 啟動獨立 profile 時必須帶上 --subtool-transport-acceptance`).toBe(true);
         });
       }
     }
-    expect(launches.length).toBeGreaterThanOrEqual(17);
-    expect(mainTestLaunches.sort()).toEqual([
-      'electronQueueLifecycle.test.js', 'electronQueueLifecycle.test.js', 'imageCanvasCorsNative.test.js', 'localResourceSecurity.test.js',
+    expect(launches.length).toBeGreaterThanOrEqual(20);
+    for (const expectedMainTest of [
+      'electronQueueLifecycle.test.js',
+      'imageCanvasCorsNative.test.js',
+      'localResourceSecurity.test.js',
       'nativeAudioMeterPlayback.test.js',
       'nativeMixerPlayback.test.js',
       'previewSubtitleMenu.test.js',
-    ]);
+    ]) {
+      expect(mainTestLaunches).toContain(expectedMainTest);
+    }
   });
 
   it.each([

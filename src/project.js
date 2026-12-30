@@ -32,7 +32,7 @@ import { History } from './history.js';
 import { snapAllCuesToFrames, snapshotProvisionalCueEnds, snapshotTimelineDuration, exitSubModeForProjectSwitch } from './subtitle-model.js';
 import { renderNotes } from './notes.js';
 import { normalizeNoteCategory } from './note-categories.js';
-import { emit } from './events.js';
+import { emit, on } from './events.js';
 import { openModal, closeModal, showToast, setStatus } from './ui.js';
 import { getAllPresets, effStyle, trackStyleSnapshot, STYLE_DEFAULTS, isBuiltinPresetName, savePresets, getPresets, loadFonts, ensureFontLoaded,
   presetIdentity, validPresetList, normalizeStyleRecord, normalizeStyleValue, styleMatchesPreset } from './substyle.js';
@@ -208,6 +208,7 @@ function _notifyWorkspaceInvalidated() {
     try { listener(); } catch (error) { console.error('專案失權通知失敗', error); }
   }
 }
+on('workspace:sequenceSwitched', () => _notifyWorkspaceInvalidated());
 let _saveTail = Promise.resolve();
 let _cancelFontPrompt = null;
 
@@ -973,8 +974,8 @@ const Project = {
     return this.load(input,consent);
   },
   captureWorkspaceOwnership(){
-    const epoch=_saveEpoch,generation=_projectLoadSession.generation;
-    return ()=>epoch===_saveEpoch&&_isCurrentProjectLoad(generation);
+    const epoch=_saveEpoch,generation=_projectLoadSession.generation,seqId=State.activeSequenceId||'seq1';
+    return ()=>epoch===_saveEpoch&&_isCurrentProjectLoad(generation)&&(State.activeSequenceId||'seq1')===seqId;
   },
   onWorkspaceInvalidated(listener){
     if(typeof listener!=='function') throw new TypeError('缺少專案失權通知');
@@ -1185,6 +1186,7 @@ const Project = {
     }) : [];
     State.duration=data.duration||State.duration;
     State.pxPerSec=data.pxPerSec||80;
+    State._explicitZoomRestored=Number.isFinite(Number(data.pxPerSec))&&Number(data.pxPerSec)>0;
     State.exportIn=data.exportIn!=null?data.exportIn:null;
     State.exportOut=data.exportOut!=null?data.exportOut:null;
     State.listTrack=0;

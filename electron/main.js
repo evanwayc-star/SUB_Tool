@@ -618,8 +618,8 @@ ipcMain.handle('app:openPath', async (e, p) => {
   if (typeof isMainWindowSender === 'function' && typeof isQueueWindowSender === 'function'
     && !isMainWindowSender(e) && !isQueueWindowSender(e)) throw new Error('未授權的視窗請求');
   const { shell } = require('electron');
-  requirePermittedShellOpenPath(p);
-  return shell.openPath(p);
+  const permitted = requirePermittedShellOpenPath(p);
+  return shell.openPath(path.resolve(permitted || p));
 });
 ipcMain.handle('app:openExternal', async (e, url) => {
   if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
@@ -633,15 +633,15 @@ ipcMain.handle('app:showItemInFolder', async (e, p) => {
   if (typeof isMainWindowSender === 'function' && typeof isQueueWindowSender === 'function'
     && !isMainWindowSender(e) && !isQueueWindowSender(e)) throw new Error('未授權的視窗請求');
   const { shell } = require('electron');
-  requirePermittedDeliveryRevealPath(p);
-  shell.showItemInFolder(p);
+  const permitted = requirePermittedDeliveryRevealPath(p);
+  shell.showItemInFolder(path.resolve(permitted || p));
   return true;
 });
 ipcMain.handle('app:showSourceInFolder', async (e, p) => {
   if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
   const { shell } = require('electron');
-  requirePermittedSourceRevealPath(p);
-  shell.showItemInFolder(p);
+  const permitted = requirePermittedSourceRevealPath(p);
+  shell.showItemInFolder(path.resolve(permitted || p));
   return true;
 });
 ipcMain.handle('ffmpeg:stopExport', (event, requestedJobId) => {
@@ -1830,6 +1830,7 @@ ipcMain.handle('queue:retryWithOutputDirectory', async (e, jobId) => {
       return fail(`請選擇原輸出資料夾：${directory}；如需其他位置，請建立新的交付工作`);
     }
     fileAuthority.grantDeliveryDirectory(directory);
+    try { fileAuthority.grantCompletedDeliveryReveal(outPath); } catch (_) {}
     if (!QueueManager.retryJob(jobId,{reauthorizedOutput:true})) return fail('無法重試：請檢查來源與保留的輸出鎖；舊鎖無法安全清理時，請以新檔名建立交付工作');
     return { status: 'retried', message: '已重新授權原輸出資料夾並重試' };
   } catch (error) { return fail(error?.message || '無法重新選擇輸出資料夾'); }
@@ -3218,7 +3219,7 @@ ipcMain.on('mixer:command', (event, command) => {
     mixerWindow.setAlwaysOnTop(!!command.value);
     return;
   }
-  if ((command.type === 'open-project-settings' || command.type === 'open-source-routing') && mainWin && !mainWin.isDestroyed()) {
+  if ((command.type === 'open-project-settings' || command.type === 'open-source-routing' || command.type === 'toggle-mixer') && mainWin && !mainWin.isDestroyed()) {
     if (mainWin.isMinimized?.()) mainWin.restore?.();
     mainWin.show?.();
     mainWin.focus?.();

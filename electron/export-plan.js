@@ -516,11 +516,11 @@ function _exportTimecodeRate(fps) {
   const n = _finiteNumber(fps, 25);
   // drawtext 的 timecode rate 是名義 timebase：23.976→24、29.97→30、59.94→60。
   // 這裡若傳 30000/1001，FFmpeg 內部仍會取整數；明確傳 nominal rate 才能可靠套用 DF 規則。
-  if (Math.abs(n - 23.976) < 0.01) return { rate: '24', timebase: 24 };
-  if (Math.abs(n - 29.97) < 0.01) return { rate: '30', timebase: 30 };
-  if (Math.abs(n - 59.94) < 0.01) return { rate: '60', timebase: 60 };
+  if (Math.abs(n - 23.976) < 0.01) return { rate: '24', timebase: 24, supportsDropFrame: false, dropFrames: 0 };
+  if (Math.abs(n - 29.97) < 0.01) return { rate: '30', timebase: 30, supportsDropFrame: true, dropFrames: 2 };
+  if (Math.abs(n - 59.94) < 0.01) return { rate: '60', timebase: 60, supportsDropFrame: true, dropFrames: 4 };
   const whole = Math.max(1, Math.min(240, Math.round(n)));
-  return { rate: String(whole), timebase: whole };
+  return { rate: String(whole), timebase: whole, supportsDropFrame: false, dropFrames: 0 };
 }
 function _normaliseExportTimecodeWatermark(raw, fps) {
   if (raw == null || raw === false) return null;
@@ -533,8 +533,10 @@ function _normaliseExportTimecodeWatermark(raw, fps) {
   if (!match || Number(match[5]) >= spec.timebase)
     throw new Error('時間碼浮水印的起始時間碼無效。');
   const dropFrame = match[4] === ';';
-  if (dropFrame && !['30', '60'].includes(spec.rate))
+  if (dropFrame && !spec.supportsDropFrame)
     throw new Error('Drop-frame 時碼只支援 29.97 或 59.94 FPS。');
+  if (dropFrame && Number(match[2]) % 10 !== 0 && Number(match[3]) === 0 && Number(match[5]) < spec.dropFrames)
+    throw new Error('時間碼浮水印的起始時間碼包含不存在的 Drop-frame 跳格編號。');
   // FFmpeg 的 AVTimecode 以 '.' 也表示 drop-frame，輸出仍會使用 SMPTE 的 ';'；
   // 這避免 filtergraph 把未跳脫的分號誤判成下一條 filter 的分隔符。
   return { start: dropFrame ? start.replace(';', '.') : start, rate: spec.rate };

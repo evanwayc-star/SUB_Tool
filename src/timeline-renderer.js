@@ -72,7 +72,7 @@ import { showToast, openModal, closeModal } from './ui.js';
 import { jklReset, nudge } from './keyboard.js';
 import { History, recordHistory } from './history.js';
 import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
-import { refreshMpvSubs } from './video-renderer.js';
+import { refreshMpvSubs, setFirstLoad } from './video-renderer.js';
 import { subtitlePreviewIndex } from './subtitle-preview-index.js';
 import { subtitleOverlapRanges } from './subtitle-audit.js';
 import { getNoteCategoryMeta } from './note-categories.js';
@@ -1054,7 +1054,7 @@ function afterSequenceWorkspaceChanged(landedTime = null){
   const t = Number.isFinite(Number(landedTime))
     ? Math.max(0, Number(landedTime))
     : (Number.isFinite(Number(Media.displayTime?.())) ? Math.max(0, Number(Media.displayTime())) : 0);
-  _langTabMonitorSnapshot = null;
+  _langTabMonitorSnapshot = State._langTabMonitorSnapshot ? structuredClone(State._langTabMonitorSnapshot) : null;
   syncSubListToTime(t, { selectActive: true });
   drawTimeline();
   refreshTrackGutterActive();
@@ -1122,6 +1122,46 @@ function bindTimelineSequenceTabsEvents(tablist, addBtn){
   });
 }
 
+function syncSlidingTabIndicator(tablist, activeBtn, { color = '' } = {}){
+  if(!tablist || typeof document === 'undefined') return;
+  let slider = tablist.querySelector(':scope > .tl-tab-slider');
+  if(!activeBtn || !tablist.contains(activeBtn)){
+    tablist.classList.remove('has-slider');
+    if(slider) slider.hidden = true;
+    return;
+  }
+  let left = 0;
+  let cur = activeBtn;
+  while(cur && cur !== tablist){
+    left += cur.offsetLeft || 0;
+    cur = cur.offsetParent;
+  }
+  const width = activeBtn.offsetWidth || 0;
+  if(width <= 0){
+    tablist.classList.remove('has-slider');
+    if(slider) slider.hidden = true;
+    return;
+  }
+  if(!slider){
+    slider = document.createElement('span');
+    slider.className = 'tl-tab-slider';
+    slider.setAttribute('aria-hidden', 'true');
+    slider.dataset.ready = '0';
+    tablist.appendChild(slider);
+  }
+  const inset = Math.min(4, Math.floor(width / 6));
+  const barW = Math.max(8, width - inset * 2);
+  slider.hidden = false;
+  slider.style.width = `${barW}px`;
+  slider.style.transform = `translate3d(${Math.round(left + inset)}px,0,0)`;
+  if(color) slider.style.setProperty('--slider-color', color);
+  else slider.style.removeProperty('--slider-color');
+  tablist.classList.add('has-slider');
+  if(slider.dataset.ready !== '1'){
+    requestAnimationFrame(() => { if(slider?.isConnected) slider.dataset.ready = '1'; });
+  }
+}
+
 function syncTimelineSequenceTabsBar(){
   if(typeof document === 'undefined') return;
   const tablist = document.getElementById('tlSeqTabs');
@@ -1160,6 +1200,7 @@ function syncTimelineSequenceTabsBar(){
   }catch{
     selectedBtn?.scrollIntoView?.();
   }
+  syncSlidingTabIndicator(tablist, selectedBtn);
 }
 
 function bindTimelineLanguageTabsEvents(tablist){
@@ -1229,8 +1270,10 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
     if(State.timelineLangTab){
       State.timelineLangTab = '';
       _langTabMonitorSnapshot = null;
+      State._langTabMonitorSnapshot = null;
     }
     bar.hidden = true;
+    tablist.classList.remove('has-slider');
     tablist.innerHTML = '';
     _lastLangTabsSignature = '';
     if(hint){
@@ -1245,6 +1288,7 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
     if(State.timelineLangTab){
       State.timelineLangTab = '';
       _langTabMonitorSnapshot = null;
+      State._langTabMonitorSnapshot = null;
     }
     bar.hidden = false;
     const onlyLang = languages[0];
@@ -1261,6 +1305,7 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
         + (metaText ? `<span class="tl-lang-tab-meta">${escapeHTML(metaText)}</span>` : '')
         + `</button>`;
     }
+    syncSlidingTabIndicator(tablist, tablist.querySelector('button[role="tab"]'), { color: onlyLang.color });
     if(hint){
       hint.textContent = `${activeSeqName} · ${onlyLang.label}（右鍵序列可複製或抽出語言）`;
     }
@@ -1272,6 +1317,7 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
   if(!activeValid){
     State.timelineLangTab = '';
     _langTabMonitorSnapshot = null;
+    State._langTabMonitorSnapshot = null;
   }
   const currentTab = State.timelineLangTab || '';
   bar.hidden = false;
@@ -1311,6 +1357,8 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
   }catch{
     selectedBtn?.scrollIntoView?.();
   }
+  const selLangColor = selectedBtn?.style?.getPropertyValue?.('--tab-lang-color') || '';
+  syncSlidingTabIndicator(tablist, selectedBtn, { color: selLangColor });
 
   if(hint){
     if(!currentTab){
@@ -1359,6 +1407,7 @@ export function selectTimelineLanguageTab(langCode, { announce = true } = {}){
     if(!prevTab && State.audioProject){
       const curMon = normalizeMonitorState(State.audioProject.monitor, allStreams);
       _langTabMonitorSnapshot = { mode: curMon.mode, groupIds: [...(curMon.groupIds || [])] };
+      State._langTabMonitorSnapshot = structuredClone(_langTabMonitorSnapshot);
     }
     const targetGroupIds = resolveMonitorGroupIdsForLanguageTab(validTab, topItems, primaryGroups);
     if(State.audioProject && allStreams.length){
@@ -1399,10 +1448,12 @@ export function selectTimelineLanguageTab(langCode, { announce = true } = {}){
     const matchingSubIndices = activeTracks
       .map((_, idx) => idx)
       .filter(idx => isSubtitleTrackInLanguageTab(activeTracks, idx, validTab));
+    const exactFpsNow = getExactFps(State.fps || 24);
+    const activeAtNow = new Set(subtitlePreviewIndex.visibleAtFrame(State.cues, exactFpsNow, Math.round(nowTime * exactFpsNow)));
     if(matchingSubIndices.length){
       let targetTk = matchingSubIndices.includes(State.listTrack) ? State.listTrack : -1;
       const trackWithCueAtNow = matchingSubIndices.find(tk =>
-        State.cues.some(c => c.timed !== false && (c.track || 0) === tk && nowTime >= c.start - 1e-4 && nowTime <= c.end + 1e-4),
+        State.cues.some(c => activeAtNow.has(c) && (c.track || 0) === tk),
       );
       if(targetTk < 0){
         if(trackWithCueAtNow != null) targetTk = trackWithCueAtNow;
@@ -1429,15 +1480,17 @@ export function selectTimelineLanguageTab(langCode, { announce = true } = {}){
     }
   }else{
     // 切回「全部」分頁：還原進分頁前的監聽模式，並保持目前播放時間碼與字幕列表定位
-    if(_langTabMonitorSnapshot && State.audioProject){
+    const savedMon = _langTabMonitorSnapshot || State._langTabMonitorSnapshot || (prevTab ? { mode: 'all', groupIds: [] } : null);
+    if(savedMon && State.audioProject){
       const allStreams = State.audioProject.exportLayout?.streams || [];
       const curMon = normalizeMonitorState(State.audioProject.monitor, allStreams);
       State.audioProject.monitor = normalizeMonitorState({
         ...curMon,
-        mode: _langTabMonitorSnapshot.mode,
-        groupIds: _langTabMonitorSnapshot.groupIds,
+        mode: savedMon.mode,
+        groupIds: savedMon.groupIds,
       }, allStreams);
       _langTabMonitorSnapshot = null;
+      State._langTabMonitorSnapshot = null;
       emit('audio:busChanged', { busId: null, field: 'monitor', value: State.audioProject.monitor });
     }
     emit('render:listTrackSel');
@@ -4184,7 +4237,7 @@ function beginRendererGesture(mode,{targets=[],context={}}={}){
             other.start < c.end - 1e-6 && other.end > c.start + 1e-6
           ));
         })()),
-      clearSnapGuide:()=>updateSnapGuide(null),
+      clearSnapGuide:()=>{ updateSnapGuide(null); hideTimelineDragHud(); },
       stopAutoScroll:stopTimelineAutoScroll,
       hideRubberBand:()=>{ $('tlRubber').style.display='none'; },
       releaseAudioPointer:pending=>{
@@ -4477,9 +4530,75 @@ function stopTimelineAutoScroll(){
 /* blur / pointercancel has no mouseup.  Preview edits must never escape that
    lifecycle: restore the captured fields, remove copy-drag clones, and redraw
    without recording history. */
+function formatDragDelta(deltaSec){
+  if(!Number.isFinite(deltaSec)) return '';
+  const fps=getExactFps(State.fps||24);
+  const frames=Math.round(deltaSec*fps);
+  if(frames===0) return '0f';
+  const sign=frames>0?'+':'';
+  return `${sign}${frames}f (${sign}${deltaSec.toFixed(2)}s)`;
+}
+function activeScrubCueSnippet(t){
+  const exactFps=getExactFps(State.fps||24);
+  const frame=Math.max(0, Math.round((Number(t)||0)*exactFps));
+  const activeTracks=State.tracks.slice(0, State.trackCount);
+  const visibleAtT=subtitlePreviewIndex.visibleAtFrame(State.cues, exactFps, frame).filter(c=>{
+    const tk=c.track||0;
+    return tk>=0 && tk<State.trackCount && isSubtitleTrackPreviewVisible(activeTracks, tk, State.timelineLangTab);
+  });
+  if(!visibleAtT.length) return '';
+  const prefTrack=State.listTrack>=0 && State.listTrack<State.trackCount
+    && isSubtitleTrackPreviewVisible(activeTracks, State.listTrack, State.timelineLangTab)
+    ? State.listTrack
+    : -1;
+  const hit=(prefTrack>=0 ? visibleAtT.find(c=>(c.track||0)===prefTrack) : null) || visibleAtT[0];
+  if(!hit) return '';
+  const trackCues=State.cues.filter(c=>c && (c.track||0)===(hit.track||0));
+  const idx=trackCues.indexOf(hit)+1;
+  const flat=String(hit.text||'').replace(/\s+/g,' ').trim();
+  const short=flat.length>14 ? flat.slice(0,14)+'…' : flat;
+  return `#${idx}${short?' '+short:''}`;
+}
+function updateTimelineDragHud({ x, time, label='', deltaSec=null, durationSec=null, snapTime=null, snippet='' }={}){
+  const hud=typeof document!=='undefined' ? document.getElementById('tlDragHud') : null;
+  if(!hud) return;
+  const tc=secToEncore(Math.max(0, Number(time)||0), State.fps, State.dropFrame);
+  const parts=[];
+  if(label) parts.push(`<span class="tl-drag-hud-mode">${escapeHTML(label)}</span>`);
+  parts.push(`<span class="tl-drag-hud-tc">${escapeHTML(tc)}</span>`);
+  if(deltaSec!=null && Number.isFinite(deltaSec)){
+    const deltaText=formatDragDelta(deltaSec);
+    if(deltaText) parts.push(`<span class="tl-drag-hud-delta">${escapeHTML(deltaText)}</span>`);
+  }
+  if(durationSec!=null && Number.isFinite(durationSec) && durationSec>=0){
+    parts.push(`<span class="tl-drag-hud-dur">${durationSec.toFixed(2)}s</span>`);
+  }
+  if(snapTime!=null){
+    parts.push('<span class="tl-drag-hud-snap">吸附</span>');
+  }
+  if(snippet){
+    parts.push(`<span class="tl-drag-hud-cue">${escapeHTML(snippet)}</span>`);
+  }
+  hud.innerHTML=parts.join('');
+  hud.hidden=false;
+  hud.classList.add('show');
+  const vw=viewportW();
+  const hudW=hud.offsetWidth || 170;
+  const left=clamp((Number(x)||0) - hudW/2, 8, Math.max(8, vw - hudW - 8));
+  hud.style.top=(RULER_H + 6)+'px';
+  hud.style.transform=`translate3d(${Math.round(left)}px,0,0)`;
+}
+function hideTimelineDragHud(){
+  const hud=typeof document!=='undefined' ? document.getElementById('tlDragHud') : null;
+  if(!hud) return;
+  hud.classList.remove('show');
+  hud.hidden=true;
+}
+
 function cancelTimelineDrag(){
   if(!drag) return;
   const pending=drag;
+  hideTimelineDragHud();
   try{
     pending.gesture?.cancel(pending);
   }finally{
@@ -4496,9 +4615,17 @@ const _handleDragUpdate = (e) => {
     drag.gesture.preview(()=>{
       const t = xToTime(e.clientX-rect.left);
       const sn = snapVal(t, drag.snaps, currentThr);
-      requestPointerSeek(sn !== t ? sn : snapFrame(t));
+      const snapped = sn !== t;
+      const targetTime = snapped ? sn : snapFrame(t);
+      requestPointerSeek(targetTime);
       updatePlayhead(); emit('render:videoSub');
-      updateSnapGuide(null);
+      updateSnapGuide(snapped ? sn : null);
+      updateTimelineDragHud({
+        x: timeToX(targetTime),
+        time: targetTime,
+        snapTime: snapped ? sn : null,
+        snippet: activeScrubCueSnippet(targetTime),
+      });
     });
     return;
   }
@@ -4601,6 +4728,17 @@ const _handleDragUpdate = (e) => {
         }
       }
       drawWave();
+      const leadClip = drag.clip || drag.grpClips?.[0];
+      if(leadClip){
+        updateTimelineDragHud({
+          x: timeToX(leadClip.offset),
+          time: leadClip.offset,
+          label: drag.rippleActive ? '連鎖移動' : '移動影片',
+          deltaSec: leadClip.offset - drag.os,
+          durationSec: Math.max(0, Seq.clipEnd(leadClip) - leadClip.offset),
+          snapTime: plan.snapTarget,
+        });
+      }
       return;
     }
     const c=drag.clip;
@@ -4630,6 +4768,17 @@ const _handleDragUpdate = (e) => {
     updateSnapGuide(plan.snapTarget);
     const x1=timeToX(c.offset), x2=timeToX(Seq.clipEnd(c));
     drag.clipEl.style.left=x1+'px'; drag.clipEl.style.width=Math.max(6,x2-x1)+'px';
+    const isLeftEdge = drag.mode === 'clip-l';
+    const origEnd = drag.os + Math.max(0, (drag.oout - drag.oin) / (c.speed || 1));
+    const edgeTime = isLeftEdge ? c.offset : Seq.clipEnd(c);
+    updateTimelineDragHud({
+      x: isLeftEdge ? x1 : x2,
+      time: edgeTime,
+      label: isLeftEdge ? '修剪開頭' : '修剪結尾',
+      deltaSec: isLeftEdge ? (c.offset - drag.os) : (edgeTime - origEnd),
+      durationSec: Math.max(0, Seq.clipEnd(c) - c.offset),
+      snapTime: plan.snapTarget,
+    });
     drawWave();
     return;
   }
@@ -4648,7 +4797,8 @@ const _handleDragUpdate = (e) => {
     });
     drag.preview={offset:plan.offset,in:plan.in,out:plan.out};
     updateSnapGuide(plan.snapTarget);
-    const x1=timeToX(plan.offset), x2=timeToX(plan.offset+Math.max(0,plan.out-plan.in)/drag.speed);
+    const audioLen=Math.max(0,plan.out-plan.in)/drag.speed;
+    const x1=timeToX(plan.offset), x2=timeToX(plan.offset+audioLen);
     const widthPx=Math.max(6,x2-x1)+'px';
     const els=drag.audioEls?.length?drag.audioEls:[drag.audioEl];
     for(const el of els){
@@ -4656,6 +4806,17 @@ const _handleDragUpdate = (e) => {
       el.style.width=widthPx;
       el.classList.add('dragging');
     }
+    const origAudioEnd=drag.os+Math.max(0,drag.oout-drag.oin)/drag.speed;
+    const isAudioRight=drag.mode==='audio-r';
+    const audioEdgeTime=isAudioRight ? (plan.offset+audioLen) : plan.offset;
+    updateTimelineDragHud({
+      x: isAudioRight ? x2 : x1,
+      time: audioEdgeTime,
+      label: drag.mode==='audio-move' ? '移動音訊' : (isAudioRight ? '音訊結尾' : '音訊開頭'),
+      deltaSec: isAudioRight ? (audioEdgeTime - origAudioEnd) : (plan.offset - drag.os),
+      durationSec: audioLen,
+      snapTime: plan.snapTarget,
+    });
     return;
   }
   const rawTrackDelta = drag.mode === 'move' ? (trackFromY(e.clientY) - drag.ot) : 0;
@@ -4782,7 +4943,26 @@ const _handleDragUpdate = (e) => {
       }
     }
   }
-  if(drag.c) renderSubRow(drag.c.id);
+  if(drag.c){
+    renderSubRow(drag.c.id);
+    const primaryItem = drag.grp.find(it => it.c === drag.c) || drag.grp[0];
+    if(primaryItem){
+      const isRight = drag.mode === 'r';
+      const edgeTime = isRight ? primaryItem.c.end : primaryItem.c.start;
+      const origEdge = isRight ? primaryItem.oe : primaryItem.os;
+      const cueLabel = drag.isCopyDrag
+        ? '複製字幕'
+        : (drag.mode === 'l' ? '字幕開頭' : (isRight ? '字幕結尾' : (drag.grp.length > 1 ? `移動 ${drag.grp.length} 句` : '移動字幕')));
+      updateTimelineDragHud({
+        x: timeToX(edgeTime),
+        time: edgeTime,
+        label: cueLabel,
+        deltaSec: edgeTime - origEdge,
+        durationSec: Math.max(0, primaryItem.c.end - primaryItem.c.start),
+        snapTime: cuePlan.snapTarget,
+      });
+    }
+  }
   });
 };
 
@@ -4880,7 +5060,7 @@ window.addEventListener('mousemove',e=>{
   drag.lastEvent = e;
   drag.lastClientX = e.clientX;
   _handleDragUpdate(e);
-  if(!drag?.gesture.isActive()){ drag=null; return; }
+  if(!drag?.gesture.isActive()){ hideTimelineDragHud(); drag=null; return; }
   if(!_autoScrollId) {
     const _autoScroll = () => {
       if(!drag) { _autoScrollId = null; return; }
@@ -4941,6 +5121,7 @@ function confirmSubtitleDragRemoval(pending){
 window.addEventListener('mouseup',e=>{
   if(!drag)return;
   const pending=drag;
+  hideTimelineDragHud();
   try{
   pending.gesture.commit(()=>{
   updateSnapGuide(null);
@@ -5206,7 +5387,12 @@ export function moveSelectedToNewTrack(name, explicitCues=null){
       .map(id=>State.cues.find(x=>x.id===id)).filter(Boolean);
   if(!cues.length || cuesTrackLocked(cues,'移動字幕')) return null;
   const trackName=String(name||'').trim() || ('軌道 '+(State.tracks.length+1));
-  const created=newTrack(trackName);
+  const parsedName=parseSubtitleTrackName(trackName);
+  const activeTabLang=normalizeAudioLanguage(State.timelineLangTab||'');
+  const inheritedOpts=(!parsedName.audioLanguage && !parsedName.subtitleLanguage && activeTabLang)
+    ? { audioLanguage: activeTabLang }
+    : {};
+  const created=newTrack(trackName, inheritedOpts);
   State.tracks.push(created);
   syncTrackCount();
   const targetTk=State.tracks.length-1;
@@ -5221,6 +5407,7 @@ export function moveSelectedToNewTrack(name, explicitCues=null){
 }
 
 export function setZoom(px,centerTime){
+  setFirstLoad(false);
   const c = centerTime!=null?centerTime:Media.displayTime();
   State.pxPerSec=clamp(px,0.1,4000);
   const zb = $('zoomBar'); if (zb) zb.value = clamp(State.pxPerSec, 0.1, 4000);

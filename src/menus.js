@@ -12,6 +12,7 @@ import {
   moveSelectedToNewTrack,
   trackFromY,
   tracksTop,
+  RULER_H,
   drawTimeline,
   selectExternalAudioClip,
   hideTimelineAudioLane,
@@ -22,7 +23,7 @@ import { xToTime } from './timeline-interaction-engine.js';
 import { selectClip, fitClipToStage, crossfadeWithPrev, captureClipEdit, setClipDuration, setClipSpeed, clipFreezeTarget, setClipFreeze, setClipFade, resetClipTrim } from './clip-model.js';
 import { Seq } from './sequence.js';
 import { showToast, promptModal, openModal, closeModal } from './ui.js';
-import { secToEncore, getExactFps, snapTimeToFrame } from './time.js';
+import { secToEncore, getExactFps } from './time.js';
 import { parseTimecodeInput, setupTimecodeInput } from './tcparse.js';
 import { History, recordHistory } from './history.js';
 import { Project } from './project.js';
@@ -44,7 +45,6 @@ import { requestPointerSeek } from './timeline-interaction-engine.js';
 import { ASPECT_GUIDE_PRESETS, normalizePreviewGuides } from './preview-guides.js';
 import {
   clipSceneCutSourceKey,
-  getActiveTimelineSceneCutTimes,
   resolveSceneCutClipAtTimelineTime,
   addManualSceneCutAtTimelineTime,
   findRemovableSceneCutAt,
@@ -117,12 +117,14 @@ function positionSubmenu(trigger){
   const subW=ctxSub.offsetWidth||150;
   const subH=ctxSub.offsetHeight||110;
   const preferredLeft=Math.max(rect.right,menuRect.right)-1;
-  const left=(preferredLeft+subW<=window.innerWidth-6)
+  const fitsRight=preferredLeft+subW<=window.innerWidth-6;
+  const left=fitsRight
     ? preferredLeft
     : Math.max(6,Math.min(rect.left,menuRect.left)-subW+1);
   const top=Math.max(6,Math.min(rect.top-4,window.innerHeight-subH-6));
   ctxSub.style.left=left+'px';
   ctxSub.style.top=top+'px';
+  ctxSub.style.transformOrigin=fitsRight ? '0px 10px' : '100% 10px';
 }
 function openSubmenu(trigger,subItems,{focusFirst=false}={}){
   clearSubmenuTimer();
@@ -141,6 +143,8 @@ function openSubmenu(trigger,subItems,{focusFirst=false}={}){
   else delete sub.dataset.ownerId;
   sub.replaceChildren(...subItems.map(item=>createCtxItem(item,{inSubmenu:true})));
   sub.classList.add('show');
+  sub.scrollTop=0;
+  sub.scrollLeft=0;
   positionSubmenu(trigger);
   if(focusFirst){
     const first=sub.querySelector('[role="menuitem"]:not([aria-disabled="true"])');
@@ -163,6 +167,8 @@ function hideCtx({restoreFocus=true}={}){
   if(aria&&previous) for(const [name,value] of Object.entries(aria)){
     if(value===null) previous.removeAttribute(name);else previous.setAttribute(name,value);
   }
+  ctx.scrollTop=0;
+  ctx.scrollLeft=0;
   ctx.classList.remove('show'); ctx.innerHTML='';
   if(ctx.dataset.ownerId){
     delete ctx.dataset.ownerId;
@@ -225,14 +231,25 @@ function createCtxItem(it,{inSubmenu=false}={}){
     };
   }else{
     if(!inSubmenu) node.addEventListener('mouseenter',()=>hideSubmenu());
-    if(typeof it.act==='function') node.onclick=()=>{hideCtx();it.act();};
+    if(typeof it.act==='function') node.onclick=()=>{
+      if(!ctx.classList.contains('show')) return;
+      hideCtx();
+      it.act();
+    };
     else{node.classList.add('disabled');node.setAttribute('aria-disabled','true');}
   }
   return node;
 }
 function positionCtx(x,y){
-  ctx.style.left=Math.max(6,Math.min(x,window.innerWidth-ctx.offsetWidth-6))+'px';
-  ctx.style.top=Math.max(6,Math.min(y,window.innerHeight-ctx.offsetHeight-6))+'px';
+  const menuW=ctx.offsetWidth||0;
+  const menuH=ctx.offsetHeight||0;
+  const left=Math.max(6,Math.min(x,window.innerWidth-menuW-6));
+  const top=Math.max(6,Math.min(y,window.innerHeight-menuH-6));
+  ctx.style.left=left+'px';
+  ctx.style.top=top+'px';
+  const originX=Math.max(0,Math.min(menuW||210,x-left));
+  const originY=Math.max(0,Math.min(menuH||120,y-top));
+  ctx.style.transformOrigin=`${Math.round(originX)}px ${Math.round(originY)}px`;
 }
 function showCtx(x,y,items,{preserveFocus=false}={}){
   if(ctx.classList.contains('show')) hideCtx();
@@ -255,9 +272,12 @@ function showCtx(x,y,items,{preserveFocus=false}={}){
   ctx.replaceChildren(...items.map(createCtxItem));
   ctx.setAttribute('role','menu');
   ctx.classList.add('show');
+  ctx.scrollTop=0;
+  ctx.scrollLeft=0;
   positionCtx(x,y);
   ctx.tabIndex=-1;
   if(!preserveFocus) ctx.focus({preventScroll:true});
+  ctx.scrollTop=0;
   window._ctxOpen=true;
   emit('mpv:sync'); // 定位完成後重算：選單若與影片重疊，讓 mpv 讓位（否則 mpv 為 OS 子視窗會蓋住選單）
   emit('render:videoSub');
@@ -727,6 +747,7 @@ function showAudioCtx(e,context,sourceIds,buildMenu){
     const items=readItems().filter(item=>isWave(item.id));
     if(items.length!==old.length||items.some((item,i)=>item.id!==old[i].dataset.menuId)){
       // 探測結果可能在開啟選單後才列出完整串流。
+      const prevScrollTop=ctx.scrollTop;
       const activeId=old.includes(document.activeElement)?document.activeElement.dataset.menuId:null;
       old[0].before(...items.map(item=>createCtxItem(guard(item))));
       old.forEach(node=>node.remove());
@@ -734,7 +755,9 @@ function showAudioCtx(e,context,sourceIds,buildMenu){
         const enabled=[...ctx.querySelectorAll('[role="menuitem"]:not([aria-disabled="true"])')];
         selectCtxItem(enabled,Math.max(0,enabled.findIndex(node=>node.dataset.menuId===activeId)));
       }
+      ctx.scrollTop=prevScrollTop;
       positionCtx(x,y);
+      emit('mpv:sync');
       return;
     }
     let resized=false;
@@ -751,7 +774,10 @@ function showAudioCtx(e,context,sourceIds,buildMenu){
       }
       if(typeof item.checked==='boolean') node.setAttribute('aria-checked',String(item.checked));
     });
-    if(resized)positionCtx(x,y);
+    if(resized){
+      positionCtx(x,y);
+      emit('mpv:sync');
+    }
   };
 }
 /* 時間軸區塊右鍵 / 空白軌道區右鍵 */
@@ -992,79 +1018,10 @@ function tlContextMenuHandler(e){
   const block=e.target.closest('.cue-block');
   const rect=tlLayer.getBoundingClientRect();
   const y=e.clientY-rect.top;
-  if(!block && e.target.closest?.('#rulerCanvas')){
-    const fps = State.fps || 24;
-    const dropFrame = Boolean(State.dropFrame);
-    const clickTime = Math.max(0, xToTime(e.clientX - rect.left));
-    const snappedTime = snapTimeToFrame(clickTime, fps, dropFrame);
-    const pxPerSec = Math.max(1, Number(State.pxPerSec) || 80);
-    const hitTol = 7 / pxPerSec;
-    const cutTimes = State.sceneCutGuides !== false ? getActiveTimelineSceneCutTimes() : [];
-    let hitCut = null;
-    let bestDist = hitTol;
-    for (const ct of cutTimes) {
-      const dist = Math.abs(ct - clickTime);
-      if (dist <= bestDist) { bestDist = dist; hitCut = ct; }
-    }
-    const ownsWorkspace = Project.captureWorkspaceOwnership();
-    const splitPlan = planSceneCutClipSplits();
-    if (hitCut != null) {
-      e.preventDefault();
-      const tc = secToEncore(hitCut, fps, dropFrame);
-      const editableAtCut = Seq.editClipAt(hitCut);
-      const minDur = 0.6 / getExactFps(fps);
-      const canSplitHere = !!editableAtCut
-        && !editableAtCut.locked
-        && !State.videoTracks?.[editableAtCut.vtrack || 0]?.locked
-        && !!Seq.planSplit(editableAtCut, hitCut, { minimum: minDur });
-      const rulerItems = [
-        { heading: true, label: menuLabel('scene-cut', `切鏡點 ${tc}`) },
-        { id: 'ruler_seek_scene_cut', label: menuLabel('locate-start', '跳至此切點'), act: () => {
-          if (!ownsWorkspace()) return;
-          requestPointerSeek(hitCut); emit('playhead:ensure');
-        }},
-      ];
-      if (canSplitHere) {
-        rulerItems.push({ id: 'ruler_split_at_scene_cut', label: menuLabel('scissors', '在此切點切割片段'), act: () => {
-          if (!ownsWorkspace()) return;
-          Media.splitClipAt(hitCut);
-        }});
-      }
-      if (splitPlan.cutCount > 1) {
-        rulerItems.push({ id: 'ruler_split_all_scene_cuts', label: menuLabel('scene-split', `依切點切分片段（${splitPlan.cutCount} 處）`), act: () => {
-          if (!ownsWorkspace()) return;
-          Media.splitClipsAtSceneCuts?.();
-        }});
-      }
-      rulerItems.push({ sep: true }, { id: 'ruler_remove_scene_cut', label: menuLabel('trash', '刪除此鏡頭切點'), danger: true, act: () => {
-        if (!ownsWorkspace()) return;
-        const res = removeSceneCutAtTimelineTime(hitCut, { maxFrames: 0 });
-        if (res.ok) showToast(`已刪除鏡頭切點 ${tc}`);
-      }});
-      showCtx(e.clientX, e.clientY, rulerItems);
-      return;
-    }
-    const pos = resolveSceneCutClipAtTimelineTime(snappedTime);
-    const rulerItems = [];
-    if (pos.status === 'inside') {
-      const tc = secToEncore(snappedTime, fps, dropFrame);
-      rulerItems.push({ id: 'ruler_add_scene_cut', label: menuLabel('plus-circle', `在此新增鏡頭切點（${tc}）`), act: () => {
-        if (!ownsWorkspace()) return;
-        const res = addManualSceneCutAtTimelineTime(snappedTime);
-        if (res.ok) showToast(`已新增鏡頭切點 ${tc}`);
-      }});
-    }
-    if (splitPlan.cutCount > 0) {
-      rulerItems.push({ id: 'ruler_split_all_scene_cuts', label: menuLabel('scene-split', `依切點切分片段（${splitPlan.cutCount} 處）`), act: () => {
-        if (!ownsWorkspace()) return;
-        Media.splitClipsAtSceneCuts?.();
-      }});
-    }
-    if (rulerItems.length) {
-      e.preventDefault();
-      showCtx(e.clientX, e.clientY, rulerItems);
-      return;
-    }
+  if(!block && (e.target.closest?.('#rulerCanvas') || y<=RULER_H)){
+    e.preventDefault();
+    hideCtx();
+    return;
   }
   if(!block){
     // 在軌道行點右鍵（y > tracksTop()）→ 生成空白字幕；只顯示音軌時不彈出新增字幕選單

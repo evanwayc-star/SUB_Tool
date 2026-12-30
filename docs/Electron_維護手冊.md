@@ -17,8 +17,8 @@ Renderer 經 `contextBridge` 呼叫 `electron/main.js`（以下模組皆位於 `
 |---|---|
 | 授權、檔案與設定 | `file-authority.js`、`ipc-guards.js`、`project-file-authority-engine.js`、`file-commit-coordinator.js`、`file-content-evidence.js`、`native-file-dialog.js`、`directory-output.js`、`style-directory-import.js`、`screenshot-output.js`、`settings-file.js`、`project-draft-store.js`、`local-resource.js` |
 | 探測、intake 與波形 | `mother-source-evidence.js`、`media-probe.js`、`media-source-clock.js`、`media-intake-runtime.js`、`source-waveform-{task,worker}.js`、`continuous-source-waveform.js`、`continuous-waveform-cache.js`、`waveform-display-peaks.js`、`clip-{frame,audio}-cache.js` |
-| 音訊、語音與辨識 | `native-audio-meter.js`、`audio-normalization-runtime.js`、`audio-effect-cache.js`、`vocal-waveform-runtime.js`、`speech-audio-{reader,compressor}.js`、`scene-cut-runtime.js`、`{frame,screen}-text-runtime.js`、`local-{screen-text-engine,vision-gpu}.js`、`vision-opencv-ops.js`、`hybrid-cloud-ocr.js`、`paddle-server-models.js`、`card-vision/` |
-| 視窗、mpv 與交付 | `mpv-{host,window-region,audio-mix}.js`、`mixer-window.js`、`compare-window.js`、`macos-menu.js`、`delivery-{consent,preparation,runner,verification,space}.js`、`export-{plan,queue,watchdog,lease,artifact}.js`、`ffmpeg-execution-engine.js`、`queue-store.js`、`owned-output-handle.js`、`process-monitor.js`、`diagnostic-log.js` |
+| 音訊、語音與辨識 | `native-audio-meter.js`、`audio-normalization-runtime.js`、`audio-effect-cache.js`、`vocal-waveform-runtime.js`、`speech-audio-{reader,compressor}.js`、`scene-cut-runtime.js`、`{frame,screen}-text-runtime.js`、`frame-text-paddle.js`、`screen-text-settings.js`、`local-{screen-text-engine,vision-gpu}.js`、`vision-opencv-ops.js`、`hybrid-cloud-ocr.js`、`paddle-server-models.js`、`card-vision/` |
+| 視窗、mpv 與交付 | `mpv-{host,window-region,audio-mix}.js`、`mixer-window.js`、`compare-window.js`、`ui-zoom.js`、`macos-menu.js`、`delivery-{consent,preparation,runner,verification,space}.js`、`export-{plan,queue,watchdog,lease,artifact}.js`、`ffmpeg-execution-engine.js`、`queue-store.js`、`owned-output-handle.js`、`process-monitor.js`、`diagnostic-log.js` |
 
 ## 2. 安全與檔案能力
 
@@ -75,7 +75,7 @@ Renderer 經 `contextBridge` 呼叫 `electron/main.js`（以下模組皆位於 `
 
 ## 5. mpv 嵌入整合（Windows）
 
-- **Windows mpv**：`electron/mpv/` 內含 `mpv.exe`；每次啟動獨立 pipe／log／ASS，等 `playback-restart` 與有限 `time-pos` 就緒；`mpv:setImageGuide` 將結構化幾何與白名單圖片 URL（`data:image/`、`blob:`、`subtool-asset:`）經主行程驗證後交 `guideWin` 以純 DOM 建立疊層（禁用 `innerHTML`），並維持永久滑鼠穿透。
+- **Windows mpv**：`electron/mpv/` 內含 `mpv.exe`；每次啟動獨立 pipe／log／ASS，等 `playback-restart` 與有限 `time-pos` 就緒；`mpv:setImageGuide` 將結構化幾何與白名單圖片 URL（`subtool-local:`、`file:///`、`data:image/`）經主行程驗證後交 `guideWin` 以純 DOM 建立疊層（禁用 `innerHTML`），並維持永久滑鼠穿透。
 - **macOS Apple Silicon**：`macos-menu.js` 與 `before-quit` 統一保護未存檔專案與進行中佇列；`export-watchdog` Unix socket 限 `≤96` bytes 並正規化 `/var` symlink；預覽走 HTML／WebCodecs（`mpv.detect()` 回不支援）。
 
 ## 6. 匯出佇列

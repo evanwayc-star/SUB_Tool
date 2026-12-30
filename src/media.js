@@ -1638,17 +1638,21 @@ const Media = {
     const replacingVideo=!options.keepVideoTracks&&this.seqOn();
     const preserved=this._captureImageOnlyTimeline();
     const keepObjectURLs=new Set(preserved?.objectURLs instanceof Set ? preserved.objectURLs : []);
-    for(const seq of Array.isArray(State.timelineSequences)?State.timelineSequences:[]){
-      if(!seq||seq.id===State.activeSequenceId) continue;
-      for(const clip of seq.snapshot?.clips||[]){
+    const otherSeqs=(Array.isArray(State.timelineSequences)?State.timelineSequences:[]).filter(seq=>seq&&seq.id!==State.activeSequenceId);
+    const addClipUrls=clips=>{
+      for(const clip of clips||[]){
         if(clip?.web?.url) keepObjectURLs.add(clip.web.url);
         if(clip?.web?.originalUrl) keepObjectURLs.add(clip.web.originalUrl);
         if(clip?.proxyUrl) keepObjectURLs.add(clip.proxyUrl);
       }
+    };
+    for(const seq of otherSeqs){
+      addClipUrls(seq.snapshot?.clips);
+      for(const hEntry of seq.history?.stack||[]) addClipUrls(hEntry?.clips);
     }
-    // 首次影片不取代已有的外部音訊；已存在影片時仍採完整取代語意。
-    const keepExternalAudioHistory=!this.seqOn();
-    const keepExternalAudio=keepExternalAudioHistory&&this.externalAudioSources.length>0;
+    // 首次影片不取代已有的外部音訊；多序列存在其他序列時亦保留 WeakMap 中的外音 File 參照以免跨序列失連。
+    const keepExternalAudioHistory=!this.seqOn() || otherSeqs.length>0;
+    const keepExternalAudio=!this.seqOn()&&this.externalAudioSources.length>0;
     this.reset({keepObjectURLs:keepObjectURLs.size?keepObjectURLs:undefined,keepExternalAudio,keepExternalAudioHistory, ...options});
     this._preservedImageTimeline=preserved;
     if(replacingVideo) emit('media:primaryReplaced');
@@ -2596,6 +2600,7 @@ const Media = {
   },
   inGap(){ return !!this._gap; },
   sourceLocalTime(srcId, t){ return this._srcLocalT(srcId, t); },
+  clipSourceTime(t, clip){ return this._transport.sourceTime(t, clip); },
   mpvPresenting(){ return !!(this.mpvMode && !this.inGap() && !this.webCodecsTakeover()); },
   /* WebCodecs 是否已接管畫面（mpv 視窗讓位）。與 _wcComposited 不同：
      這個是「有沒有叫 mpv 讓位」，_wcComposited 是「WC 這一輪有沒有真的畫出東西」。 */
@@ -3637,6 +3642,7 @@ const Media = {
         if(track.kind==='native'){
           if(!wantedClip){
             track._srcHidden=true;
+            if(switchingSequence) track.solo=false;
             nextTracks.push(track);
             continue;
           }

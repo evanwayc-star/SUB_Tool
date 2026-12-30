@@ -202,7 +202,7 @@ export function removeSceneCutAtPlayhead() {
     setStatus(`已刪除鏡頭切點 ${tc}`, 'ok');
     return res;
   }
-  showToast('播放點附近沒有鏡頭切點（亦可於時間尺切點按右鍵刪除）');
+  showToast('播放點附近沒有鏡頭切點');
   return res;
 }
 

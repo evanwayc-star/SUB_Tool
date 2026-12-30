@@ -56,8 +56,8 @@ Windows 與 macOS 發版細節見[開發 §2](docs/開發與驗證.md#2-建置�
 
 | 邊界 | 公開入口與例外 |
 |---|---|
-| 選取狀態 | 僅 `src/state.js` 可直接寫 `selectedId`、`selectedIds`、`selectedClipId`、`selectedAudioClipId`、`activeTrackKind`；其餘走 `setSelection`、`deselect`、`pruneSelection`、`focusTrackKind`。 |
-| `Media._*` | 除 [`MEDIA_INTERNAL_FILES`](eslint.config.mjs) 清單外，一律走 `activeClip()`、`inGap()`、`sourceLocalTime()`、`mpvPresenting()`、`webCodecsTakeover()` 等公開 API。 |
+| 選取狀態 | 僅 `src/state.js` 可直接寫 `selectedId`、`selectedIds`、`selectedClipId`、`selectedClipIds`、`selectedAudioClipId`、`activeTrackKind`；其餘走 `setSelection`、`deselect`、`pruneSelection`、`focusTrackKind`。 |
+| `Media._*` | 除 [`MEDIA_INTERNAL_FILES`](eslint.config.mjs) 清單外，一律走 `activeClip()`、`inGap()`、`sourceLocalTime()`、`clipSourceTime()`、`mpvPresenting()`、`webCodecsTakeover()` 等公開 API。 |
 
 新增頂層程式目錄時，同步更新 `package.json` lint 參數與 `eslint.config.mjs` 範圍。
 

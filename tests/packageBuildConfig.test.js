@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 const discTools = JSON.parse(readFileSync(new URL('../electron/disc-tools.json', import.meta.url), 'utf8'));
 const retiredOcrFiles = ['screen-text-worker.py', 'ocr-requirements.txt'];
-const electronSourceFilter = ['**/*', '!ffmpeg/**', ...retiredOcrFiles.map(file => '!' + file),
+const electronSourceFilter = ['**/*', '!ffmpeg/**',
   '!card-vision/**', '!frame-ocr/paddle/**', '!mpv/**', '!disc/**'];
 const ortBrowserExclusions = packageJson.build.win.files.filter(rule => typeof rule === 'string' && rule.startsWith('!'));
 
@@ -75,7 +75,10 @@ it('桌面安裝包只將目前平台的 Rust 辨識執行檔與授權文字複�
   for (const platform of ['win', 'mac']) {
     const electronFiles = packageJson.build[platform].files.find(item => item.from === 'electron');
     expect(electronFiles.filter).toContain('!card-vision/**');
-    for (const file of retiredOcrFiles) expect(electronFiles.filter).toContain('!' + file);
+  }
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  for (const file of retiredOcrFiles) {
+    expect(existsSync(path.join(root, 'electron', file))).toBe(false);
   }
 });
 

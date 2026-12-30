@@ -28,16 +28,18 @@ export default defineConfig({
           sequence: { groupOrder: 1 },
         },
       },
-      {
-        extends: true,
-        test: {
-          name: 'windows-native',
-          include: windowsTests,
-          fileParallelism: false,
-          maxWorkers: 1,
-          sequence: { groupOrder: 2 },
-        },
-      },
+      ...(process.platform === 'win32'
+        ? [{
+            extends: true,
+            test: {
+              name: 'windows-native',
+              include: windowsTests,
+              fileParallelism: false,
+              maxWorkers: 1,
+              sequence: { groupOrder: 2 },
+            },
+          }]
+        : []),
     ],
   },
 });

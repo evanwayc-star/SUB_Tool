@@ -345,10 +345,18 @@ export function mergeImportedKeymap(defaults, imported) {
 // only the exact old defaults move; custom alternatives and disabled actions
 // stay owned by the user. Loading and importing share this one migration.
 function migrateDefaultBindings(defaults, source, merged, inherited) {
-  const actions = new Set(['playhead_ocr', 'add_note_card', 'add_note_translate', 'next_subtitle_track', 'prev_subtitle_track']);
+  const actions = new Set([
+    'playhead_ocr',
+    'add_note_card',
+    'add_note_translate',
+    'next_subtitle_track',
+    'prev_subtitle_track',
+    'jump_prev_untimed_or_overlap',
+  ]);
   for (const [newAction, action, oldBind] of [
     ['scroll_playhead', 'toggle_mixer', {key:'u'}],
     ['scroll_playhead', 'toggle_sub_mode', {key:'y'}],
+    ['jump_prev_untimed_or_overlap', 'toggle_mixer', {key:'y'}],
     ['toggle_timecode_watermark', 'toggle_safe_frame', {key:'g', ctrl:true}],
   ]) {
     if (!Array.isArray(defaults[newAction]) || !Array.isArray(defaults[action])) continue;
@@ -359,6 +367,17 @@ function migrateDefaultBindings(defaults, source, merged, inherited) {
       merged[action] = structuredClone(defaults[action]);
       inherited.add(action);
     }
+  }
+  // 舊版 shift_timecode 預設同時綁 P 與 R；升版後 R 改為開關音量表、Y 改為跳至無時間碼或重疊句上一句，
+  // 若使用者仍為原版預設 P+R 且尚未儲存過 jump_prev_untimed_or_overlap，自動收斂回 P。
+  if (Array.isArray(defaults.shift_timecode) && Array.isArray(defaults.jump_prev_untimed_or_overlap)
+      && !Object.hasOwn(source, 'jump_prev_untimed_or_overlap') && !inherited.has('shift_timecode')
+      && merged.shift_timecode.length === 2
+      && sameBind(merged.shift_timecode[0], { key: 'p' })
+      && sameBind(merged.shift_timecode[1], { key: 'r' })) {
+    merged.shift_timecode = structuredClone(defaults.shift_timecode);
+    inherited.add('shift_timecode');
+    actions.add('shift_timecode');
   }
   // 舊版 add_note 預設同時綁 V 與 M；升版後 M 改為「字卡用」、N 為「翻譯用」，
   // 若使用者仍為原版預設 V+M 且尚未儲存過 add_note_card，自動收斂回 V。

@@ -131,16 +131,92 @@ function renderAudioEffectStatus({active,result}) {
 }
 
 let toastT;
-function showToast(msg, kind) {
-  if(kind==='error')recordStatusError(msg);
+let _toastHovered = false;
+let _toastDuration = 3500;
+let _toastLastKey = '';
+function _scheduleToastHide(t, delay) {
+  clearTimeout(toastT);
+  toastT = setTimeout(() => {
+    if (_toastHovered) return;
+    t.classList.remove('show', 'toast-bump', 'has-action');
+    _toastLastKey = '';
+    emit('mpv:sync');
+  }, delay);
+}
+function showToast(msg, kindOrOptions) {
+  const opts = (kindOrOptions && typeof kindOrOptions === 'object')
+    ? kindOrOptions
+    : { tone: typeof kindOrOptions === 'string' ? kindOrOptions : '' };
+  const tone = typeof opts.tone === 'string' ? opts.tone : '';
+  const action = opts.action && typeof opts.action.label === 'string' && typeof opts.action.onClick === 'function'
+    ? opts.action
+    : null;
+  const duration = Number.isFinite(Number(opts.duration)) && Number(opts.duration) > 0
+    ? Number(opts.duration)
+    : (action ? 6000 : 3500);
+  if (tone === 'error') recordStatusError(msg);
   const t = $('toast');
   if (!t) return;
-  t.textContent = msg;
-  if (typeof kind === 'string' && kind) t.dataset.tone = kind;
+  if (!t._toastHoverBound) {
+    t._toastHoverBound = true;
+    const pause = () => {
+      if (!t.classList.contains('has-action')) return;
+      _toastHovered = true;
+      clearTimeout(toastT);
+    };
+    const resume = () => {
+      if (!_toastHovered) return;
+      _toastHovered = false;
+      if (t.classList.contains('show')) _scheduleToastHide(t, Math.min(_toastDuration, 2200));
+    };
+    t.addEventListener('mouseenter', pause);
+    t.addEventListener('mouseleave', resume);
+    t.addEventListener('focusin', pause);
+    t.addEventListener('focusout', e => {
+      if (!t.contains(e.relatedTarget)) resume();
+    });
+  }
+  const text = String(msg ?? '');
+  const dedupeKey = `${tone}|${text}|${action?.label || ''}`;
+  const isRepeat = t.classList.contains('show') && _toastLastKey === dedupeKey;
+  _toastLastKey = dedupeKey;
+  _toastDuration = duration;
+  if (action) {
+    t.classList.add('has-action');
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'toast-msg';
+    msgSpan.textContent = text;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-action';
+    btn.textContent = action.label;
+    btn.addEventListener('click', ev => {
+      ev.stopPropagation();
+      _toastHovered = false;
+      clearTimeout(toastT);
+      t.classList.remove('show', 'toast-bump', 'has-action');
+      _toastLastKey = '';
+      emit('mpv:sync');
+      action.onClick();
+    });
+    t.replaceChildren(msgSpan, btn);
+  } else {
+    _toastHovered = false;
+    t.classList.remove('has-action');
+    t.textContent = text;
+  }
+  if (tone) t.dataset.tone = tone;
   else delete t.dataset.tone;
+  t.setAttribute('role', tone === 'error' ? 'alert' : 'status');
+  t.setAttribute('aria-live', tone === 'error' ? 'assertive' : 'polite');
   t.classList.add('show');
-  clearTimeout(toastT);
-  toastT = setTimeout(() => t.classList.remove('show'), 3500);
+  if (isRepeat) {
+    t.classList.remove('toast-bump');
+    void t.offsetWidth;
+    t.classList.add('toast-bump');
+  }
+  emit('mpv:sync');
+  if (!_toastHovered) _scheduleToastHide(t, duration);
 }
 
 let _osdT;

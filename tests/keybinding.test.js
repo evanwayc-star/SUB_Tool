@@ -313,21 +313,38 @@ describe('匯入合併', () => {
   });
 });
 
-describe('音量表與播放點視野的預設鍵遷移',()=>{
+describe('音量表 (R)、無時碼或重疊句跳轉 (Y) 與播放點視野 (U) 的預設鍵遷移',()=>{
   const hit=(keymap,key,shift=false)=>matchAction(keymap,ev(key,{code:'Key'+key.toUpperCase(),shift}));
-  it('新的預設 U 只對齊視野、Y 切音量表、Shift+Y 切上字幕模式',()=>{
+  it('新的預設 U 對齊視野、R 切音量表、Y 跳至無時碼或重疊句上一句、Shift+Y 切上字幕模式、P 時間碼位移',()=>{
     expect(hit(State.defaultKeymap,'u')).toBe('scroll_playhead');
-    expect(hit(State.defaultKeymap,'y')).toBe('toggle_mixer');
+    expect(hit(State.defaultKeymap,'r')).toBe('toggle_mixer');
+    expect(hit(State.defaultKeymap,'y')).toBe('jump_prev_untimed_or_overlap');
     expect(hit(State.defaultKeymap,'y',true)).toBe('toggle_sub_mode');
+    expect(hit(State.defaultKeymap,'p')).toBe('shift_timecode');
   });
-  it('完整舊預設遷移後三個動作皆可達，來源與預設未被修改',()=>{
-    const old=structuredClone(State.defaultKeymap);delete old.scroll_playhead;
-    old.toggle_mixer=[{key:'u'}];old.toggle_sub_mode=[{key:'y'}];
+  it('早期舊預設 (U=音量表、Y=上字幕模式、P+R=位移) 遷移後所有動作皆可達，來源與預設未被修改',()=>{
+    const old=structuredClone(State.defaultKeymap);
+    delete old.scroll_playhead;delete old.jump_prev_untimed_or_overlap;
+    old.toggle_mixer=[{key:'u'}];old.toggle_sub_mode=[{key:'y'}];old.shift_timecode=[{key:'p'},{key:'r'}];
     const before=structuredClone(old),defaults=structuredClone(State.defaultKeymap);
     const {keymap}=mergeImportedKeymap(State.defaultKeymap,{keymap:old});
-    expect(hit(keymap,'u')).toBe('scroll_playhead');expect(hit(keymap,'y')).toBe('toggle_mixer');
-    expect(hit(keymap,'y',true)).toBe('toggle_sub_mode');expect(old).toEqual(before);expect(State.defaultKeymap).toEqual(defaults);
+    expect(hit(keymap,'u')).toBe('scroll_playhead');
+    expect(hit(keymap,'r')).toBe('toggle_mixer');
+    expect(hit(keymap,'y')).toBe('jump_prev_untimed_or_overlap');
+    expect(hit(keymap,'y',true)).toBe('toggle_sub_mode');
+    expect(keymap.shift_timecode).toEqual([{key:'p'}]);
+    expect(old).toEqual(before);expect(State.defaultKeymap).toEqual(defaults);
     expect(mergeImportedKeymap(State.defaultKeymap,keymap).keymap).toEqual(keymap);
+  });
+  it('前一版預設 (Y=音量表、P+R=位移) 遷移後自動升級為 R=音量表、Y=跳至無時碼或重疊句上一句、P=位移',()=>{
+    const prev=structuredClone(State.defaultKeymap);
+    delete prev.jump_prev_untimed_or_overlap;
+    prev.toggle_mixer=[{key:'y'}];prev.shift_timecode=[{key:'p'},{key:'r'}];
+    const {keymap}=mergeImportedKeymap(State.defaultKeymap,{keymap:prev});
+    expect(hit(keymap,'r')).toBe('toggle_mixer');
+    expect(hit(keymap,'y')).toBe('jump_prev_untimed_or_overlap');
+    expect(hit(keymap,'p')).toBe('shift_timecode');
+    expect(keymap.shift_timecode).toEqual([{key:'p'}]);
   });
   it('自訂音量表 U 加另一按鍵保持原樣，新視野預設避讓而不引入衝突',()=>{
     const custom={toggle_mixer:[{key:'u'},{key:'b'}],toggle_sub_mode:[{key:'y'}]};
@@ -339,18 +356,24 @@ describe('音量表與播放點視野的預設鍵遷移',()=>{
     const {keymap}=mergeImportedKeymap(State.defaultKeymap,{pause:[bind],toggle_mixer:[{key:'u'}]});
     expect(keymap.pause).toEqual([bind]);expect(keymap.scroll_playhead).toEqual([]);expect(hit(keymap,'u')).toBe('pause');
   });
-  it.each([{key:'y'},{code:'KeyY'}])('其他動作自訂 %j 保留，遷移音量表不搶 Y',bind=>{
+  it.each([{key:'y'},{code:'KeyY'}])('其他動作自訂 %j 保留，新增 Y 動作不搶 Y',bind=>{
     const {keymap}=mergeImportedKeymap(State.defaultKeymap,{pause:[bind],toggle_mixer:[{key:'u'}],toggle_sub_mode:[{key:'y'}]});
-    expect(keymap.pause).toEqual([bind]);expect(keymap.toggle_mixer).toEqual([]);expect(hit(keymap,'y')).toBe('pause');
+    expect(keymap.pause).toEqual([bind]);expect(keymap.jump_prev_untimed_or_overlap).toEqual([]);expect(hit(keymap,'y')).toBe('pause');
+    expect(hit(keymap,'r')).toBe('toggle_mixer');
     expect(hit(keymap,'u')).toBe('scroll_playhead');
+  });
+  it.each([{key:'r'},{code:'KeyR'}])('其他動作自訂 %j 保留，遷移音量表不搶 R',bind=>{
+    const {keymap}=mergeImportedKeymap(State.defaultKeymap,{pause:[bind],toggle_mixer:[{key:'y'}],shift_timecode:[{key:'p'}]});
+    expect(keymap.pause).toEqual([bind]);expect(keymap.toggle_mixer).toEqual([]);expect(hit(keymap,'r')).toBe('pause');
+    expect(hit(keymap,'y')).toBe('jump_prev_untimed_or_overlap');
   });
   it('自訂 Shift+Y、修飾鍵音量表與刻意清空的動作不被覆寫',()=>{
     const custom={pause:[{key:'y',shift:true}],toggle_mixer:[{key:'u',ctrl:true}],toggle_sub_mode:[{key:'y'}]};
     const {keymap}=mergeImportedKeymap(State.defaultKeymap,custom);
     expect(keymap.toggle_sub_mode).toEqual([]);expect(keymap.toggle_mixer).toEqual(custom.toggle_mixer);
     expect(hit(keymap,'y',true)).toBe('pause');expect(hit(keymap,'u')).toBe('scroll_playhead');
-    const empty=mergeImportedKeymap(State.defaultKeymap,{toggle_mixer:[],toggle_sub_mode:[],scroll_playhead:[]}).keymap;
-    expect(empty.toggle_mixer).toEqual([]);expect(empty.toggle_sub_mode).toEqual([]);expect(empty.scroll_playhead).toEqual([]);
+    const empty=mergeImportedKeymap(State.defaultKeymap,{toggle_mixer:[],toggle_sub_mode:[],scroll_playhead:[],jump_prev_untimed_or_overlap:[]}).keymap;
+    expect(empty.toggle_mixer).toEqual([]);expect(empty.toggle_sub_mode).toEqual([]);expect(empty.scroll_playhead).toEqual([]);expect(empty.jump_prev_untimed_or_overlap).toEqual([]);
   });
   it('新版設定已明確清空 U 再指定音量表 U，不重複套用舊預設遷移',()=>{
     const custom={toggle_mixer:[{key:'u'}],toggle_sub_mode:[{key:'y'}],scroll_playhead:[]};

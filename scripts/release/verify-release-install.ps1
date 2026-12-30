@@ -1,7 +1,8 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [string]$RepositoryRoot = '',
-  [string]$ProductName = 'SUB Tool'
+  [string]$ProductName = 'SUB Tool',
+  [switch]$AllowUninstalled
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,6 +25,13 @@ function Test-PathInside([string]$Candidate, [string]$Parent) {
 }
 
 $repository = Normalize-PathForComparison $RepositoryRoot
+$manifestPath = Join-Path $repository 'package.json'
+$expectedVersion = $null
+if (Test-Path -LiteralPath $manifestPath) {
+  $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  $expectedVersion = [string]$manifest.version
+}
+
 $uninstallRoots = @(
   'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall',
   'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall',
@@ -37,6 +45,7 @@ $shortcutRoots = @(
 ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
 
 $violations = [System.Collections.Generic.List[string]]::new()
+$matchedEntries = [System.Collections.Generic.List[object]]::new()
 
 foreach ($root in $uninstallRoots) {
   if (-not (Test-Path -LiteralPath $root)) { continue }
@@ -44,6 +53,7 @@ foreach ($root in $uninstallRoots) {
   Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue | ForEach-Object {
     $entry = Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue
     if ($entry.DisplayName -notlike "$ProductName*") { return }
+    $matchedEntries.Add($entry)
 
     foreach ($field in 'InstallLocation', 'DisplayIcon', 'UninstallString', 'QuietUninstallString') {
       $value = [string]$entry.$field
@@ -64,9 +74,43 @@ foreach ($root in $shortcutRoots) {
   }
 }
 
+$defaultInstallDir = Join-Path $env:ProgramFiles $ProductName
+$installedExe = Join-Path $defaultInstallDir "$ProductName.exe"
+if (-not $AllowUninstalled) {
+  if (-not (Test-Path -LiteralPath $installedExe)) {
+    $violations.Add("找不到正式安裝檔：$installedExe（若僅檢查環境無汙染請加 -AllowUninstalled）")
+  } else {
+    if ($expectedVersion) {
+      $rawFileVer = [string](Get-Item -LiteralPath $installedExe).VersionInfo.ProductVersion
+      if ($rawFileVer -and -not $rawFileVer.StartsWith($expectedVersion, [StringComparison]::OrdinalIgnoreCase)) {
+        $violations.Add("已安裝執行檔版號 ($rawFileVer) 與 package.json ($expectedVersion) 不符")
+      }
+      if ($matchedEntries.Count -gt 0) {
+        $hasMatchingDisplayVer = $matchedEntries | Where-Object { [string]$_.DisplayVersion -eq $expectedVersion }
+        if (-not $hasMatchingDisplayVer) {
+          $foundVers = ($matchedEntries | ForEach-Object { $_.DisplayVersion }) -join ', '
+          $violations.Add("登錄檔 DisplayVersion ($foundVers) 與 package.json ($expectedVersion) 不符")
+        }
+      }
+    }
+    foreach ($requiredRel in @(
+      'resources\app.asar',
+      'resources\app.asar.unpacked\electron\ffmpeg\ffmpeg.exe',
+      'resources\app.asar.unpacked\electron\mpv\mpv.exe',
+      'resources\card-vision\subtool-card-vision.exe',
+      'resources\frame-ocr\paddle'
+    )) {
+      $fullReq = Join-Path $defaultInstallDir $requiredRel
+      if (-not (Test-Path -LiteralPath $fullReq)) {
+        $violations.Add("正式安裝目錄缺少必要資源：$fullReq")
+      }
+    }
+  }
+}
+
 if ($violations.Count -gt 0) {
-  Write-Error ("發版安裝安全檢查失敗：`n- " + ($violations -join "`n- ") + "`n不可用正式 NSIS 安裝器的 /D 參數安裝到原始碼工作區；請以正規解除安裝修復後再發布。")
+  Write-Error ("發版安裝安全檢查失敗：`n- " + ($violations -join "`n- ") + "`n不可用正式 NSIS 安裝器的 /D 參數安裝到原始碼工作區；請以正規安裝或解除安裝修復後再發布。")
   exit 1
 }
 
-Write-Output "發版安裝安全檢查通過：沒有 $ProductName 安裝資訊或捷徑指向原始碼目錄。"
+Write-Output "發版安裝安全檢查通過：$ProductName v$expectedVersion 安裝路徑、資源完整性與捷徑隔離均正常。"

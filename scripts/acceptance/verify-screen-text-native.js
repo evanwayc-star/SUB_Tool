@@ -106,6 +106,7 @@ async function main() {
   });
   const owner = Object.assign(new EventEmitter(), { isDestroyed: () => false });
   const timer = setTimeout(() => runtime.cancel(owner, offline ? 'native-offline' : 'native-smoke'), 240000);
+  let succeeded = false;
   try {
     let report;
     if (offline) {
@@ -122,9 +123,13 @@ async function main() {
     fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify(report, null, 2));
     console.log(JSON.stringify(report));
     if (report.result.cancelled) throw new Error('辨識只完成部分內容，請查看保留的結果');
+    succeeded = true;
   } finally {
     clearTimeout(timer);
     await runtime.cancelAllAndWait();
+    if (offline && succeeded) {
+      try { fs.rmSync(output, { recursive: true, force: true }); } catch (_) {}
+    }
   }
 }
 

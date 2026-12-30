@@ -32,6 +32,7 @@
 const fs = require('fs');
 const path = require('path');
 const { exactDeliveryFrameRate } = require('../../shared/delivery-frame-rate.cjs');
+const { MP3_BITRATES, DELIVERY_FORMAT_OPTIONS } = require('../../shared/delivery-formats.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const OUT = process.argv[2] || path.join(ROOT, 'dist', '__queue-preview.html');
@@ -77,7 +78,13 @@ const JOBS = [
 const stub = `<script>
 window.queueAPI = {
   exactFrameRate: value => (${JSON.stringify(Object.fromEntries(JOBS.map(job => [String(job.payload.fps), exactDeliveryFrameRate(job.payload.fps)])))})[String(value)] ?? 30,
-  getAll: () => Promise.resolve({ jobs: ${JSON.stringify(JOBS)}, isPaused: false, concurrency: 1 }),
+  getAll: () => Promise.resolve({
+    jobs: ${JSON.stringify(JOBS)},
+    isPaused: false,
+    concurrency: 1,
+    mp3Bitrates: ${JSON.stringify(MP3_BITRATES)},
+    deliveryFormatPresets: ${JSON.stringify(DELIVERY_FORMAT_OPTIONS)},
+  }),
   setPause: () => Promise.resolve(), setConcurrency: () => Promise.resolve(),
   stopJob: () => Promise.resolve(), retryJob: () => Promise.resolve(),
   clearJob: () => Promise.resolve(), clearCompleted: () => Promise.resolve(),

@@ -57,6 +57,7 @@ import {
   jumpToSceneCut,
   jumpToFirstLastCue,
   jumpToAdjacentCue,
+  jumpToPrevOfNextUntimedOrOverlappingCue,
   jumpToCueInMinusFrames,
   stepBoundary,
   stepMediaBoundary,
@@ -444,6 +445,9 @@ function dispatchWorkspaceAction(action, ev = {}) {
     case 'last_cue': jumpToFirstLastCue(1); return true;
     case 'prev_cue': jumpToAdjacentCue(-1); return true;
     case 'next_cue': jumpToAdjacentCue(1); return true;
+    case 'jump_prev_untimed_or_overlap':
+      if (!ev.repeat) jumpToPrevOfNextUntimedOrOverlappingCue();
+      return true;
     case 'next_subtitle_track':
       if (!ev.repeat) cycleSubtitleListTrack(1);
       return true;

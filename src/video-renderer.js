@@ -136,7 +136,24 @@ export function _syncMpvPanel(){
     const style=getComputedStyle(element);
     if(style.display==='none'||style.visibility==='hidden'||style.visibility==='collapse') return;
     observed.push(element);
-    const r=element.getBoundingClientRect();
+    // 右鍵選單開啟瞬間可能帶有極短 scale(.95) 進場動畫，取未縮放的最終配置矩形確保 mpv 完整讓位不削到選單頂部。
+    const isViewportOffsetParent=!element.offsetParent
+      || element.offsetParent===document.body
+      || element.offsetParent===document.documentElement
+      || element.offsetParent?.id==='modalBg';
+    const useLayoutBox=(element.id==='ctxmenu'||element.id==='ctxsubmenu')
+      && isViewportOffsetParent && style.position==='fixed'
+      && element.offsetWidth>0 && element.offsetHeight>0;
+    const r=useLayoutBox
+      ? {
+          left:element.offsetLeft,
+          top:element.offsetTop,
+          right:element.offsetLeft+element.offsetWidth,
+          bottom:element.offsetTop+element.offsetHeight,
+          width:element.offsetWidth,
+          height:element.offsetHeight,
+        }
+      : element.getBoundingClientRect();
     if(!(r.width>0&&r.height>0)||r.right<=vr.left||r.left>=vr.right||r.bottom<=vr.top||r.top>=vr.bottom) return;
     occluders.push({x:r.left,y:r.top,w:r.width,h:r.height});
   };
@@ -148,6 +165,7 @@ export function _syncMpvPanel(){
   add($('searchDialog'));
   if($('ctxmenu')?.classList.contains('show')) add($('ctxmenu'));
   if($('ctxsubmenu')?.classList.contains('show')) add($('ctxsubmenu'));
+  if($('toast')?.classList.contains('show')) add($('toast'));
   document.querySelectorAll('.menu.open .items').forEach(add);
   _watchMpvOverlays(observed);
   getNativePreviewRuntime().setNativeViewport({

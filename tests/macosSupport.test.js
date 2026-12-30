@@ -71,7 +71,8 @@ describe('Apple Silicon Mac 封裝驗收腳本（verify-macos-bundle.js）', () 
     mkdirSync(path.join(appPath, 'Contents', 'MacOS'), { recursive: true });
     mkdirSync(path.join(appPath, 'Contents', 'Resources', 'app.asar.unpacked', 'electron', 'ffmpeg', 'darwin-arm64'), { recursive: true });
     mkdirSync(path.join(appPath, 'Contents', 'Resources', 'card-vision'), { recursive: true });
-    mkdirSync(path.join(appPath, 'Contents', 'Resources', 'frame-ocr'), { recursive: true });
+    mkdirSync(path.join(appPath, 'Contents', 'Resources', 'frame-ocr', 'paddle'), { recursive: true });
+    mkdirSync(path.join(appPath, 'Contents', 'Resources', 'font', '更紗黑體'), { recursive: true });
 
     writeFileSync(path.join(root, 'package.json'), JSON.stringify({ version }), 'utf8');
     writeFileSync(path.join(root, 'dist', 'index.html'), '<html>subtool</html>', 'utf8');
@@ -84,6 +85,9 @@ describe('Apple Silicon Mac 封裝驗收腳本（verify-macos-bundle.js）', () 
     writeFileSync(path.join(appPath, 'Contents', 'Resources', 'card-vision', 'THIRD_PARTY_NOTICES.txt'), 'notices');
     writeFileSync(path.join(appPath, 'Contents', 'Resources', 'card-vision', 'RUST_STANDARD_LIBRARY_NOTICES.html'), 'rust');
     writeFileSync(path.join(appPath, 'Contents', 'Resources', 'frame-ocr', 'THIRD_PARTY_NOTICES.txt'), 'ocr');
+    writeFileSync(path.join(appPath, 'Contents', 'Resources', 'frame-ocr', 'paddle', 'ppocr_v5_det.onnx'), 'onnx');
+    writeFileSync(path.join(appPath, 'Contents', 'Resources', 'frame-ocr', 'paddle', 'ppocr_v5_rec_characters.json'), '["a"]');
+    writeFileSync(path.join(appPath, 'Contents', 'Resources', 'font', '更紗黑體', 'font.ttf'), 'ttf');
 
     const fakeAsarFiles = {
       'package.json': Buffer.from(JSON.stringify({ version }), 'utf8'),

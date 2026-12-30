@@ -58,7 +58,7 @@ function runAcceptance() {
   try {
     for (const phase of ['save', 'reopen']) {
       const child = spawnSync(require('electron'), [
-        __filename, '--user-data-dir=' + profile, '--speech-vault-phase=' + phase
+        __filename, '--subtool-transport-acceptance', '--user-data-dir=' + profile, '--speech-vault-phase=' + phase
       ], { encoding: 'utf8', env, timeout: 30000, windowsHide: true });
       if (child.error) throw child.error;
       if (child.status !== 0) throw new Error('Electron ' + phase + ' failed. ' + child.stderr);

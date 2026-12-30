@@ -3,7 +3,7 @@
    ==============================================================================
    用法：
      1) 先用偵錯連接埠啟動已安裝的 app（PowerShell）：
-          & "C:\Program Files\SUB Tool\SUB Tool.exe" --remote-debugging-port=9223
+          & "C:\Program Files\SUB Tool\SUB Tool.exe" --subtool-transport-acceptance --remote-debugging-port=9223 --user-data-dir="$env:TEMP\subtool-cdp-9223"
      2) node scripts/acceptance/cdp-run.js <要執行的 js 檔> [連接埠]
 
    為什麼不用 DevTools 前端：同一個目標只能接一個 DevTools 客戶端，而 Chrome 內建的

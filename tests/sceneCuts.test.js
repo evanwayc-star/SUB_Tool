@@ -376,7 +376,7 @@ describe('scene-cuts 時間域映射、專案持久化與導航', () => {
     expect(htmlText).not.toContain('還原備份');
   });
 
-  it('切鏡面板按鈕與時間尺 (#rulerCanvas) 右鍵選單完整串接手動增刪切點與一鍵切分片段', async () => {
+  it('切鏡面板按鈕完整串接手動增刪切點與一鍵切分片段，且時間碼尺規 (#rulerCanvas) 右鍵不彈出任何選單', async () => {
     const { initSceneCutPanel, renderSceneCutPanel, addSceneCutAtPlayhead, removeSceneCutAtPlayhead, splitClipsBySceneCuts } = await import('../src/scene-cut-panel.js');
     await import('../src/menus.js');
     initSceneCutPanel();
@@ -415,7 +415,7 @@ describe('scene-cuts 時間域映射、專案持久化與導航', () => {
     expect(document.getElementById('sceneCutRemoveBtn').disabled).toBe(true);
     expect(document.getElementById('sceneCutSplitBtn').disabled).toBe(true);
 
-    // 透過播放點新增切點（2.0s）
+    // 透過播放點新增切點（2.0s 與 5.0s）
     const origDisplayTime = Media.displayTime;
     Media.displayTime = () => 2.0;
     try {
@@ -424,22 +424,30 @@ describe('scene-cuts 時間域映射、專案持久化與導航', () => {
       expect(document.getElementById('sceneCutSplitBtn').disabled).toBe(false);
       expect(document.getElementById('sceneCutSplitBtn').textContent).toContain('1');
 
-      // 時間尺 (#rulerCanvas) 空白處（clientX=500 -> 5.0s）右鍵新增第 2 個切點
+      // 時間碼尺規 (#rulerCanvas) 不論在空白處或既有切點上按右鍵，皆不應彈出任何選單
       const tlLayer = document.getElementById('tlLayer');
       const rulerCanvas = document.getElementById('rulerCanvas');
+      const ctxmenu = document.getElementById('ctxmenu');
       vi.spyOn(tlLayer, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 1000, height: 300 });
-      rulerCanvas.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 12 }));
-      const rulerAdd = document.querySelector('#ctxmenu [data-menu-id="ruler_add_scene_cut"]');
-      expect(rulerAdd).not.toBeNull();
-      rulerAdd.click();
+      const blankEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 12 });
+      rulerCanvas.dispatchEvent(blankEv);
+      expect(blankEv.defaultPrevented).toBe(true);
+      expect(ctxmenu.classList.contains('show')).toBe(false);
+
+      const cutEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 12 });
+      rulerCanvas.dispatchEvent(cutEv);
+      expect(cutEv.defaultPrevented).toBe(true);
+      expect(ctxmenu.classList.contains('show')).toBe(false);
+      expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([2.0]);
+
+      // 透過播放點新增第 2 個切點（5.0s），再刪除 2.0s 切點
+      Media.displayTime = () => 5.0;
+      expect(addSceneCutAtPlayhead().ok).toBe(true);
       expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([2.0, 5.0]);
       expect(document.getElementById('sceneCutSplitBtn').textContent).toContain('2');
 
-      // 時間尺對準 2.0s 切點（clientX=200）按右鍵 -> 刪除該切點
-      rulerCanvas.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 12 }));
-      const rulerRemove = document.querySelector('#ctxmenu [data-menu-id="ruler_remove_scene_cut"]');
-      expect(rulerRemove).not.toBeNull();
-      rulerRemove.click();
+      Media.displayTime = () => 2.0;
+      expect(removeSceneCutAtPlayhead().ok).toBe(true);
       expect(projectSceneCutsToTimeline().map(c => c.time)).toEqual([5.0]);
 
       // 播放點移到 5.0s 驗證刪除後再復原，最後一鍵切分片段

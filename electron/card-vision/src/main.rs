@@ -176,13 +176,16 @@ fn execute(req: Request) -> Result<(), String> {
         }
         Ok(())
     };
-    let identity = json!({
+    let mut identity = json!({
         "version": pipeline::VISION_ENGINE_VERSION, "path": std::fs::canonicalize(&req.path).map_err(|_| "無法解析影片路徑。")?,
         "size": metadata.len(), "modified": metadata.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|t| t.as_nanos().to_string()),
         "start": req.start, "end": req.end, "fps": req.samples_per_second,
         "language": req.source_lang, "provider": req.provider.as_str(), "model": req.model,
         "smartAccuracy": req.smart_accuracy, "frameWidth": req.frame_width, "region":req.region,
     });
+    if matches!(req.content_mode, stitcher::ContentMode::Variety) {
+        identity["contentMode"] = json!("variety");
+    }
     let output = cache_identity_path(&req.cache_dir, &identity);
     if !plan_only {
         credentials::set_api_key(req.api_key)?;

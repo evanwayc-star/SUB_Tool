@@ -13,7 +13,7 @@ const { ROOT, ELECTRON, verifiedCleanup } = require('./cdp-electron-harness');
 if (!process.versions.electron) {
   const profile=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'subtool-review-ui-'));
   try {
-    const result=spawnSync(ELECTRON,[__filename,'--user-data-dir='+profile,'--disable-background-timer-throttling'],{windowsHide:true,stdio:'inherit',timeout:90000});
+    const result=spawnSync(ELECTRON,[__filename,'--subtool-transport-acceptance','--user-data-dir='+profile,'--disable-background-timer-throttling'],{windowsHide:true,stdio:'inherit',timeout:90000});
     if(result.error)throw result.error;
     process.exitCode=result.status??1;
   } finally { verifiedCleanup(profile,'subtool-review-ui-'); }

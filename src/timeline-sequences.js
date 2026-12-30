@@ -229,6 +229,7 @@ export function syncActiveSequenceRecord({ includeHistory = true } = {}) {
     audioLanguageCollapsed: structuredClone(State.audioLanguageCollapsed || {}),
     audioHiddenLanes: structuredClone(State.audioHiddenLanes || {}),
     audioOnlyMonitoredByLang: structuredClone(State.audioOnlyMonitoredByLang || {}),
+    langTabMonitorSnapshot: State._langTabMonitorSnapshot ? structuredClone(State._langTabMonitorSnapshot) : null,
   };
   if (includeHistory) {
     active.history = {
@@ -628,6 +629,7 @@ function applySequenceSnapshotToLiveState(targetSeq, targetTime, { onSwitched = 
   State.audioLanguageCollapsed = structuredClone(view.audioLanguageCollapsed || {});
   State.audioHiddenLanes = structuredClone(view.audioHiddenLanes || {});
   State.audioOnlyMonitoredByLang = structuredClone(view.audioOnlyMonitoredByLang || {});
+  State._langTabMonitorSnapshot = view.langTabMonitorSnapshot ? structuredClone(view.langTabMonitorSnapshot) : null;
   if (Number.isFinite(view.pxPerSec) && view.pxPerSec > 0) State.pxPerSec = view.pxPerSec;
 
   const nextListTrack = State.trackCount === 0
@@ -696,6 +698,7 @@ export function switchTimelineSequence(seqId, { announce = true, onAfterSwitch =
   syncActiveSequenceRecord({ includeHistory: true });
 
   State.activeSequenceId = target.id;
+  emit('workspace:sequenceSwitched', { sequenceId: target.id });
   const landedTime = applySequenceSnapshotToLiveState(target, nowTime, { onSwitched: onAfterSwitch });
   const tcLabel = secToEncore(landedTime, State.fps || 24, State.dropFrame);
 

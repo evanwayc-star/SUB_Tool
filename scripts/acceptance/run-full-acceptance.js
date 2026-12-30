@@ -106,6 +106,7 @@ function buildSuiteDefinitions({ evidenceDir, shortMediaPath, installedExe }) {
       title: '1x/2x/4x 正播、1x/4x 倒帶呈現節奏與方向鍵逐格延遲量測',
       script: 'verify-transport-smoothness.js',
       args: [shortMediaPath],
+      supportsInstalledEnv: true,
     },
     {
       id: 'preview-working-set',
@@ -276,6 +277,16 @@ function buildSuiteDefinitions({ evidenceDir, shortMediaPath, installedExe }) {
       title: 'MOD-FHD 真實 TS 交錯場序、雙聲道響度與匯出 Watchdog 租約收尾',
       script: 'verify-mod-fhd.js',
       args: [],
+    },
+
+    // 十二、多序列、獨立音量表 OS 視窗、音軌隱藏、非連續聲道與 M&E 預設交付
+    {
+      id: 'multilang-sequences-and-mixer',
+      category: '12. 多序列、獨立音量表與多語音訊配線',
+      title: '多序列跨素材切換、語言監聽還原、獨立音量表雙向同步、非連續聲道與 M&E 預設排除',
+      script: 'verify-multilang-sequences-and-mixer.js',
+      args: [],
+      supportsInstalledEnv: true,
     },
   ];
 }

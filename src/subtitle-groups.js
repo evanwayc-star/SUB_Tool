@@ -234,7 +234,6 @@ export function resolveSubtitleTrackMeta(track) {
   const parsed = parseSubtitleTrackName(name);
   const hasExplicitGroup = typeof track?.group === 'string';
   const explicitGroup = hasExplicitGroup ? track.group.trim() : null;
-  const groupName = hasExplicitGroup ? explicitGroup : parsed.group;
   // 若使用者手動設定了分組名（如 "CH_英語"），也嘗試從分組名推斷字幕與發音語言
   const groupParsed = explicitGroup ? parseSubtitleTrackName(explicitGroup) : null;
 
@@ -244,11 +243,26 @@ export function resolveSubtitleTrackMeta(track) {
   const audioLanguage = explicitAudioLang || groupParsed?.audioLanguage || parsed.audioLanguage || '';
   const effectiveAudioLanguage = audioLanguage || subtitleLanguage || '';
 
+  let groupName = hasExplicitGroup ? explicitGroup : parsed.group;
+  if (!hasExplicitGroup && (explicitSubLang || explicitAudioLang)) {
+    const subTag = subtitleLanguage ? subtitleLanguageLabel(subtitleLanguage) : '';
+    const audTag = audioLanguage ? audioLanguageLabel(audioLanguage) : '';
+    if (!groupName) {
+      groupName = subTag && audTag && subtitleLanguage !== audioLanguage
+        ? `${subTag}_${audTag}`
+        : (audTag || subTag);
+    } else if (explicitAudioLang && explicitAudioLang !== parsed.audioLanguage && audTag) {
+      groupName = `${groupName}_${audTag}`;
+    } else if (explicitSubLang && explicitSubLang !== parsed.subtitleLanguage && subTag && !explicitAudioLang) {
+      groupName = `${subTag}_${groupName}`;
+    }
+  }
+
   return {
     groupName,
     isManualGroup: hasExplicitGroup && explicitGroup.length > 0,
     isExplicitUngrouped: hasExplicitGroup && explicitGroup.length === 0,
-    isAutoGroup: !hasExplicitGroup && !!parsed.group,
+    isAutoGroup: !hasExplicitGroup && !!groupName,
     subtitleLanguage,
     audioLanguage,
     effectiveAudioLanguage,
@@ -324,15 +338,20 @@ export function buildSubtitleGroups(tracks) {
 export function isMultiLanguageSubtitleTracks(tracks) {
   const list = Array.isArray(tracks) ? tracks : [];
   if (list.length < 2) return false;
-  const { groups } = buildSubtitleGroups(list);
-  if (groups.length >= 2) return true;
   const langSignatures = new Set();
+  let hasUnlabeledTrack = false;
   for (const track of list) {
     const meta = resolveSubtitleTrackMeta(track);
     if (meta.subtitleLanguage || meta.audioLanguage) {
       langSignatures.add(`${meta.subtitleLanguage}|${meta.audioLanguage}`);
       if (langSignatures.size >= 2) return true;
+    } else {
+      hasUnlabeledTrack = true;
     }
+  }
+  if (langSignatures.size >= 1 && hasUnlabeledTrack) {
+    const { groups } = buildSubtitleGroups(list);
+    if (groups.length >= 2) return true;
   }
   return false;
 }

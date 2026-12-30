@@ -88,7 +88,7 @@ if (process.versions.electron) {
   const profile = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'subtool-timeline-drag-'));
   try {
     const entry = path.resolve(process.argv[2] || path.join(ROOT, 'dist', 'index.html'));
-    const result = spawnSync(require('electron'), [__filename, '--user-data-dir=' + profile], {
+    const result = spawnSync(require('electron'), [__filename, '--subtool-transport-acceptance', '--user-data-dir=' + profile], {
       env:{...process.env, SUBTOOL_TIMELINE_TEST_ENTRY:entry}, windowsHide:true, stdio:'inherit', timeout:90000,
     });
     if (result.error) throw result.error;

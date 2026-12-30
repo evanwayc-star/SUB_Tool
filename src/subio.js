@@ -5,7 +5,7 @@ import { setStatus, showToast, openModal, closeModal } from './ui.js';
 import { History, recordHistory } from './history.js';
 import { sortCues, trackLocked, cuesTrackLocked, subtitleTimeOnFrame, shiftCueTimes, snapCueToFrames, snapAllCuesToFrames, snapshotProvisionalCueEnds, snapshotTimelineDuration } from './subtitle-model.js';
 import { renderASS, SubFormats, inspectEncoreFrameRateOverflow } from './formats.js';
-import { drawTimeline, layoutTimeline } from './timeline-renderer.js';
+import { drawTimeline, layoutTimeline, selectTimelineLanguageTab } from './timeline-renderer.js';
 import { emit } from './events.js';
 import { prepareSubtitleFileExport } from './subtitle-file-export.js';
 import { Seq } from './sequence.js';
@@ -35,6 +35,7 @@ import {
   buildSubtitleGroups,
   findSubtitleGroupByIndices,
   isMultiLanguageSubtitleTracks,
+  isSubtitleTrackInLanguageTab,
   isSubtitleTrackPreviewVisible,
   resolveSubtitleTrackMeta,
   selectAudioStreamsForLanguage,
@@ -324,7 +325,7 @@ function showExportDialog() {
       if(result.message){
         if(result.kind==='err')setStatus(result.message,result.kind,false,result.toast);
         else setStatus(result.message,result.kind);
-        showToast(result.toast);
+        showToast(result.toast, result.kind === 'err' ? 'error' : (result.kind === 'ok' ? 'ok' : undefined));
       }
     }
   }, { label: '取消', act: () => session.close() }], { width: 'min(680px,94vw)' });
@@ -360,7 +361,13 @@ function _captureExportDraft(){
     duration:snapshotTimelineDuration(committed,State.duration)});
   const sequenceEnd=committed.clips.reduce((end,clip)=>Math.max(end,Seq.clipEnd(clip)),0);
   const snapshot = buildExportSnapshot({
-    state: { ...State, clips: committed.clips, videoTracks: committed.videoTracks, audioProject: committed.audioProject },
+    state: {
+      ...State,
+      externalAudioState: committed.externalAudioState || State.externalAudioState,
+      clips: committed.clips,
+      videoTracks: committed.videoTracks,
+      audioProject: committed.audioProject,
+    },
     mediaTracks: Media.tracks || [],
     liveExternalSources,
     sequenceEnd,
@@ -374,7 +381,7 @@ function _captureExportDraft(){
     : rawExportLayout;
   return freezeExportSubmission(snapshot, {
     cues,
-    notes: committed.notes || State.notes,
+    notes: State.notes,
     tracks: committed.tracks,
     backgroundLayouts: measureSubtitleBackgroundLayouts(cues, committed.tracks, { vww, vwh: ASS_PLAY_RES.y }),
     fps: State.fps,
@@ -537,6 +544,9 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
             if (!item) return;
             closeModal();
             if (!ownsWorkspace()) return;
+            if (State.timelineLangTab && !isSubtitleTrackInLanguageTab(State.tracks, item.trackIndex, State.timelineLangTab)) {
+              selectTimelineLanguageTab('', { announce: false });
+            }
             if (State.listTrack !== item.trackIndex && State.tracks[item.trackIndex]) {
               State.listTrack = item.trackIndex;
               const sel = $('listTrackSel');
@@ -561,6 +571,10 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
 
   if (!DESK.exportVideo) { showToast('桌面版匯出元件未就緒','error'); return; }
   if (!initialDraft?.draft) {
+    if (typeof Media.waitForHistorySequenceRestore === 'function') {
+      await Media.waitForHistorySequenceRestore();
+      if (!ownsWorkspace()) return;
+    }
     const fontTask = loadFonts();
     if (fontTask && typeof fontTask.then === 'function') {
       await fontTask;
@@ -714,8 +728,13 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     const wavPerGroup = isWav && ap?.wavPackagingMode === 'perGroup' && Array.isArray(streams) && streams.length > 1;
     const proresDiscrete = r.format === 'prores' && ap?.proresAudioMode === 'discrete';
     const xdcamDiscrete = r.format === 'xdcam-hd50';
-    const wavBusIds = isWav && !hasAnyDownmix && !wavPerGroup ? (Array.isArray(r.wavBusIds) ? r.wavBusIds
-      : Array.isArray(r.audioBuses) ? r.audioBuses.map(bus => bus.id) : null) : null;
+    const wavBusIds = isWav && !hasAnyDownmix && !wavPerGroup
+      ? (Array.isArray(r.wavBusIds) ? r.wavBusIds
+        : Array.isArray(r.audioBuses) ? r.audioBuses.map(bus => bus.id)
+        : (Array.isArray(streams) && streams.length
+          ? streams.flatMap(g => Array.isArray(g?.busIds) ? g.busIds : []).filter(Boolean)
+          : null))
+      : null;
     if (wavBusIds) {
       const count=wavBusIds.length;
       audioDesc=count===1 ? '已設定 Mono（1 軌）'
@@ -1795,6 +1814,9 @@ export function _openImportModal(title, parsed, kind, owns=Project.captureWorksp
         if(State.fps!==previousFps || State.dropFrame!==previousDropFrame) snapAllCuesToFrames();
         else newCues.forEach(c=>snapCueToFrames(c));
         
+        if (State.timelineLangTab && !isSubtitleTrackInLanguageTab(State.tracks, targetTk, State.timelineLangTab)) {
+          selectTimelineLanguageTab('', { announce: false });
+        }
         State.listTrack = targetTk;
         if (!append) deselect('sub');
         sortCues(); emit('render:listTrackSel'); emit('render:all');

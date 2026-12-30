@@ -2081,6 +2081,9 @@ function buildDetachedMixerSnapshot(){
     busCount: buses.length,
     allMuted: buses.length > 0 && buses.every(b => !!b.muted),
     isMac,
+    toggleBinds: Array.isArray(State.keymap?.toggle_mixer)
+      ? State.keymap.toggle_mixer.filter(b => b && (b.key || b.code))
+      : [{ key: 'r' }],
     monitorBar,
     layoutMode,
     flatStrips,
@@ -2106,6 +2109,7 @@ function syncDetachedMixerState(){
   if (!_detachedMixerOpen) return;
   mixerDeskBridge()?.syncMixerState?.(buildDetachedMixerSnapshot());
 }
+on('keymap:changed', syncDetachedMixerState);
 
 function detachMixerWindow(bounds = null){
   const bridge = mixerDeskBridge();
@@ -2186,6 +2190,9 @@ function handleDetachedMixerCommand(cmd){
   const findGroup = (groupId) => groups.find(g => String(g.id) === String(groupId)) || null;
 
   switch (cmd.type) {
+    case 'toggle-mixer':
+      toggleMixer();
+      return;
     case 'dock':
       dockMixerWindow({ reopenPanel: true });
       return;

@@ -253,6 +253,78 @@ if (require.main === module) (async () => {
     assert.equal(hasShotChangeRow, false, '字幕檢查面板不應再包含「切鏡跨鏡」項目');
     await dispatchClick(client, await getRect(client, '[data-act="close-check"]'));
 
+    // 4.6. 驗證時間軸時間碼尺規 (#rulerCanvas) 不論在空白處或切鏡點上按右鍵皆不彈出任何選單
+    const rulerMenuState = await client.evaluate(`(() => {
+      const ruler = document.getElementById('rulerCanvas');
+      const tlLayer = document.getElementById('tlLayer');
+      const ctx = document.getElementById('ctxmenu');
+      const rect = tlLayer.getBoundingClientRect();
+      const blankEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: rect.left + 30, clientY: rect.top + 10 });
+      ruler.dispatchEvent(blankEv);
+      const blankOpen = ctx.classList.contains('show');
+      const cutLineRect = document.querySelector('.clip-scene-cut-line')?.getBoundingClientRect();
+      const cutX = cutLineRect ? (cutLineRect.left + cutLineRect.width / 2) : (rect.left + (1.0 - (window.SUB.State.viewStart || 0)) * (window.SUB.State.pxPerSec || 80));
+      const cutEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2, clientX: cutX, clientY: rect.top + 10 });
+      ruler.dispatchEvent(cutEv);
+      const cutOpen = ctx.classList.contains('show');
+      return {
+        blankPrevented: blankEv.defaultPrevented,
+        blankOpen,
+        cutPrevented: cutEv.defaultPrevented,
+        cutOpen,
+      };
+    })()`);
+    assert.deepEqual(rulerMenuState, {
+      blankPrevented: true,
+      blankOpen: false,
+      cutPrevented: true,
+      cutOpen: false,
+    }, '時間碼尺規右鍵不得彈出任何選單');
+
+    // 4.7. 驗證時間碼浮水印 (TC) 啟用後實際顯示當下時間碼（HTML #timecodeWatermark 或 Windows mpv guideWin）
+    await dispatchClick(client, await getRect(client, '[data-act="timecode-watermark"]'));
+    const tcWatermarkState = await waitFor(() => client.evaluate(`(() => {
+      const btn = document.getElementById('timecodeWatermarkBtn');
+      const el = document.getElementById('timecodeWatermark');
+      const valEl = document.getElementById('timecodeWatermarkValue');
+      if (!btn || !el || !valEl || btn.getAttribute('aria-pressed') !== 'true') return null;
+      const text = valEl.textContent.trim();
+      if (!text) return null;
+      const mpv = Boolean(window.SUB?.Media?.mpvPresenting?.());
+      if (!mpv) {
+        const cs = getComputedStyle(el);
+        const r = el.getBoundingClientRect();
+        if (!el.classList.contains('on') || cs.display === 'none' || r.width <= 0 || r.height <= 0) return null;
+        return { text, mpv: false, width: r.width, height: r.height };
+      }
+      return { text, mpv: true };
+    })()`), '時間碼浮水印顯示', 5000);
+    assert.match(tcWatermarkState.text, /^\d{2}:\d{2}:\d{2}[:;]\d{2}$/, `時間碼浮水印應顯示有效時碼，實際為 ${tcWatermarkState.text}`);
+    if (tcWatermarkState.mpv) {
+      const guideTarget = await waitFor(async () => {
+        const list = await getJSON(`http://127.0.0.1:${port}/json/list`);
+        return list.find(t => t.type === 'page' && /subtool-mpv-.*\.html/i.test(t.url || ''));
+      }, 'mpv guideWin 目標連線', 5000);
+      const guideClient = new CdpClient(guideTarget.webSocketDebuggerUrl);
+      try {
+        await guideClient.connect();
+        await guideClient.send('Runtime.enable');
+        const guideTc = await waitFor(() => guideClient.evaluate(`(() => {
+          const el = document.getElementById('timecodeWatermark');
+          const valEl = document.getElementById('timecodeWatermarkValue');
+          if (!el || !el.classList.contains('visible')) return null;
+          const cs = getComputedStyle(el);
+          const r = el.getBoundingClientRect();
+          if (cs.display === 'none' || r.width <= 0 || r.height <= 0) return null;
+          return { text: (valEl || el).textContent.trim(), width: r.width, height: r.height };
+        })()`), 'mpv guideWin 時間碼浮水印可見', 5000);
+        assert.match(guideTc.text, /^\d{2}:\d{2}:\d{2}[:;]\d{2}$/, `mpv guideWin 時間碼浮水印異常：${guideTc.text}`);
+      } finally {
+        try { await guideClient.close(); } catch (_) {}
+      }
+    }
+    await dispatchClick(client, await getRect(client, '[data-act="timecode-watermark"]'));
+
     // 5. 驗證切鏡結果寫入 .subtool 專案檔，清除母素材快取後重開專案可直接還原切鏡，無須再次辨識
     await client.evaluate(`window.SUB.Project.save()`);
     const savedRaw = fs.readFileSync(projectPath);

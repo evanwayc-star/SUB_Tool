@@ -1059,8 +1059,9 @@ function parseChannelSequenceInput(rawText, { expectedCount, maxChannel } = {}) 
   const cleaned = text
     .replace(/[#＃]/g, ' ')
     .replace(/\bch(?:annel)?\s*/gi, ' ')
-    .replace(/[，、；;/|]+/g, ' ')
+    .replace(/[,，、；;/|]+/g, ' ')
     .replace(/[–—~～]/g, '-')
+    .replace(/\s*-\s*/g, '-')
     .trim();
   const rawTokens = cleaned.split(/\s+/).filter(Boolean);
   const nums = [];

@@ -827,7 +827,8 @@ function openSettings(source, settings, failure = '') {
         const pngBase64=await cropPreviewImagePngBase64(regionPayload);
         if(testWork!==work||!session.isCurrent()||!ownsWorkspace())return;
         const languages=FRAME_TEST_LANG_MAP[language.value]||[];
-        const req=window.subtool.recognizeFrameText({pngBase64,requestId:work.id,languages});
+        const fallbackModel = provider.value === 'local' ? model.value : defaultModels.local;
+        const req=window.subtool.recognizeFrameText({pngBase64,requestId:work.id,languages,model:fallbackModel});
         const exited=req.then(()=>{},()=>{});
         testPendingExit=exited;
         try{response=await req;}finally{if(testPendingExit===exited)testPendingExit=null;}
@@ -844,9 +845,10 @@ function openSettings(source, settings, failure = '') {
       }
       if(testMeta){
         const isHybrid = isHybridScreenTextProvider(provider.value);
+        const rawBackend = String(response?.backend || '').trim();
         const engineTag = isHybrid
-          ? (response?.backend || '混合高精度')
-          : (response?.backend ? `PP-OCRv5 (${response.backend})` : '本機單格測試');
+          ? (rawBackend || '混合高精度')
+          : (rawBackend ? (/^PP-OCRv5\b/i.test(rawBackend) ? rawBackend : `PP-OCRv5 (${rawBackend})`) : '本機單格測試');
         const cloudNote = provider.value !== 'local' && !isHybrid ? ' · 以本機預覽驗證框選' : '';
         testMeta.textContent=`${engineTag} · ${elapsedMs} ms${cloudNote}`;
         testMeta.hidden=false;

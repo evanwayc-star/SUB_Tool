@@ -83,7 +83,10 @@ export async function loadDesktopMedia(ctx, p, projectRestore=null, failedProxy=
     catch(e){ if(!owns()) return; showToast('ffprobe 失敗：'+e.message,'error'); }
     if(!owns()) return;
     const dur=info?info.duration:0;
-    if(!projectRestore&&gridRevision===getFpsRevision()&&info?.video?.fps){ setFps(info.video.fps); }
+    const hasOtherPopulatedSeq=Array.isArray(State.timelineSequences)&&State.timelineSequences.some(seq=>
+      seq&&seq.id!==State.activeSequenceId&&((seq.snapshot?.clips?.length||0)>0||(seq.snapshot?.cues?.length||0)>0)
+    );
+    if(!projectRestore&&!hasOtherPopulatedSeq&&gridRevision===getFpsRevision()&&info?.video?.fps){ setFps(info.video.fps); }
     if(info&&info.video){ State.videoWidth=info.video.width||0; State.videoHeight=info.video.height||0; }
     const nativeCodecs=['h264','hevc','vp8','vp9','av1','mpeg4'];
     const vCodec=info&&info.video?info.video.codec:null;
