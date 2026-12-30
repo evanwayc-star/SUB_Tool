@@ -245,4 +245,15 @@ describe('Master UI 原生元件契約整合', () => {
     expect(styleText).not.toMatch(/focus-visible[^}]*outline\s*:\s*2px\s+solid/);
     dom.window.close();
   });
+
+  it('樣式面板單列使用 overflow-x:clip 避免假垂直捲軸，且時間軸語言徽章具備對稱置中補償', () => {
+    const css = readFileSync(resolve(process.cwd(), 'src/styles.css'), 'utf8');
+    const tsLineRule = css.match(/\.ts-line\{[^}]+\}/)?.[0] || '';
+    const trackStyleRule = css.match(/\.track-style\{[^}]+\}/)?.[0] || '';
+    const glangSubRule = css.match(/\.tl-gtrack \.glang\.has-lang\.is-dual \.glang-sub\{[^}]+\}/)?.[0] || '';
+    expect(tsLineRule).toContain('overflow-x:clip');
+    expect(tsLineRule).not.toContain('overflow-x:hidden');
+    expect(trackStyleRule).not.toContain('scrollbar-gutter');
+    expect(glangSubRule).toContain('padding:4px');
+  });
 });
