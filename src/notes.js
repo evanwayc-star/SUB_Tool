@@ -25,7 +25,7 @@ import { showToast, setStatus, openModal, closeModal } from './ui.js';
 import { showCtx } from './menus.js';
 import { prepareSubtitleFileExport } from './subtitle-file-export.js';
 import { Project } from './project.js';
-import { uiIcon } from './ui-icons.js';
+import { uiIcon, menuLabel } from './ui-icons.js';
 import {
   DEFAULT_NOTE_CATEGORY,
   NOTE_CATEGORIES,
@@ -568,37 +568,38 @@ function _showNoteCtx(x,y){
   const owner=captureNotes(State.notes.filter(note=>_selectedNoteIds.has(note.id)));
   const ownsRemoval=captureNoteRemoval(owner);
   const cnt=owner.targets.length;
-  const items=[{heading:true,label:`已選 ${cnt} 條備註`}];
+  const items=[{heading:true,label:menuLabel('note',`已選 ${cnt} 條備註`)}];
   if(cnt>=1){
-    items.push({label:'✏ 統一編輯文字…',act:()=>{if(owner.current()) _batchEditNotes(owner);}});
+    items.push({label:menuLabel('edit','統一編輯文字'),act:()=>{if(owner.current()) _batchEditNotes(owner);}});
+    if(cnt>=2){
+      items.push({label:menuLabel('check-square','全部標記完成'),act:()=>{
+        if(!owner.current()) return;
+        for(const n of owner.targets) n.done=true;
+        renderNotes(); recordHistory('批次標記完成');
+      }});
+      items.push({label:menuLabel('square','全部取消完成'),act:()=>{
+        if(!owner.current()) return;
+        for(const n of owner.targets) n.done=false;
+        renderNotes(); recordHistory('批次取消完成');
+      }});
+    }
     items.push({sep:true});
-    items.push({heading:true,label:'轉換類別'});
+    items.push({heading:true,section:true,label:'轉換類別'});
     const allSameCat=cnt>0 && owner.targets.every(n=>normalizeNoteCategory(n.category)===normalizeNoteCategory(owner.targets[0].category))
       ? normalizeNoteCategory(owner.targets[0].category)
       : null;
     for(const cat of NOTE_CATEGORIES){
       items.push({
         id:`note-cat-${cat.id}`,
+        dotClass:`nt-dot-${cat.id}`,
         label:`轉為「${cat.label}」（${cat.keyHint}）`,
         checked: allSameCat===cat.id,
         act:()=>{ _changeNotesCategory(owner, cat.id); },
       });
     }
   }
-  if(cnt>=2){
-    items.push({label:'☑ 全部標記完成',act:()=>{
-      if(!owner.current()) return;
-      for(const n of owner.targets) n.done=true;
-      renderNotes(); recordHistory('批次標記完成');
-    }});
-    items.push({label:'☐ 全部取消完成',act:()=>{
-      if(!owner.current()) return;
-      for(const n of owner.targets) n.done=false;
-      renderNotes(); recordHistory('批次取消完成');
-    }});
-  }
   items.push({sep:true});
-  items.push({label:'🗑 刪除選取備註',act:()=>{
+  items.push({label:menuLabel('trash','刪除選取備註'),danger:true,act:()=>{
     if(!ownsRemoval()){showToast('備註已變更，請重新確認');return;}
     // Fix #15：cnt>1 時改用 openModal 取代 confirm()，風格一致
     if(cnt>1){

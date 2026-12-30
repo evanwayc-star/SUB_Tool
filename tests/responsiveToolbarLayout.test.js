@@ -119,15 +119,16 @@ describe('Mac 工具列 responsive 版面', () => {
     expect(declarations('.audio-config-btn,.audio-config-btn.is-source')).toContain('background:#2563eb');
   });
 
-  it('時間軸標題後保留收合把手，收合／展開控制項等高且預覽與底部狀態列固定單行防抖動', () => {
-    expect(html).toMatch(/tl-toolbar-title[\s\S]*id="tlToolbarToggle"[\s\S]*id="tlToolbarOptions"[\s\S]*project-audio-count[\s\S]*data-act="zoom-fit"/);
+  it('時間軸標題後保留收合把手（不顯示專案音軌數框），收合／展開控制項等高且預覽與底部狀態列固定單行防抖動', () => {
+    expect(html).toMatch(/tl-toolbar-title[\s\S]*id="tlToolbarToggle"[\s\S]*id="tlToolbarOptions"[\s\S]*data-act="audio-project-settings"[\s\S]*data-act="zoom-fit"/);
+    expect(html).not.toContain('project-audio-count');
+    expect(html).not.toContain('projectAudioTracksCount');
     expect(html).toMatch(/id="previewStatus"[\s\S]*data-preview-return[\s\S]*id="stSel"[\s\S]*<\/div>/);
     expect(html).not.toMatch(/id="tlSel"/);
     expect(html).not.toMatch(/class="statusbar"[\s\S]*id="stSel"/);
     expect(declarations('.tl-toolbar')).toContain('min-height:41px');
     expect(declarations('.tl-toolbar button.icon')).toContain('height:28px');
     expect(declarations('.tl-toolbar-toggle')).toContain('height:28px');
-    expect(declarations('.project-audio-count')).toContain('height:28px');
     expect(declarations('.tl-toolbar-options')).toContain('display:flex');
     expect(declarations('.tl-toolbar-options[hidden]')).toContain('display:none');
     expect(declarations('.preview-status')).toContain('flex-wrap:nowrap');

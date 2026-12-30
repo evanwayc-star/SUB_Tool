@@ -12,7 +12,7 @@ import { Seq } from './sequence.js';
 import { AudioRouting } from './audio-routing.js';
 import { applyDeliveryAudioSpec, createDeliveryAudioSpec, normalizeDeliverySplitMode, planExportSegments, videoExportCapability } from './export-job-engine.js';
 import audioGroups from '../shared/audio-groups.cjs';
-const { audioLanguageLabel, subtitleLanguageLabel, isDownmixLayout, layoutOutputWidth, normalizeAudioLanguage, uiChannelLabels } = audioGroups;
+const { audioLanguageLabel, subtitleLanguageLabel, isDownmixLayout, layoutOutputWidth, normalizeAudioLanguage, uiChannelLabels, defaultDeliveryAudioStreams } = audioGroups;
 import { buildExportSnapshot } from './delivery-job.js';
 import { anySourceSolo, sourceTrackAudible } from './project-audio.js';
 import { DELIVERY_FRAME_RATES, normalizeDeliveryFrameRate } from '../shared/delivery-frame-rate.cjs';
@@ -34,6 +34,7 @@ import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
 import {
   buildSubtitleGroups,
   findSubtitleGroupByIndices,
+  isMultiLanguageSubtitleTracks,
   isSubtitleTrackPreviewVisible,
   resolveSubtitleTrackMeta,
   selectAudioStreamsForLanguage,
@@ -132,27 +133,25 @@ function showExportDialog() {
   };
 
   const sec = (title, body) => `<fieldset class="subtitle-export-section"><legend>${title}</legend>${body}</fieldset>`;
-  const cb = (attrs, label) => `<label class="subtitle-export-option"><input type="checkbox" ${attrs}><span>${label}</span></label>`;
+  const cb = (attrs, label, extraClass = '') => `<label class="subtitle-export-option${extraClass ? ` ${extraClass}` : ''}"><input type="checkbox" ${attrs}><span>${label}</span></label>`;
   const showStructuredGroups = showTrackChoices && shouldShowTimelineSubtitleGroups(tracks);
   const trackGroups = showStructuredGroups ? buildSubtitleGroups(tracks) : null;
+  const isMultiLanguage = showTrackChoices && isMultiLanguageSubtitleTracks(tracks);
 
   let html = hasSubtitles ? sec('字幕格式',
     [['encore', 'Adobe Encore (.txt)', true, false], ['srt', 'SRT (.srt)', false, true], ['ass', 'ASS (.ass)', false, true], ['txt', '純文字 (.txt)', false, false], ['xlsx', 'Excel (.xlsx)', false, false]]
       .map(([v, l, d, supportMerge]) => {
-        let row = cb(`data-fmt="${v}"${d ? ' checked' : ''}`, escapeHTML(l));
-        if (supportMerge && showTrackChoices) {
-          const grpMergeOpt = showStructuredGroups && trackGroups.groups.some(g => g.trackIndices.length >= 2)
-            ? cb(`id="merge_grp_${v}" aria-label="將 ${v.toUpperCase()} 依語言分組各自合成單檔"`, '依語言分組合成')
-            : '';
-          row = `<div class="subtitle-export-format-row">
-            ${row}
-            <div class="subtitle-export-merge-opts">
-              ${grpMergeOpt}
-              ${cb(`id="merge_${v}" aria-label="將 ${v.toUpperCase()} 合成單一檔案"`, '合成單一檔案')}
-            </div>
-          </div>`;
+        const fmtCb = cb(`data-fmt="${v}"${d ? ' checked' : ''}`, escapeHTML(l));
+        if (!supportMerge || !showTrackChoices) return fmtCb;
+        let mergeOpt = '';
+        if (isMultiLanguage) {
+          if (trackGroups?.groups.some(g => g.trackIndices.length >= 2)) {
+            mergeOpt = cb(`id="merge_grp_${v}" aria-label="將 ${v.toUpperCase()} 依語言分組各自合成單檔"`, '依語言分組合成', 'subtitle-export-subopt');
+          }
+        } else {
+          mergeOpt = cb(`id="merge_${v}" aria-label="將 ${v.toUpperCase()} 合成單一檔案"`, '合成單一檔案', 'subtitle-export-subopt');
         }
-        return row;
+        return mergeOpt ? `<div class="subtitle-export-format-row">${fmtCb}${mergeOpt}</div>` : fmtCb;
       }).join('')) : '';
 
   if (showTrackChoices) {
@@ -188,7 +187,8 @@ function showExportDialog() {
   const syncGroupParentCheckboxes = () => {
     document.querySelectorAll('.subtitle-export-dialog input[data-subgrp]').forEach(grpInput => {
       const gName = grpInput.dataset.subgrp;
-      const members = [...document.querySelectorAll(`.subtitle-export-dialog input[data-tk][data-in-subgrp="${CSS.escape(gName)}"]`)];
+      const members = [...document.querySelectorAll('.subtitle-export-dialog input[data-tk][data-in-subgrp]')]
+        .filter(m => m.dataset.inSubgrp === gName);
       if (!members.length) return;
       const checkedCount = members.filter(m => m.checked).length;
       grpInput.checked = checkedCount === members.length;
@@ -331,8 +331,8 @@ function showExportDialog() {
   document.querySelectorAll('.subtitle-export-dialog input[data-subgrp]').forEach(grpInput => {
     grpInput.addEventListener('change', () => {
       const gName = grpInput.dataset.subgrp;
-      document.querySelectorAll(`.subtitle-export-dialog input[data-tk][data-in-subgrp="${CSS.escape(gName)}"]`).forEach(m => {
-        m.checked = grpInput.checked;
+      document.querySelectorAll('.subtitle-export-dialog input[data-tk][data-in-subgrp]').forEach(m => {
+        if (m.dataset.inSubgrp === gName) m.checked = grpInput.checked;
       });
       updateSummary();
     });
@@ -368,6 +368,10 @@ function _captureExportDraft(){
   });
   const canvas = projectCanvasSize({...State,projectCanvas:committed.projectCanvas});
   const vww = assPlayResX(canvas.width, canvas.height);
+  const rawExportLayout = committed.audioProject?.exportLayout || {};
+  const defaultAudioLayout = Array.isArray(rawExportLayout.streams)
+    ? { ...rawExportLayout, streams: defaultDeliveryAudioStreams(rawExportLayout.streams) }
+    : rawExportLayout;
   return freezeExportSubmission(snapshot, {
     cues,
     notes: committed.notes || State.notes,
@@ -379,7 +383,7 @@ function _captureExportDraft(){
     canvasW: canvas.width,
     canvasH: canvas.height,
     audioProject: committed.audioProject,
-    defaultAudioLayout: committed.audioProject?.exportLayout || {},
+    defaultAudioLayout,
     hasCustomRange: State.exportIn != null || State.exportOut != null,
   });
 }
@@ -441,16 +445,11 @@ function pairStreamsForDeliveryFormat(projectStreams, language, format) {
   const adaptForDisc = list => (preset?.kind === 'disc'
     ? list.map(s => (s?.layout === '7.1' ? { ...structuredClone(s), layout: 'surround51From71' } : structuredClone(s)))
     : structuredClone(list));
+  const isTargetMe = normalizeAudioLanguage(language) === 'zxx';
   if (supportsMulti) {
-    const withMe = adaptForDisc(selectAudioStreamsForLanguage(projectStreams, language, { includeMe: true }));
-    const withoutMe = adaptForDisc(selectAudioStreamsForLanguage(projectStreams, language, { includeMe: false }));
-    if (!withoutMe.length) return [];
-    if (withMe.length > withoutMe.length && !deliveryPresetAudioProblem(format, { streams: withMe })) {
-      return withMe;
-    }
-    return withoutMe;
+    return adaptForDisc(selectAudioStreamsForLanguage(projectStreams, language, { includeMe: isTargetMe }));
   }
-  const candidates = selectAudioStreamsForLanguage(projectStreams, language, { includeMe: false });
+  const candidates = selectAudioStreamsForLanguage(projectStreams, language, { includeMe: isTargetMe });
   if (!candidates.length) return [];
   const stereoDirect = candidates.find(s => ['stereo', 'stereoFrom51', 'stereoFrom71', 'stereoFrom21', 'stereoLtRt'].includes(s?.layout));
   if (stereoDirect) {
@@ -602,33 +601,29 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
   const customRangeStartTc = secToEncore(data.timelineStart || 0, data.fps, data.dropFrame);
   const customRangeEndTc = secToEncore((data.timelineStart || 0) + data.duration, data.fps, data.dropFrame);
 
+  let hasAttemptedSubmit = false;
   let html = `
     <div class="delivery-dialog">
       <div class="delivery-header">
-        <div class="delivery-intro">
-          <p class="delivery-source" title="${escapeHTML(data.mediaName || '未命名專案')}">來源：${escapeHTML(data.mediaName || '未命名專案')}</p>
-          <div id="evOutputDuration" class="delivery-duration-pill" data-seconds="${data.duration}">
-            輸出時長 <b>${secToEncore(data.duration, data.fps, data.dropFrame)}</b>${data.hasCustomRange ? ` <span class="delivery-tag-custom" title="自訂 In/Out 範圍：${customRangeStartTc} → ${customRangeEndTc}">自訂範圍</span>` : ''}
-          </div>
+        <div class="delivery-meta-bar">
+          <span class="delivery-source" title="來源：${escapeHTML(data.mediaName || '未命名專案')}">${escapeHTML(data.mediaName || '未命名專案')}</span>
+          <span id="evOutputDuration" class="delivery-duration-pill" data-seconds="${data.duration}" title="${data.hasCustomRange ? `自訂 In/Out 範圍：${customRangeStartTc} → ${customRangeEndTc}` : '輸出時長'}">
+            <b>${secToEncore(data.duration, data.fps, data.dropFrame)}</b>${data.hasCustomRange ? ' <span class="delivery-tag-custom">自訂範圍</span>' : ''}
+          </span>
           ${data.hasCustomRange ? `<span class="delivery-range-detail" title="時間軸輸出範圍 In → Out">${customRangeStartTc} → ${customRangeEndTc}</span>` : ''}
+          <div class="delivery-split-modes" id="evSplitModeGroup" role="group" aria-label="匯出拆檔方式">
+            <button type="button" class="delivery-split-btn${initialSplitMode === 'full' ? ' is-active' : ''}" data-split-mode="full" aria-pressed="${initialSplitMode === 'full'}">整支合併</button>
+            <button type="button" class="delivery-split-btn${initialSplitMode === 'clips' ? ' is-active' : ''}" data-split-mode="clips" aria-pressed="${initialSplitMode === 'clips'}">各片段獨立 <span class="delivery-split-badge">${clipSegments.length}</span></button>
+            <button type="button" class="delivery-split-btn${initialSplitMode === 'gaps' ? ' is-active' : ''}" data-split-mode="gaps" aria-pressed="${initialSplitMode === 'gaps'}">空白處切分 <span class="delivery-split-badge">${gapSegments.length}</span></button>
+          </div>
         </div>
         <div class="delivery-header-actions">
-          ${canBatchBySubGroups ? `<button id="evBatchLangBtn" type="button" class="delivery-batch-btn" title="依首列格式與資料夾，自動為 ${allSubGroups.groups.length} 組字幕語言建立交付列並配對對應語音與 M&E">依字幕分組建立 ${allSubGroups.groups.length} 語列</button>` : ''}
-          <button id="evAddRowBtn" type="button" class="delivery-add-btn">新增輸出項目</button>
+          <span class="delivery-list-stats"><span id="evTotalSize" class="delivery-total-size"></span><span id="evRowCount" aria-live="polite"></span></span>
+          ${canBatchBySubGroups ? `<button id="evBatchLangBtn" type="button" class="delivery-batch-btn" title="依首列格式與資料夾，自動為 ${allSubGroups.groups.length} 組字幕語言建立交付列並配對對應語音音軌">依字幕分組建立 ${allSubGroups.groups.length} 語列</button>` : ''}
+          <button id="evAddRowBtn" type="button" class="delivery-add-btn">＋ 新增輸出項目</button>
         </div>
       </div>
-      <div class="delivery-split-panel" role="group" aria-label="匯出拆檔方式">
-        <div class="delivery-split-head">
-          <span class="delivery-split-title">匯出方式</span>
-          <div class="delivery-split-modes" id="evSplitModeGroup">
-            <button type="button" class="delivery-split-btn${initialSplitMode === 'full' ? ' is-active' : ''}" data-split-mode="full" aria-pressed="${initialSplitMode === 'full'}">整支合併匯出</button>
-            <button type="button" class="delivery-split-btn${initialSplitMode === 'clips' ? ' is-active' : ''}" data-split-mode="clips" aria-pressed="${initialSplitMode === 'clips'}">將各個片段獨立匯出 <span class="delivery-split-badge">${clipSegments.length} 段</span></button>
-            <button type="button" class="delivery-split-btn${initialSplitMode === 'gaps' ? ' is-active' : ''}" data-split-mode="gaps" aria-pressed="${initialSplitMode === 'gaps'}">將空白區塊當作切割點 <span class="delivery-split-badge">${gapSegments.length} 段</span></button>
-          </div>
-        </div>
-        <div id="evSplitPreview" class="delivery-split-preview" hidden></div>
-      </div>
-      <div class="delivery-list-heading"><span>輸出項目</span><span class="delivery-list-stats"><span id="evTotalSize" class="delivery-total-size"></span><span id="evRowCount" aria-live="polite"></span></span></div>
+      <div id="evSplitPreview" class="delivery-split-preview" hidden></div>
       <div id="evRowsContainer" class="delivery-rows"></div>
       <div id="evConflictMsg" class="delivery-conflict-banner" role="alert" aria-live="assertive"></div>
     </div>
@@ -660,11 +655,26 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     return `實際輸出檔名：${first} ～ ${last}`;
   }
 
+  function effectiveRowAudioPlanForEstimate(row) {
+    if (!data.audioPlan) return null;
+    const streams = row.audioPlan?.streams ?? data.audioPlan.streams;
+    let buses = (row.format === 'wav' && row.wavBusIds) || row.audioBuses || data.audioPlan.buses;
+    if (row.format === 'wav' && !row.wavBusIds && !row.audioBuses && Array.isArray(row.audioPlan?.streams) && row.audioPlan.streams.length) {
+      const byId = new Map((data.audioPlan.buses || []).map(b => [String(b?.id ?? b), b]));
+      const seen = new Set();
+      const picked = row.audioPlan.streams
+        .flatMap(s => Array.isArray(s?.busIds) ? s.busIds : [])
+        .map(id => String(id))
+        .filter(id => id && !seen.has(id) && (seen.add(id), true))
+        .map(id => byId.get(id))
+        .filter(Boolean);
+      if (picked.length) buses = picked;
+    }
+    return { buses, streams };
+  }
+
   function estimatedBytesForRow(row) {
-    const audioPlan = data.audioPlan && {
-      buses: (row.format === 'wav' && row.wavBusIds) || row.audioBuses || data.audioPlan.buses,
-      streams: row.audioPlan?.streams ?? data.audioPlan.streams,
-    };
+    const audioPlan = effectiveRowAudioPlanForEstimate(row);
     return estimateDeliveryBytes({
       format: row.format, duration: effectiveExportDuration(), audioPlan,
       fps: row.targetFps || data.fps, mp3Kbps: row.mp3Kbps,
@@ -674,10 +684,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
   }
 
   function estimatedSize(row) {
-    const audioPlan = data.audioPlan && {
-      buses: (row.format === 'wav' && row.wavBusIds) || row.audioBuses || data.audioPlan.buses,
-      streams: row.audioPlan?.streams ?? data.audioPlan.streams,
-    };
+    const audioPlan = effectiveRowAudioPlanForEstimate(row);
     const label = deliverySizeLabel({
       format: row.format, duration: effectiveExportDuration(), audioPlan,
       fps: row.targetFps || data.fps, mp3Kbps: row.mp3Kbps,
@@ -729,7 +736,16 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
         return (g.layout || '2.0') + lang;
       });
       const tCount = streams.reduce((acc, g) => acc + layoutOutputWidth(g.layout || 'stereo'), 0);
-      audioDesc = gCounts.length ? `${gCounts.join(' + ')} (${tCount} 軌)` : '無';
+      const runs = [];
+      for (const lbl of gCounts) {
+        const prev = runs.at(-1);
+        if (prev && prev.label === lbl) prev.count += 1;
+        else runs.push({ label: lbl, count: 1 });
+      }
+      const compactCounts = runs
+        .map(({ label, count }) => (count >= 3 || (count >= 2 && label.startsWith('1.0'))) ? `${label} × ${count}` : Array(count).fill(label).join(' + '))
+        .join(' + ');
+      audioDesc = gCounts.length ? `${compactCounts} (${tCount} 軌)` : '無';
       if (proresDiscrete || xdcamDiscrete) audioDesc += ' · 離散單聲道';
       if (wavPerGroup) audioDesc += ` · 依群組拆檔（共 ${streams.length} 檔）`;
     }
@@ -849,7 +865,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     const subtitleSelectHtml = `<label class="delivery-sub-picker delivery-sub-chip" title="獨立指定此交付項目要燒錄的字幕分組或軌道（支援整組對白／字卡／歌詞、多選軌或無字乾淨版）">
       <span class="delivery-options-label">字幕</span>
       <select class="ev-sub-sel delivery-select" data-idx="${i}">
-        <option value="visible" ${subSelVal === 'visible' ? 'selected' : ''}>跟隨目前可見軌（${escapeHTML(activeSubs.length ? activeSubs.join(', ') : '無字幕')}）</option>
+        <option value="visible" ${subSelVal === 'visible' ? 'selected' : ''}>目前可見軌（${escapeHTML(activeSubs.length ? activeSubs.join(', ') : '無字幕')}）</option>
         <option value="none" ${subSelVal === 'none' ? 'selected' : ''}>不燒字幕（無字乾淨版）</option>
         ${groupOptsHtml}
         ${customSelectedOptHtml}
@@ -861,7 +877,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     return `
       <section class="delivery-card" data-row-idx="${i}" aria-label="輸出項目 ${i + 1}">
         <div class="delivery-card-head">
-          <span class="delivery-item-title">輸出項目 ${i + 1}</span>
+          <span class="delivery-item-title">項目 ${i + 1}</span>
           <span class="delivery-size" title="依輸出時長、編碼與聲道估算。實際大小會隨畫面內容與封裝而異。">${estimatedSize(r)}</span>
           ${preset ? '<span class="delivery-fixed-badge">固定規格</span>' : ''}
           <button type="button" class="ev-dup delivery-btn-dup" data-idx="${i}" aria-label="複製輸出項目 ${i + 1}" title="複製此輸出項目的格式、儲存位置與音軌設定">複製</button>
@@ -922,13 +938,8 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
         <div class="delivery-card-options">
           <div class="delivery-audio-line"><span class="delivery-options-label">音訊</span>${hasAnyDownmix ? '<span class="delivery-downmix-badge">已啟用降混</span>' : ''}<span class="delivery-audio-info">${escapeHTML(audioDesc)}</span><button type="button" class="ev-audio-btn delivery-btn-audio" data-idx="${i}" title="獨立設定此輸出檔案的音軌群組、排序、降混與封裝方式">設定輸出音軌</button></div>
           ${!audioDelivery ? `<div class="delivery-visual-options">${subtitleSelectHtml}
-            <label class="ev-tc-wrap delivery-tc-label" title="在畫面上燒入交付用時間碼"><input type="checkbox" class="ev-tc" data-idx="${i}" ${r.burnTimecode?'checked':''}> 畫面燒入時間碼</label></div>` : ''}
+            <label class="ev-tc-wrap delivery-tc-label" title="在畫面上燒入交付用時間碼"><input type="checkbox" class="ev-tc" data-idx="${i}" ${r.burnTimecode?'checked':''}><span>燒入時間碼</span></label>${IS_DESKTOP && ['h264','prores'].includes(r.format) ? `<span class="delivery-chapter-options" role="group" aria-label="影片書籤"><label class="delivery-tc-label" title="將專案備註寫入影片章節書籤"><input type="checkbox" class="ev-chapter-notes" data-idx="${i}" ${r.chapterNotes?'checked':''}><span>備註書籤</span></label></span>` : ''}</div>` : ''}
           ${downmixDetailHtml}
-          ${IS_DESKTOP && ['h264','prores'].includes(r.format) ? `<div class="delivery-chapter-options" role="group" aria-label="影片書籤">
-            <span class="delivery-options-label">影片書籤</span>
-            <label class="delivery-tc-label"><input type="checkbox" class="ev-chapter-notes" data-idx="${i}" aria-describedby="evChapterHelp${i}" ${r.chapterNotes?'checked':''}><span>備註</span></label>
-            <p id="evChapterHelp${i}" class="delivery-option-help">寫入章節，供支援章節的播放器快速跳轉。</p>
-          </div>` : ''}
         </div>
         ${preset ? `<div class="delivery-preset-note">${preset.kind === 'disc' ? `最多 ${preset.maxAudioStreams} 條 Mono / Stereo / Lt/Rt / 2.1 / 5.1 · ${escapeHTML(preset.audioLabel)} · ${preset.sampleRate / 1000} kHz / ${preset.audioKbps} kbps／串流` : preset.kind === 'mxf' ? `最多 ${preset.maxAudioChannels} 聲道（自動展開為離散單聲道） · ${escapeHTML(preset.audioLabel)} · ${preset.sampleRate / 1000} kHz` : `單一 Stereo · ${escapeHTML(preset.audioLabel)} · ${preset.sampleRate / 1000} kHz / ${preset.audioKbps} kbps`}</div>` : ''}
         ${preset?.kind === 'mxf' ? '<div class="delivery-xdcam-output delivery-format-note">MXF OP1a · XDCAM HD422 50 Mbps CBR（MPEG-2 4:2:2 · BT.709 · 正方形像素 1:1），音軌依組別順序自動輸出為獨立 1ch 24-bit PCM 離散單聲道。</div>' : ''}
@@ -951,6 +962,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     });
     const problems = list.problems();
     for (const prob of problems) {
+      if (prob.code === 'missing-dir' && !hasAttemptedSubmit) continue;
       if (prob.index >= 0) {
         const card = c.querySelector(`.delivery-card[data-row-idx="${prob.index}"]`);
         if (!card) continue;
@@ -1173,14 +1185,16 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
         document.querySelectorAll('.ev-sub-pick-grp').forEach(grpCb => {
           grpCb.addEventListener('change', () => {
             const g = grpCb.dataset.group;
-            document.querySelectorAll(`.ev-sub-pick-tk[data-group="${CSS.escape(g)}"]`).forEach(cb => { cb.checked = grpCb.checked; });
+            document.querySelectorAll('.ev-sub-pick-tk[data-group]').forEach(cb => {
+              if (cb.dataset.group === g) cb.checked = grpCb.checked;
+            });
           });
         });
         document.querySelectorAll('.ev-sub-pick-tk[data-group]').forEach(tkCb => {
           tkCb.addEventListener('change', () => {
             const g = tkCb.dataset.group;
-            const members = [...document.querySelectorAll(`.ev-sub-pick-tk[data-group="${CSS.escape(g)}"]`)];
-            const grpCb = document.querySelector(`.ev-sub-pick-grp[data-group="${CSS.escape(g)}"]`);
+            const members = [...document.querySelectorAll('.ev-sub-pick-tk[data-group]')].filter(cb => cb.dataset.group === g);
+            const grpCb = [...document.querySelectorAll('.ev-sub-pick-grp[data-group]')].find(cb => cb.dataset.group === g);
             if (grpCb) grpCb.checked = members.length > 0 && members.every(cb => cb.checked);
           });
         });
@@ -1271,6 +1285,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
   const session = openModal('匯出影片', html, [
     { label: '取消', act: closeModal },
     { label: '加入匯出序列', id: 'evSubmitBtn', primary: true, enterDefault: true, act: async () => {
+      hasAttemptedSubmit = true;
       const result = await submission.submit();
       if (session.isCurrent() && ownsWorkspace()) {
         if (result.status === 'invalid') {
@@ -1306,8 +1321,10 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       }
       const message = $('evConflictMsg');
       if (message) {
-        message.textContent = warning?.message || '';
-        message.style.display = warning ? (warning.kind === 'blocking' ? 'flex' : 'block') : 'none';
+        const suppressInitialDirPrompt = !hasAttemptedSubmit && warning?.code === 'missing-dir';
+        const effectiveWarning = suppressInitialDirPrompt ? null : warning;
+        message.textContent = effectiveWarning?.message || '';
+        message.style.display = effectiveWarning ? (effectiveWarning.kind === 'blocking' ? 'flex' : 'block') : 'none';
       }
       if (accepted) {
         updateRows();
@@ -1328,12 +1345,12 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       const customBadge = data.hasCustomRange ? ' <span class="delivery-tag-custom">自訂範圍</span>' : '';
       if (mode === 'full') {
         durEl.dataset.seconds = String(data.duration);
-        durEl.innerHTML = `輸出時長 <b>${secToEncore(data.duration, data.fps, data.dropFrame)}</b>${customBadge}`;
+        durEl.innerHTML = `<b>${secToEncore(data.duration, data.fps, data.dropFrame)}</b>${customBadge}`;
       } else {
         const segs = activeSplitSegments();
         const sumDur = effectiveExportDuration();
         durEl.dataset.seconds = String(sumDur);
-        durEl.innerHTML = `分段輸出 <b>${segs.length} 段</b> · 有效合計 <b>${secToEncore(sumDur, data.fps, data.dropFrame)}</b>${customBadge}`;
+        durEl.innerHTML = `<b>${segs.length} 段</b> · <b>${secToEncore(sumDur, data.fps, data.dropFrame)}</b>${customBadge}`;
       }
     }
     const previewEl = $('evSplitPreview');

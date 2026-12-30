@@ -15,7 +15,9 @@ const stripComments = source => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(
 
 describe('guide 只畫、不接 pointer', () => {
   it('重用圖片節點時同步裁切、清除舊樣式並依快照更新疊層順序', () => {
-    const html = read('electron/main.js').match(/const MPV_GUIDE_HTML = `([\s\S]*?)`;\s*\/\* Windows/)[1];
+    const decl = read('electron/main.js').match(/(const MPV_GUIDE_HTML = (?:String\.raw)?`[\s\S]*?`;)\s*\/\* Windows/);
+    expect(decl).not.toBeNull();
+    const html = new Function(`${decl[1]}\nreturn MPV_GUIDE_HTML;`)();
     const dom = new JSDOM(html, { runScripts: 'dangerously' });
     const image = (id, style = '') => `<div class="img-wrap" data-id="${id}"><img src="data:image/png;base64,AA==" style="${style}"></div>`;
     const bounds = { x: 0, y: 0, w: 640, h: 360 };

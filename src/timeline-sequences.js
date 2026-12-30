@@ -32,6 +32,7 @@ import { escapeHTML } from './util.js';
 import { showToast, openModal, closeModal } from './ui.js';
 import { requestConfirmation } from './confirmation-dialog.js';
 import { showCtx } from './menus.js';
+import { menuLabel } from './ui-icons.js';
 import { isSubtitleTrackInLanguageTab, resolveSubtitleTrackMeta } from './subtitle-groups.js';
 import audioGroups from '../shared/audio-groups.cjs';
 
@@ -1010,27 +1011,28 @@ export function showSequenceTabContextMenu(e, seqId, { onChanged = null } = {}) 
     : target.snapshot;
   const langs = listLanguagesInSequenceSnapshot(snap);
   const items = [
+    { heading: true, label: menuLabel('film', target.name) },
     {
-      label: `複製「${target.name}」為新序列…`,
+      label: menuLabel('copy', `複製「${target.name}」為新序列`),
       act: () => openCreateSequenceModal({ defaultSourceId: target.id, defaultMode: 'full', onCreated: onChanged }),
     },
     ...langs.map(l => ({
-      label: `從「${target.name}」抽出「${l.label}」建立新序列…`,
+      label: menuLabel('move-track', `從「${target.name}」抽出「${l.label}」建立新序列`),
       act: () => openCreateSequenceModal({ defaultSourceId: target.id, defaultMode: `lang:${l.code}`, onCreated: onChanged }),
     })),
     {
-      label: '新增空白序列',
+      label: menuLabel('plus', '新增空白序列'),
       act: () => createTimelineSequence({ mode: 'blank', switchToNew: true, announce: true, onAfterSwitch: onChanged }),
     },
     { sep: true },
     {
-      label: '重新命名序列…',
+      label: menuLabel('edit', '重新命名序列'),
       act: () => openRenameSequenceModal(target.id, { onRenamed: onChanged }),
     },
   ];
   if (State.timelineSequences.length > 1) {
     items.push({
-      label: `刪除「${target.name}」`,
+      label: menuLabel('trash', `刪除「${target.name}」`),
       danger: true,
       act: () => { void confirmDeleteTimelineSequence(target.id, { onDeleted: onChanged }); },
     });

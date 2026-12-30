@@ -2841,12 +2841,14 @@ ipcMain.handle('ffmpeg:releaseStream', (e, streamLeaseId) => {
    原生 child process、named pipe 與兩個透明宿主視窗均由 mpv-host 擁有；本檔只保留
    主視窗／檔案能力／IPC adapter。MPV_GUIDE_HTML 是 guide 的靜態 view template。 */
 
-const MPV_GUIDE_HTML = `<!doctype html><html><head><style>
+const MPV_GUIDE_HTML = String.raw`<!doctype html><html><head><style>
 html,body{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:transparent;pointer-events:none}
 svg{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:transparent;pointer-events:none}
 #imgContainer{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none}
-#timecodeWatermark{display:none;position:absolute;top:14px;left:16px;z-index:10;pointer-events:none;user-select:none;white-space:nowrap;padding:6px 9px 5px;border:1px solid rgba(239,178,53,.78);border-left:3px solid #f0a020;border-radius:2px;background:rgba(8,11,14,.72);box-shadow:0 1px 5px rgba(0,0,0,.55);color:#ffe19a;font:600 16px/1 Consolas,"Cascadia Mono","JetBrains Mono",monospace;letter-spacing:.045em;font-variant-numeric:tabular-nums;text-shadow:0 1px 2px #000}
-#timecodeWatermark.visible{display:block}
+#timecodeWatermark{display:none;position:absolute;top:14px;left:16px;z-index:10;align-items:center;gap:7px;pointer-events:none;user-select:none;white-space:nowrap;min-height:29px;padding:4px 9px 4px 7px;box-sizing:border-box;border:1px solid rgba(255,197,74,.64);border-radius:3px;color:#fff0bf;background:linear-gradient(90deg,rgba(8,10,12,.9),rgba(17,14,8,.73));box-shadow:0 2px 7px rgba(0,0,0,.56),inset 0 1px rgba(255,255,255,.08);font-family:"Cascadia Mono","JetBrains Mono",Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:.045em;text-shadow:0 1px 1px rgba(0,0,0,.9)}
+#timecodeWatermark.visible{display:inline-flex}
+.tc-lbl{padding-right:6px;border-right:1px solid rgba(255,215,128,.38);color:#fbbf24;font-size:10px;font-weight:800;letter-spacing:.13em}
+.tc-val{font-size:16px;font-weight:800;line-height:1;color:#fff2c5}
 .img-wrap{position:absolute;pointer-events:none;user-select:none}
 .img-wrap img{width:100%;height:100%;object-fit:contain;display:block;pointer-events:none}
 .img-wrap.selected{outline:1px dashed rgba(255,255,255,.72);outline-offset:3px}
@@ -2858,9 +2860,9 @@ svg{width:100%;height:100%;margin:0;padding:0;overflow:hidden;background:transpa
 .rh-sw{bottom:0;left:0}.rh-se{bottom:0;right:0}
 #guide{display:none} rect{fill:none;stroke:rgba(255,255,255,.88);stroke-width:1;stroke-dasharray:5 4}
 line{stroke:rgba(255,255,255,.65);stroke-width:1} circle{fill:#f0a020;stroke:#fff;stroke-width:2}
-</style></head><body><div id="imgContainer"></div><svg id="svg"><g id="guide"><rect id="box"/><line id="stem"/><circle id="dot" r="7"/></g></svg><div id="timecodeWatermark" aria-hidden="true"></div><script>
+</style></head><body><div id="imgContainer"></div><svg id="svg"><g id="guide"><rect id="box"/><line id="stem"/><circle id="dot" r="7"/></g></svg><div id="timecodeWatermark" aria-hidden="true"><span class="tc-lbl">TC</span><span class="tc-val" id="timecodeWatermarkValue"></span></div><script>
 let current=null,stageRect=null;
-const svg=document.getElementById('svg'),guide=document.getElementById('guide'),imgContainer=document.getElementById('imgContainer'),timecodeWatermark=document.getElementById('timecodeWatermark');
+const svg=document.getElementById('svg'),guide=document.getElementById('guide'),imgContainer=document.getElementById('imgContainer'),timecodeWatermark=document.getElementById('timecodeWatermark'),timecodeWatermarkValue=document.getElementById('timecodeWatermarkValue');
 const draw=()=>{ const g=current; if(!g){guide.style.display='none';return;} const w=innerWidth,h=innerHeight;
   svg.setAttribute('viewBox','0 0 '+w+' '+h); document.getElementById('box').setAttribute('x',g.x); document.getElementById('box').setAttribute('y',g.y);
   document.getElementById('box').setAttribute('width',g.w); document.getElementById('box').setAttribute('height',g.h);
@@ -2868,7 +2870,7 @@ const draw=()=>{ const g=current; if(!g){guide.style.display='none';return;} con
   stem.setAttribute('x1',cx);stem.setAttribute('y1',cy+7);stem.setAttribute('x2',cx);stem.setAttribute('y2',g.y-2);
   dot.setAttribute('cx',cx);dot.setAttribute('cy',cy);guide.style.display='block'; };
 window.setGuide=(g)=>{current=g;draw();}; addEventListener('resize',draw);
-window.setTimecodeWatermark=(text,rect)=>{const value=typeof text==='string'?text:'';const x=Number(rect&&rect.x),y=Number(rect&&rect.y);timecodeWatermark.style.left=(Number.isFinite(x)?Math.round(x)+16:16)+'px';timecodeWatermark.style.top=(Number.isFinite(y)?Math.round(y)+14:14)+'px';timecodeWatermark.textContent=value;timecodeWatermark.classList.toggle('visible',!!value);};
+window.setTimecodeWatermark=(text,rect)=>{const value=typeof text==='string'?text:'';const x=Number(rect&&rect.x),y=Number(rect&&rect.y),w=Number(rect&&rect.w),h=Number(rect&&rect.h);const inset=(Number.isFinite(w)&&Number.isFinite(h)&&w>0&&h>0)?Math.max(8,Math.round(Math.min(w,h)*.014)):null;timecodeWatermark.style.left=(Number.isFinite(x)?Math.round(x)+(inset!==null?inset:16):16)+'px';timecodeWatermark.style.top=(Number.isFinite(y)?Math.round(y)+(inset!==null?inset:14):14)+'px';if(timecodeWatermarkValue)timecodeWatermarkValue.textContent=value;else timecodeWatermark.textContent=value;timecodeWatermark.classList.toggle('visible',!!value);};
 const isSafeSrc = s => typeof s === 'string' && s.length > 0 && s.length <= 32768 && !/[\u0000-\u001f\u007f<>]/.test(s)
   && (/^subtool-local:\/\/resource\/[a-f0-9]{48}$/i.test(s) || /^file:\/\/\/[^\s"'<>]+$/i.test(s)
     || /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp|svg\+xml);base64,[A-Za-z0-9+/=]+$/i.test(s));

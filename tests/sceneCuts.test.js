@@ -206,7 +206,8 @@ describe('scene-cuts 時間域映射、專案持久化與導航', () => {
       { detectSceneCuts: () => { triggered += 1; } },
     );
     const item = menu.find(entry => entry.id === 'detect_scene_cuts');
-    expect(item?.label).toBe('🎞 偵測鏡頭切換');
+    expect(item?.label).toContain('偵測鏡頭切換');
+    expect(item?.label).toContain('<svg ');
     item.act();
     expect(triggered).toBe(1);
 

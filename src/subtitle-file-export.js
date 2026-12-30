@@ -6,7 +6,30 @@ import { measureSubtitleBackgroundLayouts } from './subtitle-background-layout.j
 import { allocateExportFileNames } from './export-job-engine.js';
 import { secToEncore } from './time.js';
 import { encodeUTF16LE, encodeUTF8BOM, bytesToB64, b64ToBytes, downloadBytes, baseName } from './util.js';
-import { buildSubtitleGroups } from './subtitle-groups.js';
+import audioGroups from '../shared/audio-groups.cjs';
+import { buildSubtitleGroups, isMultiLanguageSubtitleTracks, resolveSubtitleTrackMeta } from './subtitle-groups.js';
+
+const { audioLanguageLabel, subtitleLanguageLabel } = audioGroups;
+
+function formatSubtitleLangSuffix(subtitleLanguage, audioLanguage) {
+  const subLabel = subtitleLanguage ? (subtitleLanguageLabel(subtitleLanguage) || subtitleLanguage) : '';
+  const audLabel = audioLanguage ? (audioLanguageLabel(audioLanguage) || audioLanguage) : '';
+  const parts = [subLabel, audLabel].filter(Boolean);
+  if (!parts.length) return '';
+  const safeTag = parts.join('-').replace(/[\\/:*?"<>|]/g, '_');
+  return `_[${safeTag}]`;
+}
+
+function trackExportLangSuffix(track) {
+  if (!track) return '';
+  const meta = resolveSubtitleTrackMeta(track);
+  return formatSubtitleLangSuffix(meta.subtitleLanguage, meta.audioLanguage);
+}
+
+function mergedTracksLangSuffix(tracks) {
+  const suffixes = [...new Set((tracks || []).map(trackExportLangSuffix).filter(Boolean))];
+  return suffixes.length === 1 ? suffixes[0] : '';
+}
 
 function textFile(name, text, ext, mime='text/plain;charset=utf-16le') {
   return {name, content:bytesToB64(encodeUTF16LE(text)), ext, mime};
@@ -18,9 +41,9 @@ function assFile(name, text) {
   return {name, content:bytesToB64(encodeUTF8BOM(crlf)), ext:'ass', mime:'text/plain;charset=utf-8'};
 }
 
-function subtitleFile(kind, cues, trackName, document) {
+function subtitleFile(kind, cues, trackName, document, langSuffix = '') {
   const name=String(trackName || '軌道').replace(/[\\/:*?"<>|]/g,'_');
-  const prefix=`ST_${document.name}_SUB_${name}`;
+  const prefix=`ST_${document.name}_SUB_${name}${langSuffix}`;
   if(kind==='srt') return textFile(`${prefix}.srt`,SubFormats.toSRT(cues),'srt');
   if(kind==='ass') {
     const vww = assPlayResX(document.canvasW, document.canvasH);
@@ -96,27 +119,35 @@ export function prepareSubtitleFileExport(snapshot, {
     const groups=selected.map(index=>({index,name:document.tracks[index]?.name||`軌道${index+1}`,
       cues:document.cues.filter(cue=>(cue.track||0)===index)})).filter(group=>group.cues.length);
     if(!groups.length) continue;
+    const multiLangSelection=isMultiLanguageSubtitleTracks(groups.map(group=>document.tracks[group.index]).filter(Boolean));
+    const effectiveGroupMerge=groupMergeFormats.includes(kind)||(multiLangSelection&&mergeFormats.includes(kind));
     if(kind==='xlsx') {
       files.push({name:`ST_${document.name}_SUB.xlsx`,content:bytesToB64(buildXLSX(groups,document.fps,document.dropFrame)),
         ext:'xlsx',mime:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
-    } else if(mergeFormats.includes(kind)) {
-      files.push(subtitleFile(kind,groups.flatMap(group=>group.cues).sort((a,b)=>a.start-b.start),groups.map(group=>group.name).join('+'),document));
-    } else if(groupMergeFormats.includes(kind) && subGroups.groups.length) {
+    } else if(!multiLangSelection&&mergeFormats.includes(kind)) {
+      const suffix=mergedTracksLangSuffix(groups.map(group=>document.tracks[group.index]));
+      files.push(subtitleFile(kind,groups.flatMap(group=>group.cues).sort((a,b)=>a.start-b.start),groups.map(group=>group.name).join('+'),document,suffix));
+    } else if(effectiveGroupMerge && subGroups.groups.length) {
       const coveredIndices=new Set();
       for(const grp of subGroups.groups){
         const activeIdx=grp.trackIndices.filter(idx=>selectedSet.has(idx));
         if(!activeIdx.length) continue;
         activeIdx.forEach(idx=>coveredIndices.add(idx));
         const mergedCues=activeIdx.flatMap(idx=>document.cues.filter(cue=>(cue.track||0)===idx)).sort((a,b)=>a.start-b.start);
-        if(mergedCues.length) files.push(subtitleFile(kind,mergedCues,grp.name,document));
+        const suffix=formatSubtitleLangSuffix(grp.subtitleLanguage,grp.audioLanguage);
+        if(mergedCues.length) files.push(subtitleFile(kind,mergedCues,grp.name,document,suffix));
       }
       for(const group of groups){
         if(!coveredIndices.has(group.index)){
-          files.push(subtitleFile(kind,group.cues,includeTrackNames?group.name:undefined,document));
+          const suffix=trackExportLangSuffix(document.tracks[group.index]);
+          files.push(subtitleFile(kind,group.cues,includeTrackNames?group.name:undefined,document,suffix));
         }
       }
     } else {
-      for(const group of groups) files.push(subtitleFile(kind,group.cues,includeTrackNames?group.name:undefined,document));
+      for(const group of groups) {
+        const suffix=trackExportLangSuffix(document.tracks[group.index]);
+        files.push(subtitleFile(kind,group.cues,includeTrackNames?group.name:undefined,document,suffix));
+      }
     }
   }
   for(const kind of new Set(noteFormats)) {

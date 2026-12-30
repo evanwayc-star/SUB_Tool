@@ -570,13 +570,26 @@ describe('Batch A 深度稽核修復回歸測試', () => {
   });
 
   describe('[M-2] mpv:setImageGuide 結構化 DOM 渲染、hostWin/guideWin sandbox 與 guidePath 撤銷', () => {
-    it('MPV_GUIDE_HTML 徹底移除 innerHTML，以 DOM API 渲染結構化圖片疊層並攔截 XSS / 非法協定', () => {
+    it('MPV_GUIDE_HTML 徹底移除 innerHTML，以 DOM API 渲染結構化圖片疊層與時間碼浮水印並攔截 XSS / 非法協定', () => {
       const mainSrc = fs.readFileSync(path.join(ROOT, 'electron/main.js'), 'utf8');
-      const html = mainSrc.match(/const MPV_GUIDE_HTML = `([\s\S]*?)`;\s*\/\* Windows/)[1];
+      const decl = mainSrc.match(/(const MPV_GUIDE_HTML = (?:String\.raw)?`[\s\S]*?`;)\s*\/\* Windows/);
+      expect(decl).not.toBeNull();
+      // 必須以 JS 實際求值後的字串建立 JSDOM，防止一般 template literal 吞掉跳脫字元導致執行期 SyntaxError
+      const html = new Function(`${decl[1]}\nreturn MPV_GUIDE_HTML;`)();
       expect(html).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML/);
 
       const dom = new JSDOM(html, { runScripts: 'dangerously' });
       try {
+        expect(typeof dom.window.setTimecodeWatermark).toBe('function');
+        dom.window.setTimecodeWatermark('00:22:16:12', { x: 40, y: 10, w: 1280, h: 720 });
+        const tcEl = dom.window.document.getElementById('timecodeWatermark');
+        const tcVal = dom.window.document.getElementById('timecodeWatermarkValue');
+        expect(tcEl.classList.contains('visible')).toBe(true);
+        expect(tcVal.textContent).toBe('00:22:16:12');
+        expect(tcEl.style.left).toBe('50px'); // 40 + round(720 * 0.014 = 10)
+        expect(tcEl.style.top).toBe('20px');  // 10 + 10
+        dom.window.setTimecodeWatermark('', null);
+        expect(tcEl.classList.contains('visible')).toBe(false);
         const tokenUrl = `subtool-local://resource/${'a1b2c3'.repeat(8)}`;
         dom.window.setImages([
           {

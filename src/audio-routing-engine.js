@@ -972,10 +972,33 @@ export class AudioRoutingModel {
           }
           if (feeders.length !== 1) continue;
           const feederMap = feeders[0].smap;
+          const routeByKey = new Map(
+            (feederMap?.channels || []).map(r => [`${r.sourceStream}:${r.sourceChannel}`, r])
+          );
           const feederGroups = inferSourceGroupsFromMap(feederMap, { allowFilename: false });
-          const matched = feederGroups.find(og =>
-            og.enabled !== false && og.language && layoutWidth(og.layout) === stream.busIds.length
-          ) || feederGroups.find(og => og.enabled !== false && og.language);
+          const enabledFeederGroups = feederGroups.filter(og => og.enabled !== false);
+          const groupsFeedingThisStream = enabledFeederGroups.filter(og =>
+            (og.channels || []).some(ch => {
+              const r = routeByKey.get(`${ch.sourceStream}:${ch.sourceChannel}`);
+              return r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.some(bid => streamBusSet.has(String(bid)));
+            })
+          );
+          const candidatePool = groupsFeedingThisStream.length
+            ? groupsFeedingThisStream
+            : (enabledFeederGroups.length === 1 ? enabledFeederGroups : []);
+          const exactMatched = candidatePool.filter(og =>
+            layoutWidth(og.layout) === stream.busIds.length
+            && (og.channels || []).every((ch, idx) => {
+              const r = routeByKey.get(`${ch.sourceStream}:${ch.sourceChannel}`);
+              return r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.map(String).includes(String(stream.busIds[idx]));
+            })
+          );
+          let matched = null;
+          if (exactMatched.length === 1) {
+            matched = exactMatched[0].language ? exactMatched[0] : null;
+          } else if (candidatePool.length === 1) {
+            matched = candidatePool[0].language ? candidatePool[0] : null;
+          }
           if (!matched) continue;
           stream.language = matched.language;
           if (!stream.role && matched.role) stream.role = matched.role;
@@ -1311,6 +1334,29 @@ export class AudioRoutingModel {
               !matchedStreamById.has(String(s.id))
               && Array.isArray(s.busIds) && s.busIds.length === width
               && s.busIds.every((id, i) => String(id) === mapped[i])
+            );
+            if (!hit) return;
+            matchedStreamById.set(String(hit.id), applyGroupMeta(hit, g));
+            matchedGroupIdx.add(gIdx);
+            routeByGroupIdx.set(gIdx, hit.busIds.map(String));
+          });
+
+          // Pass 1b：若僅重排同一組內的聲道順序（例如 7,8,9,10,11,12 → 7,8,10,9,11,12），
+          // 優先鎖定原本同一組 A 軌集合，確保多組同寬度編組不會互跳軌道。
+          groups.forEach((g, gIdx) => {
+            if (matchedGroupIdx.has(gIdx)) return;
+            const width = layoutWidth(g.layout);
+            const mapped = (g.channels || []).map(ch => {
+              const r = routeByKey.get(`${ch.sourceStream}:${ch.sourceChannel}`);
+              return r && r.enabled !== false && r.busIds?.length === 1 ? String(r.busIds[0]) : '';
+            });
+            if (mapped.length !== width || mapped.some(id => !id)) return;
+            const mappedSet = new Set(mapped);
+            if (mappedSet.size !== width) return;
+            const hit = selfExclusivePrimary.find(s =>
+              !matchedStreamById.has(String(s.id))
+              && Array.isArray(s.busIds) && s.busIds.length === width
+              && s.busIds.every(bid => mappedSet.has(String(bid)) && !busById.get(String(bid))?.locked)
             );
             if (!hit) return;
             matchedStreamById.set(String(hit.id), applyGroupMeta(hit, g));

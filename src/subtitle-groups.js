@@ -318,6 +318,26 @@ export function buildSubtitleGroups(tracks) {
 }
 
 /**
+ * 判斷字幕軌清單是否涵蓋多個不同語言或語言分組版本（例如同時有 `CH_英語` 與 `CH_國語`，
+ * 或同時有 `繁中` 與 `英文` 軌道）。多語言時匯出字幕不得將所有語言合併為單一檔案。
+ */
+export function isMultiLanguageSubtitleTracks(tracks) {
+  const list = Array.isArray(tracks) ? tracks : [];
+  if (list.length < 2) return false;
+  const { groups } = buildSubtitleGroups(list);
+  if (groups.length >= 2) return true;
+  const langSignatures = new Set();
+  for (const track of list) {
+    const meta = resolveSubtitleTrackMeta(track);
+    if (meta.subtitleLanguage || meta.audioLanguage) {
+      langSignatures.add(`${meta.subtitleLanguage}|${meta.audioLanguage}`);
+      if (langSignatures.size >= 2) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 判斷時間軸是否應呈現字幕分組標題列與摺疊控制。
  * 條件：任一分組含 ≥2 條軌道、或存在 ≥2 個不同分組、或有使用者手動指定的分組。
  * 單一普通軌（例如僅有一軌 `CH_對白` 或 `軌道 1`）維持平面顯示，不增加多餘列頭。

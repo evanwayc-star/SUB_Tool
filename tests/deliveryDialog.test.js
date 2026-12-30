@@ -124,16 +124,23 @@ describe('匯出交付清單', () => {
     expect(estimates[0].textContent).toMatch(/預估約 1[01]([.]\d+)? MB/);
     expect(estimates[1].textContent).toBe(other);
   });
-  it('影片書籤只提供備註選項，勾選後仍保留自訂樣式字幕燒錄', async () => {
+  it('影片書籤只提供備註書籤選項（無冗餘章節說明文字），勾選後仍保留自訂樣式字幕燒錄；初開視窗不預先亮缺少目錄紅框', async () => {
     State.notes = [{ time: 14, text: '備註檢查' }];
     State.cues = [{ start: 14, end: 16, text: '自訂樣式內容', style: { italic: true } }];
     await showExportVideoDialog();
     await vi.waitFor(() => expect(document.querySelector('.ev-chapter-notes')).not.toBeNull());
     expect(document.querySelector('.ev-chapter-styled')).toBeNull();
+    expect(document.querySelector('.delivery-option-help')).toBeNull();
+    expect(document.body.textContent).not.toContain('寫入章節，供支援章節的播放器快速跳轉');
     expect(document.querySelector('[aria-label="影片書籤"]').querySelectorAll('input')).toHaveLength(1);
+    // 尚未按送出前，空白儲存位置不預先亮紅框或底部錯誤橫幅
+    expect(document.querySelector('.delivery-card').classList.contains('is-invalid')).toBe(false);
+    expect(getComputedStyle(document.getElementById('evConflictMsg')).display).toBe('none');
+    // 未填目錄直接按送出時，立即標示紅框與錯誤橫幅
+    await spies.openModal.mock.calls.at(-1)[2].find(button => button.id === 'evSubmitBtn').act();
+    expect(document.querySelector('.delivery-card').classList.contains('is-invalid')).toBe(true);
+    expect(document.getElementById('evConflictMsg').textContent).toContain('缺少輸出目錄');
     const checkbox = document.querySelector('.ev-chapter-notes'); checkbox.checked = true;
-    expect(document.getElementById(checkbox.getAttribute('aria-describedby')).textContent)
-      .toBe('寫入章節，供支援章節的播放器快速跳轉。');
     checkbox.dispatchEvent(new Event('change', { bubbles: true }));
     const dir = document.querySelector('.ev-outdir'); dir.value = 'D:/交付'; dir.dispatchEvent(new Event('input', { bubbles: true }));
     window.subtool.exportVideo.mockResolvedValue('notes-only');
@@ -937,10 +944,10 @@ describe('匯出交付清單', () => {
     subSel2.dispatchEvent(new Event('change', { bubbles: true }));
     expect(document.querySelector('.delivery-lang-mismatch')?.textContent).toContain('語言未配對');
 
-    // 點擊「配對英語音軌」後自動帶入 5.1FM-英語 並保留 2.0ME，警示消失
+    // 點擊「配對英語音軌」後自動帶入 5.1FM-英語（M&E 預設不勾選），警示消失
     document.querySelector('.ev-pair-audio-btn').click();
     expect(document.querySelector('.delivery-lang-mismatch')).toBeNull();
-    expect(document.querySelector('.delivery-audio-info').textContent).toContain('5.1-英語 + 2.0 (8 軌)');
+    expect(document.querySelector('.delivery-audio-info').textContent).toContain('5.1-英語 (6 軌)');
 
     // 開啟自訂多選字幕子視窗後按 Esc (onDismiss)，不遺失既有草稿並安全回到交付清單
     const subSel3 = document.querySelector('.ev-sub-sel');
@@ -952,7 +959,7 @@ describe('匯出交付清單', () => {
     pickCall[3].onDismiss();
     await new Promise(resolve => setTimeout(resolve, 25));
     expect(document.querySelectorAll('.delivery-card')).toHaveLength(1);
-    expect(document.querySelector('.delivery-audio-info').textContent).toContain('5.1-英語 + 2.0 (8 軌)');
+    expect(document.querySelector('.delivery-audio-info').textContent).toContain('5.1-英語 (6 軌)');
 
     // 點擊「依字幕分組建立 2 語列」新增兩列多語交付，再測試「套用全部」資料夾與總容量顯示
     const dir0 = document.querySelector('.ev-outdir');

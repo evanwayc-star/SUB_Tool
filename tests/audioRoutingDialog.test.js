@@ -12,7 +12,7 @@ import { State, ensureAudioSourceMap, resetAudioProject } from '../src/state.js'
 import { AudioRouting } from '../src/audio-routing.js';
 import { Media } from '../src/media.js';
 import { History, recordHistory } from '../src/history.js';
-import { on } from '../src/events.js';
+import { on, emit } from '../src/events.js';
 import { closeModal, openModal } from '../src/ui.js';
 import { buildProjectAudioPlan } from '../src/project-audio.js';
 import { createDeliveryAudioSpec, applyDeliveryAudioSpec, composeDeliveryAudioPlan } from '../src/export-job-engine.js';
@@ -621,4 +621,177 @@ it('影片發音語言選單僅列國語／英語／粵語／原音與其他自�
     name: '5.1FM-日語',
     language: 'jpn',
   });
+});
+
+it('支援非連續與自訂順序素材聲道（如 1 2 5 6 3 4 與 7 8 10 9 11 12）設定、逐喇叭對應與完整配線', () => {
+  resetAudioProject();
+  State.clips = [{ id: 'master-12', name: 'Master_12ch.mxf', audioSourceId: 'master12' }];
+  const descriptors = Array.from({ length: 12 }, (_, i) => ({ sourceStream: 0, sourceChannel: i }));
+  ensureAudioSourceMap('master12', descriptors, 12, State.audioProject, {
+    streams: [{ index: 0, channels: 12, layout: '' }],
+  });
+
+  AudioRouting.openForClip('master-12');
+  vi.runAllTimers();
+
+  // 新增兩組 5.1：預設為 Ch 1–6 與 Ch 7–12
+  document.getElementById('audioSourceGroupAdd').click();
+  vi.runAllTimers();
+  document.getElementById('audioSourceGroupAdd').click();
+  vi.runAllTimers();
+  let sgRows = [...document.querySelectorAll('.audio-src-grp-table tbody tr[data-sg-index]')];
+  expect(sgRows).toHaveLength(2);
+  // 第二組改為 5.1ME
+  const row1Role = sgRows[1].querySelector('.audio-sg-role');
+  row1Role.value = '5.1ME';
+  row1Role.dispatchEvent(new Event('change'));
+  vi.runAllTimers();
+
+  // 第一組點擊「排序」開啟第二層視窗，直接輸入「1 2 5 6 3 4」
+  sgRows = [...document.querySelectorAll('.audio-src-grp-table tbody tr[data-sg-index]')];
+  const orderBtn0 = sgRows[0].querySelector('.audio-sg-order-btn');
+  expect(orderBtn0).not.toBeNull();
+  orderBtn0.click();
+  vi.runAllTimers();
+
+  let subDlg = document.querySelector('dialog.audio-ch-order-dialog[open]');
+  expect(subDlg).not.toBeNull();
+  expect(document.getElementById('modalBg').classList.contains('show')).toBe(true);
+
+  const seqInput = subDlg.querySelector('#audioChOrderInput');
+  const applyBtn = subDlg.querySelector('[data-ch-apply]');
+
+  // 輸入重複聲道時應即時標示錯誤並停用「套用順序」
+  seqInput.value = '1 2 5 5 3 4';
+  seqInput.dispatchEvent(new Event('input'));
+  expect(applyBtn.disabled).toBe(true);
+  expect(subDlg.querySelector('#audioChOrderStatus').classList.contains('is-err')).toBe(true);
+
+  // 輸入「1 2 5 6 3 4」後，逐喇叭下拉選單同步為 [0, 1, 4, 5, 2, 3]（0-based）
+  seqInput.value = '1 2 5 6 3 4';
+  seqInput.dispatchEvent(new Event('input'));
+  expect(applyBtn.disabled).toBe(false);
+  expect([...subDlg.querySelectorAll('.audio-ch-slot-select')].map(s => Number(s.value))).toEqual([0, 1, 4, 5, 2, 3]);
+  expect(subDlg.querySelector('.audio-ch-preset-btn[data-preset-id="clfe-last"]').classList.contains('is-active')).toBe(true);
+
+  // 第二層「設定聲道順序」開啟期間若背景完成媒體探測觸發 audio:sourceRegistered，不得中斷或關閉子視窗
+  emit('audio:sourceRegistered', {
+    project: State.audioProject,
+    sourceId: 'master12',
+    channels: descriptors,
+    options: { streams: [{ index: 0, channels: 12, layout: '' }] },
+  });
+  expect(document.querySelector('dialog.audio-ch-order-dialog[open]')).toBe(subDlg);
+
+  applyBtn.click();
+  vi.runAllTimers();
+  expect(document.querySelector('dialog.audio-ch-order-dialog')).toBeNull();
+
+  // 第一組聲道範圍應顯示 Ch 1,2,5,6,3,4，且修改語言為國語後不會退回連續 Ch 1–6
+  sgRows = [...document.querySelectorAll('.audio-src-grp-table tbody tr[data-sg-index]')];
+  expect(sgRows[0].querySelector('.audio-sg-start').selectedOptions[0].textContent).toBe('Ch 1,2,5,6,3,4');
+  const row0Lang = sgRows[0].querySelector('.audio-sg-lang');
+  row0Lang.value = 'cmn';
+  row0Lang.dispatchEvent(new Event('change'));
+  vi.runAllTimers();
+  sgRows = [...document.querySelectorAll('.audio-src-grp-table tbody tr[data-sg-index]')];
+  expect(sgRows[0].querySelector('.audio-sg-start').selectedOptions[0].textContent).toBe('Ch 1,2,5,6,3,4');
+
+  // 第二組從下拉選單選取「自訂順序／非連續…」，先測取消／Esc 不關閉外層視窗，再套用 7 8 10 9 11 12
+  const startSel1 = sgRows[1].querySelector('.audio-sg-start');
+  startSel1.value = '__custom_order__';
+  startSel1.dispatchEvent(new Event('change'));
+  vi.runAllTimers();
+  subDlg = document.querySelector('dialog.audio-ch-order-dialog[open]');
+  expect(subDlg).not.toBeNull();
+  subDlg.dispatchEvent(new Event('cancel', { cancelable: true }));
+  expect(document.querySelector('dialog.audio-ch-order-dialog')).toBeNull();
+  expect(document.getElementById('modalBg').classList.contains('show')).toBe(true);
+
+  sgRows[1].querySelector('.audio-sg-order-btn').click();
+  vi.runAllTimers();
+  subDlg = document.querySelector('dialog.audio-ch-order-dialog[open]');
+  expect(subDlg.querySelector('#audioChOrderBase').value).toBe('6'); // Ch 7
+  const swapClfeBtn = subDlg.querySelector('.audio-ch-preset-btn[data-preset-id="swap-clfe"]');
+  expect(swapClfeBtn.textContent).toContain('7 8 10 9 11 12');
+  swapClfeBtn.click();
+  expect(subDlg.querySelector('#audioChOrderInput').value).toBe('7 8 10 9 11 12');
+
+  // 測試逐喇叭下拉智慧互調：將第 5 格 (Ls=#11, index 10) 改選 #12 (index 11) 會與第 6 格自動對調，再按 ↑ 還原
+  const slotSel4 = subDlg.querySelector('.audio-ch-slot-select[data-slot="4"]');
+  slotSel4.value = '11';
+  slotSel4.dispatchEvent(new Event('change'));
+  expect(subDlg.querySelector('#audioChOrderInput').value).toBe('7 8 10 9 12 11');
+  subDlg.querySelector('.audio-ch-slot-up[data-slot="5"]').click();
+  expect(subDlg.querySelector('#audioChOrderInput').value).toBe('7 8 10 9 11 12');
+
+  subDlg.querySelector('[data-ch-apply]').click();
+  vi.runAllTimers();
+
+  sgRows = [...document.querySelectorAll('.audio-src-grp-table tbody tr[data-sg-index]')];
+  expect(sgRows[1].querySelector('.audio-sg-start').selectedOptions[0].textContent).toBe('Ch 7,8,10,9,11,12');
+
+  // 檢查步驟 2 逐聲道標籤已正確反映重排後的喇叭位置（Ch 3=Ls, Ch 5=C, Ch 9=LFE, Ch 10=C）
+  const chTags = [...document.querySelectorAll('.audio-route-table tbody tr')].map(
+    tr => tr.querySelector('.audio-route-ch-grp-tag')?.textContent || ''
+  );
+  expect(chTags.slice(0, 6)).toEqual([
+    '5.1FM-國語 · L',
+    '5.1FM-國語 · R',
+    '5.1FM-國語 · Ls',
+    '5.1FM-國語 · Rs',
+    '5.1FM-國語 · C',
+    '5.1FM-國語 · LFE',
+  ]);
+  expect(chTags.slice(6, 12)).toEqual([
+    '5.1ME · L',
+    '5.1ME · R',
+    '5.1ME · LFE',
+    '5.1ME · C',
+    '5.1ME · Ls',
+    '5.1ME · Rs',
+  ]);
+
+  // 儲存配線後驗證實際路由至 A1–A12 的精確對應（即使第一組改回未指定語言，也不得被同檔第二組 5.1ME 的 M&E 語言污染）
+  act('儲存配線');
+  const buses = State.audioProject.buses;
+  expect(buses).toHaveLength(12);
+  expect(State.audioProject.exportLayout.streams.map(s => [s.name, s.role, s.language || ''])).toEqual([
+    ['5.1FM-國語', '5.1FM', 'cmn'],
+    ['5.1ME', '5.1ME', 'zxx'],
+  ]);
+  const routedBusIndices = State.audioProject.sourceMaps.master12.channels.map(
+    r => buses.findIndex(b => b.id === r.busIds[0]) + 1
+  );
+  // Ch1->A1(L), Ch2->A2(R), Ch3->A5(Ls), Ch4->A6(Rs), Ch5->A3(C), Ch6->A4(LFE)
+  // Ch7->A7(L), Ch8->A8(R), Ch9->A10(LFE), Ch10->A9(C), Ch11->A11(Ls), Ch12->A12(Rs)
+  expect(routedBusIndices).toEqual([1, 2, 5, 6, 3, 4, 7, 8, 10, 9, 11, 12]);
+
+  // 開啟主專案音軌設定時，應精確識別並顯示 Ch 1,2,5,6,3,4 與 Ch 7,8,10,9,11,12
+  AudioRouting.openOutputSettings();
+  vi.runAllTimers();
+  const srcSelects = [...document.querySelectorAll('.audio-output-source-group')];
+  expect(srcSelects).toHaveLength(2);
+  expect(srcSelects[0].selectedOptions[0].textContent).toContain('5.1FM-國語 (Ch 1,2,5,6,3,4)');
+  expect(srcSelects[1].selectedOptions[0].textContent).toContain('5.1ME (Ch 7,8,10,9,11,12)');
+  act('取消');
+
+  // 若將第一組改回「未指定語言」並於多來源專案（source-scoped）儲存，5.1FM 不得被同檔 5.1ME 的 zxx 污染成 5.1ME
+  ensureAudioSourceMap('ext-wav', [{ sourceStream: 0, sourceChannel: 0 }], 1, State.audioProject);
+  const extraBusId = 'bus-ext-1';
+  State.audioProject.buses.push({ id: extraBusId, name: 'A13', volume: 1 });
+  State.audioProject.sourceMaps['ext-wav'].channels[0].busIds = [extraBusId];
+  State.audioProject.sourceMaps['ext-wav'].channels[0].enabled = true;
+
+  AudioRouting.openForClip('master-12');
+  vi.runAllTimers();
+  const row0LangReset = document.querySelectorAll('.audio-src-grp-table tbody tr[data-sg-index]')[0].querySelector('.audio-sg-lang');
+  row0LangReset.value = '';
+  row0LangReset.dispatchEvent(new Event('change'));
+  vi.runAllTimers();
+  act('儲存配線');
+  expect(State.audioProject.exportLayout.streams.map(s => [s.name, s.role, s.language || ''])).toEqual([
+    ['5.1FM', '5.1FM', ''],
+    ['5.1ME', '5.1ME', 'zxx'],
+  ]);
 });

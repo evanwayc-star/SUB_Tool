@@ -462,5 +462,40 @@ describe('素材音訊編組配置（先編輯素材 1-6 = 5.1FM-國語、7-8 = 
     expect(reloaded.sourceMaps['clip-cmn'].groups).toHaveLength(2);
     expect(reloaded.sourceMaps['clip-yue'].groups[0].language).toBe('yue');
   });
+
+  it('匯出交付預設將 M&E 排除為不勾選，純 M&E 專屬序列則保留 M&E，且 WAV 預設匯出同步排除未勾選的 M&E 聲道', async () => {
+    const { isMeAudioGroup, defaultDeliveryAudioStreams } = audioGroups;
+    const { createDeliveryAudioSpec, composeDeliveryAudioPlan } = await import('../src/export-job-engine.js');
+
+    const mixedStreams = [
+      { id: 's-eng-20', role: '2.0FM', language: 'eng', layout: 'stereo', name: '2.0FM-英語', busIds: ['b1', 'b2'] },
+      { id: 's-me-20', role: '2.0ME', language: 'zxx', layout: 'stereo', name: '2.0ME', busIds: ['b3', 'b4'] },
+      { id: 's-legacy-me', layout: 'stereo', name: '2.0-ME', busIds: ['b5', 'b6'] },
+      { id: 's-cmn-51', role: '5.1FM', language: 'cmn', layout: '5.1', name: '5.1FM-國語', busIds: ['b7', 'b8', 'b9', 'b10', 'b11', 'b12'] },
+    ];
+    expect(mixedStreams.map(isMeAudioGroup)).toEqual([false, true, true, false]);
+    expect(defaultDeliveryAudioStreams(mixedStreams).map(s => s.id)).toEqual(['s-eng-20', 's-cmn-51']);
+
+    // 純 M&E 獨立序列不清空，確保該序列仍可匯出 M&E
+    const meOnly = [
+      { id: 's-me-20', role: '2.0ME', language: 'zxx', layout: 'stereo', name: '2.0ME', busIds: ['b1', 'b2'] },
+      { id: 's-me-51', role: '5.1ME', language: 'zxx', layout: '5.1', name: '5.1ME', busIds: ['b3', 'b4', 'b5', 'b6', 'b7', 'b8'] },
+    ];
+    expect(defaultDeliveryAudioStreams(meOnly).map(s => s.id)).toEqual(['s-me-20', 's-me-51']);
+
+    // WAV 預設交付合成時同步排除未勾選的 M&E bus
+    const project = {
+      buses: Array.from({ length: 12 }, (_, i) => ({ id: `b${i + 1}`, name: `A${i + 1}`, volume: 1 })),
+      exportLayout: { streams: mixedStreams },
+    };
+    const defaultSpec = createDeliveryAudioSpec(project, {});
+    expect(defaultSpec.streams.map(s => s.id)).toEqual(['s-eng-20', 's-cmn-51']);
+    const compiled = {
+      buses: project.buses.map(b => ({ id: b.id, inputs: [{ file: 'C:/m.mov' }] })),
+      streams: mixedStreams,
+    };
+    const wavPlan = composeDeliveryAudioPlan(compiled, { format: 'wav', audioPlan: { streams: defaultSpec.streams } });
+    expect(wavPlan.buses.map(b => b.id)).toEqual(['b1', 'b2', 'b7', 'b8', 'b9', 'b10', 'b11', 'b12']);
+  });
 });
 

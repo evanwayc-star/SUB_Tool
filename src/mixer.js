@@ -236,8 +236,6 @@ function renderAudioTracks(){
   list.innerHTML='';
   const buses=projectBuses();
   const hint=$('atHint');
-  const countInput=$('projectAudioTracksCount');
-  if(countInput && document.activeElement !== countInput) countInput.value = buses.length;
   const panel=Media.audioPanelState?.() || {};
   const panelVisible=!!(panel.notice || panel.extraction);
   if(hint){

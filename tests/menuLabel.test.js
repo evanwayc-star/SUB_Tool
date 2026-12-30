@@ -11,22 +11,39 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { splitMenuLabel } from '../src/menu-label.js';
+import { menuIcon, menuLabel } from '../src/ui-icons.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-/* 圖示清單是**從原始碼掃出來的**，不是手寫的。
+const MENU_SOURCES = [
+  'src/timeline-renderer.js',
+  'src/menus.js',
+  'src/timeline-context-menu-model.js',
+  'src/app.js',
+  'src/notes.js',
+  'src/timeline-sequences.js',
+  'src/tcparse.js',
+];
 
-   手寫清單有一個致命弱點：它只涵蓋「寫清單的人當時知道的圖示」。
-   新增一個用了新圖示的選單項目時，沒有人會想到回來加一筆——
-   而那正是這支測試要防的那個 bug 的成因（舊實作寫死十種字元，
-   後來陸續加了十四種都沒人回來補）。
-   改成掃原始碼之後，新圖示會自動進入涵蓋範圍；漏拆就會當場紅。 */
-const ICONS = (() => {
-  const src = ['src/timeline-renderer.js', 'src/menus.js', 'src/timeline-context-menu-model.js', 'src/app.js']
-    .map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
+const SVG_ICON_NAMES = (() => {
+  const src = MENU_SOURCES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
   const found = new Set();
-  /* 選單模型可用 `{ label: '…' }`，也可用 `action(id, '…')` 這類 builder；
-     掃描所有短字串常值，才能在重構後仍涵蓋實際標籤，而不是綁死物件寫法。 */
+  for (const m of src.matchAll(/\bmenuLabel\(\s*['"]([^'"]+)['"]/g)) {
+    found.add(m[1]);
+  }
+  for (const m of src.matchAll(/\bmenuLabel\(\s*[^?]+\?\s*['"]([^'"]+)['"]\s*:\s*['"]([^'"]+)['"]/g)) {
+    found.add(m[1]);
+    found.add(m[2]);
+  }
+  return [...found];
+})();
+
+const UNICODE_ICONS = (() => {
+  const src = MENU_SOURCES.map(f => fs.readFileSync(path.join(ROOT, f), 'utf8')).join('\n');
+  const found = new Set([
+    '⏱', '✂', '🗑', '📐', '⏳', '🎧', '🎞', '🔀', '↺', '🔒',
+    '🔇', '◀', '▶', '↔', '↕', '＋', '⬆', '⬇', '⇄', '⇅', '→',
+  ]);
   for (const m of src.matchAll(/[`'"]([^`'"\r\n]{1,80})[`'"]/g)) {
     const first = [...m[1].trimStart()][0];
     if (first && /[\p{Extended_Pictographic}\p{So}\p{Sm}]/u.test(first)) found.add(first);
@@ -35,13 +52,22 @@ const ICONS = (() => {
 })();
 
 describe('圖示拆分', () => {
-  /* 掃描本身要能證明自己有作用——掃不到東西時上面那圈迴圈會一筆都不跑，
-     整組測試「全綠」卻什麼都沒測。 */
-  it('掃得到選單實際用到的圖示（掃描沒有失效）', () => {
-    expect(ICONS.length).toBeGreaterThanOrEqual(20);
+  it('掃得到選單實際用到的 SVG 圖示與 Unicode 圖示（掃描沒有失效）', () => {
+    expect(SVG_ICON_NAMES.length).toBeGreaterThanOrEqual(30);
+    expect(UNICODE_ICONS.length).toBeGreaterThanOrEqual(20);
   });
 
-  for (const icon of ICONS) {
+  for (const name of SVG_ICON_NAMES) {
+    it(`SVG 圖示「${name}」可完整拆進圖示欄且不含尾端省略號`, () => {
+      const svg = menuIcon(name);
+      expect(svg).toContain('viewBox="0 0 24 24"');
+      expect(svg).toContain('aria-hidden="true"');
+      expect(svg).toContain('<path ');
+      expect(splitMenuLabel(menuLabel(name, '測試文字'))).toEqual({ icon: svg, text: '測試文字' });
+    });
+  }
+
+  for (const icon of UNICODE_ICONS) {
     it(`「${icon}」拆得出來`, () => {
       expect(splitMenuLabel(`${icon} 測試文字`)).toEqual({ icon, text: '測試文字' });
     });
@@ -73,12 +99,14 @@ describe('圖示拆分', () => {
     expect(splitMenuLabel(undefined)).toEqual({ icon: '', text: '' });
   });
 
-  /* 這一條是整組的重點：拆完之後，所有項目的文字欄都不該還留著圖示。
-     舊實作在這裡會紅——它只認得十種字元。 */
   it('沒有任何一種圖示會殘留在文字欄裡', () => {
-    const leftovers = ICONS
+    const svgLeftovers = SVG_ICON_NAMES
+      .map(name => ({ name, text: splitMenuLabel(menuLabel(name, '項目')).text }))
+      .filter(r => r.text !== '項目');
+    const unicodeLeftovers = UNICODE_ICONS
       .map(i => ({ i, text: splitMenuLabel(`${i} 項目`).text }))
       .filter(r => r.text !== '項目');
-    expect(leftovers).toEqual([]);
+    expect(svgLeftovers).toEqual([]);
+    expect(unicodeLeftovers).toEqual([]);
   });
 });

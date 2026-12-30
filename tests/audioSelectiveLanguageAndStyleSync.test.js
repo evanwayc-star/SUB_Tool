@@ -1614,7 +1614,7 @@ describe('輸出語言多選與拖曳排序、音量表 Ctrl 多選提示與無�
     vi.runAllTimers();
   }
 
-  it('輸出檔案音軌設定支援多選勾選語言、拖曳與方向鍵調整語言輸出順序，且禁止取消最後一個語言', () => {
+  it('輸出檔案音軌設定將 M&E 預設為不勾選，並支援使用者手動勾選 M&E、多選語言、拖曳與方向鍵調整輸出順序且禁止取消最後一個語言', () => {
     setupThreeLanguageProject();
     const spec = createDeliveryAudioSpec(State.audioProject, {});
     const onBack = vi.fn();
@@ -1632,6 +1632,19 @@ describe('輸出語言多選與拖曳排序、音量表 Ctrl 多選提示與無�
     const readStreamIds = () => [...document.querySelectorAll('.audio-output-table tbody tr[data-stream-id]')]
       .map(tr => tr.dataset.streamId);
 
+    // M&E (lang:zxx) 預設為不勾選（未輸出），只勾選語音語言（英語、國語）
+    expect(readChips()).toEqual([
+      { key: 'lang:eng', checked: true, rank: '1', meta: '3組 · 10軌' },
+      { key: 'lang:cmn', checked: true, rank: '2', meta: '1組 · 2軌' },
+      { key: 'lang:zxx', checked: false, rank: '—', meta: '2組 · 8軌' },
+    ]);
+    expect(readStreamIds()).toEqual(['eng-20-a', 'eng-20-b', 'eng-51', 'cmn-20']);
+
+    // 使用者有需要時可手動勾選「M&E」加入輸出
+    const meChkOn = document.querySelector('.audio-lang-order-chk[data-lang-key="lang:zxx"]');
+    meChkOn.checked = true;
+    meChkOn.dispatchEvent(new Event('change', { bubbles: true }));
+    vi.runAllTimers();
     expect(readChips()).toEqual([
       { key: 'lang:eng', checked: true, rank: '1', meta: '3組 · 10軌' },
       { key: 'lang:cmn', checked: true, rank: '2', meta: '1組 · 2軌' },
@@ -1723,10 +1736,18 @@ describe('輸出語言多選與拖曳排序、音量表 Ctrl 多選提示與無�
     AudioRouting.openDeliveryOutputSettings(spec, onBack, { deliveryFormat: 'prores' });
     vi.runAllTimers();
 
-    // 初始總計：6 組 · 20 軌（英語 3組·10軌、國語 1組·2軌、M&E 2組·8軌）
-    expect(document.getElementById('audioLiveTotalReadout')?.textContent).toBe('6 組 · 20 軌');
+    // 初始總計：M&E 預設不勾選，僅含英語 3組·10軌 + 國語 1組·2軌 = 4 組 · 12 軌
+    expect(document.getElementById('audioLiveTotalReadout')?.textContent).toBe('4 組 · 12 軌');
+    expect(document.querySelector('.audio-lang-order-chk[data-lang-key="lang:zxx"]')?.checked).toBe(false);
     // 輸出設定不再顯示固定配置範本區塊
     expect(document.querySelector('.audio-output-presets')).toBeNull();
+
+    // 使用者手動勾選 M&E 後，總計變為 6 組 · 20 軌
+    const meChk = document.querySelector('.audio-lang-order-chk[data-lang-key="lang:zxx"]');
+    meChk.checked = true;
+    meChk.dispatchEvent(new Event('change', { bubbles: true }));
+    vi.runAllTimers();
+    expect(document.getElementById('audioLiveTotalReadout')?.textContent).toBe('6 組 · 20 軌');
 
     // 1. 在下方明細表直接點「−」移除 eng-51 (6軌) 與 eng-20-b (2軌) → 上方「本次輸出」與「英語」卡片軌數 0ms 即時連動減少！
     const removeRowById = id => {

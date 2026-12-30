@@ -39,9 +39,14 @@ const {
   inferSourceGroupsFromMap,
   buildSourceGroupsFromPreset,
   sourceChannelGroupLabel,
+  isContiguousChannelIndices,
+  formatSourceChannelRangeLabel,
+  parseChannelSequenceInput,
+  channelOrderPresetsForLayout,
   audioLanguageGroupMeta,
   groupAudioItemsByLanguage,
   shouldGroupAudioByLanguage,
+  defaultDeliveryAudioStreams,
   formatDistinctiveSourceName,
 } = audioGroups;
 
@@ -162,20 +167,35 @@ function updateViews(){
 }
 let activeProjectEditor=null;
 let activeRoutingModal=null;
+let activeChannelOrderDialog=null;
+let pendingRoutingModalRerender=false;
+
+function closeChannelOrderDialog(){
+  pendingRoutingModalRerender=false;
+  const cur=activeChannelOrderDialog;
+  if(!cur) return;
+  activeChannelOrderDialog=null;
+  cur({ willRerender: true });
+}
 on('audio:sourceRegistered',({project,sourceId,channels,options})=>{
   if(State.audioProject===project && activeProjectEditor?.isActive()){
     const modal=activeRoutingModal;
     activeProjectEditor.registerSource(sourceId,channels,options,project);
-    if(activeRoutingModal===modal && modal?.session?.isCurrent()) modal.rerender?.();
+    if(activeRoutingModal===modal && modal?.session?.isCurrent()){
+      if(activeChannelOrderDialog) pendingRoutingModalRerender=true;
+      else modal.rerender?.();
+    }
   }
 });
 
 function openRoutingModal(editor,title,html,buttons,opts={}){
   const {rerender,onUserDismiss,...modalOptions}=opts;
+  closeChannelOrderDialog();
   activeRoutingModal?.session?.close?.({committed:true});
   const owner={editor,session:null,rerender};
   const owns=()=>activeRoutingModal===owner&&(owner.session?.isCurrent?.()??true);
   const cleanup=()=>{
+    closeChannelOrderDialog();
     if(activeRoutingModal===owner) activeRoutingModal=null;
     editor.dismiss();
   };
@@ -425,12 +445,29 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, {
       isEnabled && hasOtherRoutedSources && !manualTargetAssigned && otherUsedBusIds
       && mappedBusIds.some(id => otherUsedBusIds.has(id))
     );
+    const mappedBusIndices = mappedBusIds
+      .map(id => buses.findIndex(b => String(b.id) === id))
+      .filter(i => i >= 0);
+    const uniqueSortedBusIdxs = [...new Set(mappedBusIndices)].sort((a, b) => a - b);
+    let currentSpanLabel = '';
+    if (currentMapped.length === width && width > 0) {
+      if (isContiguousChannelIndices(mappedBusIndices, width)) {
+        currentSpanLabel = width === 1 ? currentMapped[0] : `${currentMapped[0]}–${currentMapped.at(-1)}`;
+      } else if (uniqueSortedBusIdxs.length === width && isContiguousChannelIndices(uniqueSortedBusIdxs, width)) {
+        const baseSpan = width === 1
+          ? `A${uniqueSortedBusIdxs[0] + 1}`
+          : `A${uniqueSortedBusIdxs[0] + 1}–A${uniqueSortedBusIdxs.at(-1) + 1}`;
+        currentSpanLabel = `${baseSpan}（儲存時更新順序）`;
+      } else {
+        currentSpanLabel = currentMapped.join(',');
+      }
+    }
     const currentLabel = !isEnabled && !currentMapped.length
       ? '暫不配置（不輸出）'
-      : currentMapped.length === width && width > 0
+      : currentSpanLabel
         ? (collidesWithOther
-          ? `目前：${currentMapped[0]}${width > 1 ? `–${currentMapped.at(-1)}` : ''}（儲存時獨立建軌）`
-          : `目前：${currentMapped[0]}${width > 1 ? `–${currentMapped.at(-1)}` : ''}`)
+          ? `目前：${currentSpanLabel}（儲存時獨立建軌）`
+          : `目前：${currentSpanLabel}`)
         : currentMapped.length
           ? '部分已配線'
           : (autoSyncOnSave && isEnabled ? `儲存時自動建軌（${width} 軌）` : '選擇對應專案音軌…');
@@ -529,14 +566,33 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, {
     ? groups.map((g, gIdx) => {
       const width = layoutWidth(g.layout);
       const isEnabled = g.enabled !== false;
-      const startIdx = Math.max(0, routeIndexForCoord(routes, g.channels?.[0]));
+      const chIndices = [];
+      const seenRouteIdx = new Set();
+      for (const ch of (g.channels || [])) {
+        const rIdx = routeIndexForCoord(routes, ch);
+        if (rIdx >= 0 && !seenRouteIdx.has(rIdx)) {
+          seenRouteIdx.add(rIdx);
+          chIndices.push(rIdx);
+        }
+      }
+      const isContiguous = isContiguousChannelIndices(chIndices, width);
+      const isCustomOrder = chIndices.length === width && !isContiguous;
+      const startIdx = Math.max(0, chIndices[0] ?? 0);
       const endIdx = Math.min(totalCh - 1, startIdx + width - 1);
       const maxStart = Math.max(0, totalCh - width);
-      const startOpts = Array.from({ length: maxStart + 1 }, (_, i) => {
+      const customRangeLabel = isCustomOrder
+        ? formatSourceChannelRangeLabel(chIndices.map(i => i + 1))
+        : '';
+      const contiguousOpts = Array.from({ length: maxStart + 1 }, (_, i) => {
         const lbl = width === 1 ? `Ch ${i + 1}` : `Ch ${i + 1}–${i + width}`;
-        return `<option value="${i}"${i === startIdx ? ' selected' : ''}>${lbl}</option>`;
+        const selected = !isCustomOrder && i === startIdx;
+        return `<option value="${i}"${selected ? ' selected' : ''}>${lbl}</option>`;
       }).join('');
-      const rangeInsufficient = startIdx + width > totalCh;
+      const canCustomizeOrder = width >= 2 && totalCh >= width;
+      const startOpts = (isCustomOrder ? `<option value="custom" selected>${escapeHTML(customRangeLabel)}</option>` : '')
+        + contiguousOpts
+        + (canCustomizeOrder ? '<option value="__custom_order__">自訂順序／非連續…</option>' : '');
+      const rangeInsufficient = isCustomOrder ? false : (startIdx + width > totalCh);
       const roleOpts = AUDIO_GROUP_ROLES.map(r =>
         `<option value="${r.role}"${r.role === g.role ? ' selected' : ''}>${escapeHTML(r.label)}</option>`
       ).join('');
@@ -554,14 +610,22 @@ function sourceGroupConfigHtml(sourceMap, routes, buses, projectStreams, {
               <option value="sideFirst"${g.channelOrder === 'sideFirst' ? ' selected' : ''}>側環繞先</option>
             </select>`
           : '';
-      return `<tr data-sg-index="${gIdx}" data-sg-id="${escapeHTML(g.id)}" class="${isEnabled ? '' : 'is-skipped'}">
+      const prevSelectVal = isCustomOrder ? 'custom' : String(startIdx);
+      const orderBtnTitle = isCustomOrder
+        ? `目前自訂順序：${customRangeLabel}（點擊調整聲道對應）`
+        : '自訂非連續或不按順序的素材聲道對應（例：1 2 5 6 3 4、7 8 10 9 11 12）';
+      return `<tr data-sg-index="${gIdx}" data-sg-id="${escapeHTML(g.id)}" data-ch-indices="${chIndices.join(',')}" class="${isEnabled ? '' : 'is-skipped'}">
         <td class="audio-sg-enable-cell">
           <input type="checkbox" class="audio-sg-enable" aria-label="配置素材群組 ${gIdx + 1}（${escapeHTML(g.name || g.role)}）" title="${isEnabled ? '已勾選：會配置至專案音軌（取消勾選改為暫不配置）' : '暫不配置：保留此組定義但先不建立與輸出音軌'}"${isEnabled ? ' checked' : ''}>
         </td>
         <td>
           <div class="audio-sg-range-cell">
-            <select class="audio-sg-start" aria-label="素材群組 ${gIdx + 1} 聲道範圍">${startOpts}</select>
-            ${rangeInsufficient ? `<span class="audio-sg-warn" title="素材剩餘聲道不足 ${width} 軌">不足 ${width} 軌</span>` : `<span class="audio-sg-count">${endIdx - startIdx + 1} 軌</span>`}
+            <select class="audio-sg-start${isCustomOrder ? ' is-custom' : ''}" data-prev-value="${escapeHTML(prevSelectVal)}" aria-label="素材群組 ${gIdx + 1} 聲道範圍" title="${isCustomOrder ? escapeHTML(`自訂聲道順序：${customRangeLabel}`) : ''}">${startOpts}</select>
+            ${rangeInsufficient
+              ? `<span class="audio-sg-warn" title="素材剩餘聲道不足 ${width} 軌">不足 ${width} 軌</span>`
+              : canCustomizeOrder
+                ? `<button type="button" class="mini audio-sg-order-btn${isCustomOrder ? ' is-custom' : ''}" aria-label="設定素材群組 ${gIdx + 1} 聲道順序" title="${escapeHTML(orderBtnTitle)}">排序</button>`
+                : `<span class="audio-sg-count">${endIdx - startIdx + 1} 軌</span>`}
           </div>
         </td>
         <td>
@@ -616,9 +680,24 @@ function readSourceGroupsFromDialog(routes, existingGroups) {
     const language = !rawLang && role.endsWith('ME') && prev.language === 'zxx' ? 'zxx' : rawLang;
     const channelOrder = row.querySelector('.audio-sg-chorder')?.value || (layout === '7.1' ? (prev.channelOrder || 'smpte') : 'smpte');
     const name = (row.querySelector('.audio-sg-name')?.value || '').trim() || defaultAudioGroupName({ role, layout, language });
-    const startIdx = Math.max(0, Math.min(Math.max(0, routes.length - 1), parseInt(row.querySelector('.audio-sg-start')?.value || '0', 10) || 0));
+    const startVal = row.querySelector('.audio-sg-start')?.value || '0';
     const width = layoutWidth(layout);
-    const slice = routes.slice(startIdx, startIdx + width).map(r => ({ sourceStream: r.sourceStream, sourceChannel: r.sourceChannel }));
+    const customIndices = [...new Set(
+      String(row.dataset.chIndices || '')
+        .split(',')
+        .filter(s => s !== '')
+        .map(Number)
+        .filter(n => Number.isInteger(n) && n >= 0 && n < routes.length)
+    )];
+    let slice;
+    if ((startVal === 'custom' || startVal === '__custom_order__') && customIndices.length === width) {
+      slice = customIndices.map(i => ({ sourceStream: routes[i].sourceStream, sourceChannel: routes[i].sourceChannel }));
+    } else {
+      const parsedStart = parseInt(startVal, 10);
+      const rawStart = Number.isInteger(parsedStart) ? parsedStart : (customIndices[0] ?? 0);
+      const startIdx = Math.max(0, Math.min(Math.max(0, routes.length - 1), rawStart));
+      slice = routes.slice(startIdx, startIdx + width).map(r => ({ sourceStream: r.sourceStream, sourceChannel: r.sourceChannel }));
+    }
     if (!slice.length) return;
     out.push({
       id,
@@ -1050,7 +1129,381 @@ function openForRoutingSource(source, editor=null, uiState=null){
         rerender();
       });
     });
-    document.querySelectorAll('.audio-sg-start,.audio-sg-layout,.audio-sg-chorder').forEach(sel=>{
+    const openChannelOrderModalForRow = (groupIdx) => {
+      if (!modalSession.isCurrent() || !editor.isActive()) return;
+      commitSourceGroupsFromDom({ rebuild: false });
+      const curP = editor.current();
+      const curMap = curP.sourceMaps?.[sourceId];
+      const curRoutes = curMap?.channels || [];
+      const curGroups = currentInferredGroups();
+      const grp = curGroups[groupIdx];
+      if (!grp || !curRoutes.length) return;
+      const width = layoutWidth(grp.layout);
+      if (width < 2 || curRoutes.length < width) return;
+
+      closeChannelOrderDialog();
+      emit('contextmenu:dismiss');
+
+      const curOtherBusIds = new Set();
+      for (const [otherKey, otherMap] of Object.entries(curP.sourceMaps || {})) {
+        if (otherKey === sourceId) continue;
+        for (const r of otherMap?.channels || []) {
+          if (r?.enabled === false) continue;
+          for (const bid of r?.busIds || []) curOtherBusIds.add(String(bid));
+        }
+      }
+
+      const usedByOtherGroups = new Map();
+      curGroups.forEach((other, otherIdx) => {
+        if (otherIdx === groupIdx || other.enabled === false) return;
+        const otherTitle = other.name || defaultAudioGroupName(other);
+        for (const ch of (other.channels || [])) {
+          const rIdx = routeIndexForCoord(curRoutes, ch);
+          if (rIdx < 0) continue;
+          if (!usedByOtherGroups.has(rIdx)) usedByOtherGroups.set(rIdx, []);
+          usedByOtherGroups.get(rIdx).push(otherTitle);
+        }
+      });
+
+      const initialIndices = [];
+      const seenInit = new Set();
+      for (const ch of (grp.channels || [])) {
+        const rIdx = routeIndexForCoord(curRoutes, ch);
+        if (rIdx >= 0 && !seenInit.has(rIdx)) {
+          seenInit.add(rIdx);
+          initialIndices.push(rIdx);
+        }
+      }
+      for (let i = 0; initialIndices.length < width && i < curRoutes.length; i++) {
+        if (!seenInit.has(i)) {
+          seenInit.add(i);
+          initialIndices.push(i);
+        }
+      }
+
+      let slotIndices = initialIndices.slice(0, width);
+      let inputValid = true;
+      let lastError = '';
+
+      const fullSpeakers = uiChannelLabels(grp.layout, grp.channelOrder, { short: false });
+      const shortSpeakers = uiChannelLabels(grp.layout, grp.channelOrder, { short: true });
+      const presets = channelOrderPresetsForLayout(grp.layout, grp.channelOrder);
+      const maxBase = Math.max(0, curRoutes.length - width);
+      let currentBase = Math.min(maxBase, Math.max(0, Math.min(...slotIndices)));
+
+      const groupTitle = grp.name || defaultAudioGroupName(grp);
+      const baseOptsHtml = Array.from({ length: maxBase + 1 }, (_, i) =>
+        `<option value="${i}"${i === currentBase ? ' selected' : ''}>Ch ${i + 1}</option>`
+      ).join('');
+      const presetsHtml = presets.length
+        ? `<div class="audio-ch-order-presets-box">
+            <div class="audio-ch-order-presets-head">
+              <span class="dlg-label">常見母帶排列一鍵套用</span>
+              ${maxBase > 0
+                ? `<label class="audio-ch-order-base-lbl">起始聲道
+                    <select id="audioChOrderBase" aria-label="常見排列起始聲道">${baseOptsHtml}</select>
+                  </label>`
+                : ''}
+            </div>
+            <div class="audio-ch-order-presets-row">
+              ${presets.map(pr => `<button type="button" class="mini audio-ch-preset-btn" data-preset-id="${escapeHTML(pr.id)}" title="${escapeHTML(pr.hint || pr.label)}">${escapeHTML(pr.label)}</button>`).join('')}
+            </div>
+          </div>`
+        : '';
+
+      const slotRowsHtml = Array.from({ length: width }, (_, slotIdx) => {
+        const spFull = fullSpeakers[slotIdx] || shortSpeakers[slotIdx] || `聲道 ${slotIdx + 1}`;
+        const spShort = shortSpeakers[slotIdx] || `Ch${slotIdx + 1}`;
+        const chOpts = curRoutes.map((route, rIdx) => {
+          const otherUsers = usedByOtherGroups.get(rIdx);
+          const suffix = otherUsers?.length ? `（${otherUsers.join('、')}）` : '';
+          return `<option value="${rIdx}"${rIdx === slotIndices[slotIdx] ? ' selected' : ''}>#${rIdx + 1} · ${escapeHTML(displaySource(route) + suffix)}</option>`;
+        }).join('');
+        return `<div class="audio-ch-slot-row" data-slot-row="${slotIdx}">
+          <span class="audio-ch-slot-num">${slotIdx + 1}</span>
+          <span class="audio-ch-slot-speaker">${escapeHTML(spFull)}</span>
+          <span class="audio-ch-slot-arrow" aria-hidden="true">←</span>
+          <select class="audio-ch-slot-select" data-slot="${slotIdx}" aria-label="${escapeHTML(spFull)} 對應素材聲道">${chOpts}</select>
+          <div class="audio-ch-slot-move">
+            <button type="button" class="mini audio-ch-slot-up" data-slot="${slotIdx}" aria-label="將 ${escapeHTML(spShort)} 的素材聲道上移對調" title="與上一列對調素材聲道"${slotIdx === 0 ? ' disabled' : ''}>↑</button>
+            <button type="button" class="mini audio-ch-slot-down" data-slot="${slotIdx}" aria-label="將 ${escapeHTML(spShort)} 的素材聲道下移對調" title="與下一列對調素材聲道"${slotIdx === width - 1 ? ' disabled' : ''}>↓</button>
+          </div>
+        </div>`;
+      }).join('');
+
+      const dialog = document.createElement('dialog');
+      dialog.className = 'modal audio-ch-order-dialog';
+      dialog.setAttribute('data-top-dialog', '');
+      dialog.setAttribute('closedby', 'any');
+      dialog.setAttribute('aria-labelledby', 'audioChOrderTitle');
+      dialog.innerHTML = `<div class="mhead">
+          <h2 id="audioChOrderTitle">設定聲道順序 · ${escapeHTML(groupTitle)}</h2>
+          <button type="button" class="icon-btn audio-ch-order-close" aria-label="關閉">✕</button>
+        </div>
+        <div class="mbody">
+          <div class="audio-ch-order-stack">
+            <div class="audio-ch-order-meta">
+              <b class="audio-ch-order-src">${escapeHTML(sourceName || '音訊素材')}</b>
+              <span class="audio-ch-order-target">目標喇叭順序（${width} 軌）：<b>${escapeHTML(shortSpeakers.join(' · '))}</b></span>
+            </div>
+            <div class="audio-ch-order-seq-box">
+              <label class="dlg-label" for="audioChOrderInput">快速輸入素材聲道序號（依 ${escapeHTML(shortSpeakers.join(', '))} 順序，空白或逗號分隔）</label>
+              <input type="text" id="audioChOrderInput" class="audio-ch-order-input" value="${escapeHTML(slotIndices.map(i => i + 1).join(' '))}" placeholder="例：1 2 5 6 3 4 或 7 8 10 9 11 12" autocomplete="off" spellcheck="false" autofocus>
+              <div id="audioChOrderStatus" class="audio-ch-order-status" role="status" aria-live="polite"></div>
+            </div>
+            ${presetsHtml}
+            <div class="audio-ch-slots-box">
+              <div class="dlg-label">逐聲道對應（選取本組其他喇叭已用的聲道會自動互調）</div>
+              <div class="audio-ch-slot-list">${slotRowsHtml}</div>
+            </div>
+          </div>
+        </div>
+        <div class="mfoot">
+          <button type="button" data-ch-cancel>取消</button>
+          <button type="button" class="primary" data-ch-apply data-enter-default="true">套用順序</button>
+        </div>`;
+      document.body.appendChild(dialog);
+
+      const seqInput = dialog.querySelector('#audioChOrderInput');
+      const statusEl = dialog.querySelector('#audioChOrderStatus');
+      const baseSelect = dialog.querySelector('#audioChOrderBase');
+      const applyBtn = dialog.querySelector('[data-ch-apply]');
+      const slotSelects = [...dialog.querySelectorAll('.audio-ch-slot-select')];
+      const presetBtns = [...dialog.querySelectorAll('.audio-ch-preset-btn')];
+
+      const matchingPresetAtBase = (base) =>
+        presets.find(pr => pr.offsets.length === width && pr.offsets.every((off, i) => slotIndices[i] === base + off)) || null;
+
+      const refreshOrderDialogUi = ({ syncText = true } = {}) => {
+        slotSelects.forEach((sel, idx) => {
+          sel.value = String(slotIndices[idx]);
+        });
+        presetBtns.forEach(btn => {
+          const pr = presets.find(item => item.id === btn.dataset.presetId);
+          if (!pr) return;
+          const baseTitle = pr.label.split(' (')[0];
+          const seqPreview = pr.offsets.map(off => currentBase + off + 1).join(' ');
+          btn.textContent = `${baseTitle} (${seqPreview})`;
+          const active = inputValid && pr.offsets.every((off, i) => slotIndices[i] === currentBase + off);
+          btn.classList.toggle('is-active', active);
+        });
+        if (syncText && seqInput) {
+          seqInput.value = slotIndices.map(i => i + 1).join(' ');
+        }
+        if (applyBtn) applyBtn.disabled = !inputValid;
+        if (!statusEl) return;
+        if (!inputValid) {
+          statusEl.className = 'audio-ch-order-status is-err';
+          statusEl.textContent = lastError || '聲道順序設定有誤';
+          return;
+        }
+        const rangeLabel = formatSourceChannelRangeLabel(slotIndices.map(i => i + 1));
+        const pairSummary = shortSpeakers.map((sp, i) => `${sp}←#${slotIndices[i] + 1}`).join(' · ');
+        const overlapNotes = slotIndices
+          .filter(rIdx => usedByOtherGroups.has(rIdx))
+          .map(rIdx => `#${rIdx + 1}`);
+        if (overlapNotes.length) {
+          statusEl.className = 'audio-ch-order-status is-warn';
+          statusEl.textContent = `${rangeLabel}（${pairSummary}） · 提示：${overlapNotes.join(', ')} 目前亦被其他啟用群組選用`;
+        } else {
+          statusEl.className = 'audio-ch-order-status is-ok';
+          statusEl.textContent = `${rangeLabel} · ${pairSummary}`;
+        }
+      };
+
+      let closed = false;
+      const teardown = ({ willRerender = false } = {}) => {
+        if (closed) return;
+        closed = true;
+        if (activeChannelOrderDialog === teardown) activeChannelOrderDialog = null;
+        const shouldFlushParent = !willRerender && pendingRoutingModalRerender;
+        pendingRoutingModalRerender = false;
+        if (typeof dialog.close === 'function' && dialog.open) dialog.close();
+        else dialog.removeAttribute('open');
+        dialog.remove();
+        emit('mpv:sync');
+        if (shouldFlushParent && modalSession.isCurrent() && editor.isActive()) {
+          rerender();
+        }
+      };
+      activeChannelOrderDialog = teardown;
+
+      const applyOrder = () => {
+        if (!inputValid || slotIndices.length !== width) return;
+        if (!modalSession.isCurrent() || !editor.isActive()) {
+          teardown();
+          return;
+        }
+        const freshP = editor.current();
+        const freshMap = freshP.sourceMaps?.[sourceId];
+        const freshRoutes = freshMap?.channels || [];
+        const freshGroups = currentInferredGroups();
+        const targetGrp = freshGroups[groupIdx];
+        if (!targetGrp || slotIndices.some(i => i < 0 || i >= freshRoutes.length)) {
+          teardown();
+          return;
+        }
+        const nextChannels = slotIndices.map(i => ({
+          sourceStream: freshRoutes[i].sourceStream,
+          sourceChannel: freshRoutes[i].sourceChannel,
+        }));
+
+        const busById = new Map(freshP.buses.map(b => [String(b.id), b]));
+        const prevMappedBusIds = (targetGrp.channels || []).map(ch => {
+          const r = freshRoutes.find(item => item.sourceStream === ch.sourceStream && item.sourceChannel === ch.sourceChannel);
+          return r && r.enabled !== false && Array.isArray(r.busIds) && r.busIds.length === 1 ? String(r.busIds[0]) : '';
+        }).filter(Boolean);
+        const canRewireInPlace = !state.manualStep2Edit
+          && targetGrp.enabled !== false
+          && prevMappedBusIds.length === width
+          && new Set(prevMappedBusIds).size === width
+          && prevMappedBusIds.every(bid => !curOtherBusIds.has(bid) && !busById.get(bid)?.locked)
+          && slotIndices.every(rIdx => !usedByOtherGroups.has(rIdx));
+
+        freshGroups[groupIdx] = {
+          ...targetGrp,
+          channels: nextChannels,
+        };
+        editor.setSourceGroups(sourceId, freshGroups);
+
+        if (canRewireInPlace) {
+          const nextCoordKeys = new Set(nextChannels.map(ch => `${ch.sourceStream}:${ch.sourceChannel}`));
+          const droppedOld = (targetGrp.channels || []).filter(ch => !nextCoordKeys.has(`${ch.sourceStream}:${ch.sourceChannel}`));
+          if (droppedOld.length) editor.assignGroupRoute(sourceId, droppedOld, []);
+          editor.assignGroupRoute(sourceId, nextChannels, prevMappedBusIds);
+        } else {
+          state.manualTargetAssigned = false;
+        }
+        state.groupsEdited = true;
+        state.clearedRoutes = false;
+        teardown({ willRerender: true });
+        rerender();
+      };
+
+      seqInput?.addEventListener('input', () => {
+        const parsed = parseChannelSequenceInput(seqInput.value, {
+          expectedCount: width,
+          maxChannel: curRoutes.length,
+        });
+        if (parsed.ok) {
+          slotIndices = parsed.indices;
+          inputValid = true;
+          lastError = '';
+          const minIdx = Math.min(...slotIndices);
+          if (minIdx <= maxBase) {
+            currentBase = minIdx;
+            if (baseSelect) baseSelect.value = String(currentBase);
+          }
+          refreshOrderDialogUi({ syncText: false });
+        } else {
+          inputValid = false;
+          lastError = parsed.error;
+          refreshOrderDialogUi({ syncText: false });
+        }
+      });
+
+      baseSelect?.addEventListener('change', () => {
+        const prevPreset = inputValid ? matchingPresetAtBase(currentBase) : null;
+        currentBase = Math.max(0, Math.min(maxBase, Number(baseSelect.value) || 0));
+        if (prevPreset) {
+          slotIndices = prevPreset.offsets.map(off => currentBase + off);
+          inputValid = true;
+          lastError = '';
+        }
+        refreshOrderDialogUi({ syncText: Boolean(prevPreset) });
+      });
+
+      presetBtns.forEach(btn => {
+        btn.addEventListener('click', () => {
+          const pr = presets.find(item => item.id === btn.dataset.presetId);
+          if (!pr) return;
+          slotIndices = pr.offsets.map(off => currentBase + off);
+          inputValid = true;
+          lastError = '';
+          refreshOrderDialogUi({ syncText: true });
+        });
+      });
+
+      slotSelects.forEach(sel => {
+        sel.addEventListener('change', () => {
+          const slot = Number(sel.dataset.slot);
+          const chosen = Number(sel.value);
+          if (!Number.isInteger(slot) || !Number.isInteger(chosen)) return;
+          const prevVal = slotIndices[slot];
+          const dupSlot = slotIndices.findIndex((v, idx) => idx !== slot && v === chosen);
+          if (dupSlot >= 0) slotIndices[dupSlot] = prevVal;
+          slotIndices[slot] = chosen;
+          inputValid = true;
+          lastError = '';
+          refreshOrderDialogUi({ syncText: true });
+        });
+      });
+
+      dialog.querySelectorAll('.audio-ch-slot-up, .audio-ch-slot-down').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const slot = Number(btn.dataset.slot);
+          const delta = btn.classList.contains('audio-ch-slot-up') ? -1 : 1;
+          const other = slot + delta;
+          if (slot < 0 || other < 0 || slot >= width || other >= width) return;
+          const tmp = slotIndices[slot];
+          slotIndices[slot] = slotIndices[other];
+          slotIndices[other] = tmp;
+          inputValid = true;
+          lastError = '';
+          refreshOrderDialogUi({ syncText: true });
+        });
+      });
+
+      dialog.querySelector('.audio-ch-order-close')?.addEventListener('click', teardown);
+      dialog.querySelector('[data-ch-cancel]')?.addEventListener('click', teardown);
+      applyBtn?.addEventListener('click', applyOrder);
+      dialog.addEventListener('cancel', e => { e.preventDefault(); teardown(); });
+      dialog.addEventListener('close', teardown);
+
+      if (!('closedBy' in HTMLDialogElement.prototype)) {
+        const isOutside = (ev) => {
+          const r = dialog.getBoundingClientRect();
+          if (!r.width || !r.height) return false;
+          return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+        };
+        let pressedOutside = false;
+        dialog.addEventListener('pointerdown', ev => { pressedOutside = ev.target === dialog && isOutside(ev); });
+        dialog.addEventListener('pointerup', ev => { if (pressedOutside && ev.target === dialog && isOutside(ev)) teardown(); });
+      }
+
+      refreshOrderDialogUi({ syncText: false });
+      if (typeof dialog.showModal === 'function') dialog.showModal();
+      else dialog.setAttribute('open', '');
+      emit('mpv:sync');
+      setTimeout(() => {
+        if (!closed && seqInput?.isConnected) {
+          seqInput.focus();
+          seqInput.select();
+        }
+      }, 0);
+    };
+
+    document.querySelectorAll('.audio-sg-order-btn').forEach(btn=>{
+      btn.addEventListener('click',()=>{
+        const tr=btn.closest('tr');
+        const idx=Number(tr?.dataset.sgIndex);
+        if(Number.isInteger(idx) && idx>=0) openChannelOrderModalForRow(idx);
+      });
+    });
+    document.querySelectorAll('.audio-sg-start').forEach(sel=>{
+      sel.addEventListener('change',()=>{
+        const tr=sel.closest('tr');
+        const idx=Number(tr?.dataset.sgIndex);
+        if(sel.value==='__custom_order__'){
+          sel.value=sel.dataset.prevValue||'0';
+          if(Number.isInteger(idx) && idx>=0) openChannelOrderModalForRow(idx);
+          return;
+        }
+        state.groupsEdited=true;
+        commitSourceGroupsFromDom({rebuild:true});
+      });
+    });
+    document.querySelectorAll('.audio-sg-layout,.audio-sg-chorder').forEach(sel=>{
       sel.addEventListener('change',()=>{ state.groupsEdited=true; commitSourceGroupsFromDom({rebuild:true}); });
     });
     document.querySelectorAll('.audio-sg-role').forEach(sel=>{
@@ -1385,11 +1838,9 @@ function collectProjectAudioSourceCatalog(p){
     if(inferred.length){
       items=inferred.map((g, gIdx)=>{
         const chIndices=(g.channels||[]).map(ch=>routeIndexForCoord(routes, ch)).filter(i=>i>=0);
-        const chRange=chIndices.length===1
-          ? `Ch ${chIndices[0]+1}`
-          : chIndices.length>1
-            ? `Ch ${chIndices[0]+1}–${chIndices.at(-1)+1}`
-            : `${layoutWidth(g.layout)}ch`;
+        const chRange=chIndices.length
+          ? formatSourceChannelRangeLabel(chIndices.map(i=>i+1))
+          : `${layoutWidth(g.layout)}ch`;
         return {
           sourceId:sid,
           sourceName:fullName,
@@ -2406,7 +2857,7 @@ function openOutputSettingsEditor(editor,onBack=null,{deliveryFormat=null,delive
         effectiveBaselineIds.clear();
         for(const s of projectDefaultStreams) if(s?.id!=null) effectiveBaselineIds.add(String(s.id));
         liveDeliveryOrder=[];
-        editor.setStreams(structuredClone(projectDefaultStreams));
+        editor.setStreams(structuredClone(defaultDeliveryAudioStreams(projectDefaultStreams)));
         reopen({langOrder:null});
       });
 

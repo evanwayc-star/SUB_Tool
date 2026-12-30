@@ -12,6 +12,7 @@ import { State } from './state.js';
 import { pad } from './util.js';
 import { encoreToSec, encoreParts, getExactFps, getDropFrameCount } from './time.js';
 import { showCtx } from './menus.js';
+import { menuLabel } from './ui-icons.js';
 
 const MAX_TC_UNIT = 59; // 時、分、秒皆須小於 60（有效 00–59）
 
@@ -602,7 +603,7 @@ function setupTimecodeInput(inp,{allowSign=false,allowSeconds=false}={}) {
     e.stopPropagation();
     showCtx(e.clientX, e.clientY, [
       {
-        label: '複製',
+        label: menuLabel('copy', '複製'),
         act: async () => {
           try {
             const sel = inp.value.substring(inp.selectionStart, inp.selectionEnd);
@@ -611,7 +612,7 @@ function setupTimecodeInput(inp,{allowSign=false,allowSeconds=false}={}) {
         },
       },
       {
-        label: '貼上',
+        label: menuLabel('paste', '貼上'),
         act: async () => {
           const generation=++pasteGeneration;
           const value=inp.value, start=inp.selectionStart, end=inp.selectionEnd;

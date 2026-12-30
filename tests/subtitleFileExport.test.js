@@ -154,8 +154,8 @@ describe('字幕檔案匯出的完整內容與完成結果',()=>{
       trackIndices:[0,1,2,3],
     });
     expect(submission.files.map(f=>f.name)).toEqual([
-      'ST_影片_SUB_CH_國語.srt',
-      'ST_影片_SUB_CH_英語.srt',
+      'ST_影片_SUB_CH_國語_[繁中-國語].srt',
+      'ST_影片_SUB_CH_英語_[繁中-英語].srt',
     ]);
     expect(SubFormats.parseSRT(text(submission.files[0])).map(c=>c.text)).toEqual([
       '第 2 軌完整內容',
@@ -164,6 +164,72 @@ describe('字幕檔案匯出的完整內容與完成結果',()=>{
     expect(SubFormats.parseSRT(text(submission.files[1])).map(c=>c.text)).toEqual([
       '第 3 軌完整內容',
       '第 4 軌完整內容',
+    ]);
+  });
+
+  it('多語言時絕不把所有語言合併為單一檔案（即使傳入 mergeFormats 亦維持依語言分開輸出）',()=>{
+    const multiGroup=snapshot(['CH_英語-01','CH_英語-02','CH_國語-01','CH_國語-02']);
+    const mergedByGroup=prepareSubtitleFileExport(multiGroup,{
+      formats:['srt'],
+      mergeFormats:['srt'],
+      trackIndices:[0,1,2,3],
+    });
+    expect(mergedByGroup.files.map(f=>f.name)).toEqual([
+      'ST_影片_SUB_CH_英語_[繁中-英語].srt',
+      'ST_影片_SUB_CH_國語_[繁中-國語].srt',
+    ]);
+
+    const onePerLang=snapshot(['軌道 A','軌道 B']);
+    onePerLang.tracks[0].group=''; onePerLang.tracks[0].audioLanguage='eng';
+    onePerLang.tracks[1].group=''; onePerLang.tracks[1].audioLanguage='cmn';
+    const ungroupedMulti=prepareSubtitleFileExport(onePerLang,{
+      formats:['srt'],
+      mergeFormats:['srt'],
+      trackIndices:[0,1],
+    });
+    expect(ungroupedMulti.files.map(f=>f.name)).toEqual([
+      'ST_影片_SUB_軌道 A_[英語].srt',
+      'ST_影片_SUB_軌道 B_[國語].srt',
+    ]);
+  });
+
+  it('有設定字幕語言與發音時於檔名附加 _[字幕語言-發音]，未設定則不附加',()=>{
+    const doc={
+      mediaName:'V_拼桌_FTR.mxf',
+      fps:24,
+      dropFrame:false,
+      tracks:[
+        {name:'CH-對白', language:'cmn', audioLanguage:'cmn', group:'CH'},
+        {name:'CH-對白', language:'cmn', audioLanguage:'eng', group:'CH_EN'},
+        {name:'對白'},
+      ],
+      notes:[],
+      cues:[
+        {id:'c0', track:0, start:0, end:1, text:'國語對白', timed:true},
+        {id:'c1', track:1, start:0, end:1, text:'英語對白', timed:true},
+        {id:'c2', track:2, start:0, end:1, text:'未設語言對白', timed:true},
+      ],
+    };
+    const sub=prepareSubtitleFileExport(doc,{formats:['encore','srt','ass','txt']});
+    expect(sub.files.filter(f=>f.ext==='txt' && !f.name.endsWith('-NoTC.txt')).map(f=>f.name)).toEqual([
+      'ST_V_SUB_CH-對白_[繁中-國語].txt',
+      'ST_V_SUB_CH-對白_[繁中-英語].txt',
+      'ST_V_SUB_對白.txt',
+    ]);
+    expect(sub.files.filter(f=>f.name.endsWith('-NoTC.txt')).map(f=>f.name)).toEqual([
+      'ST_V_SUB_CH-對白_[繁中-國語]-NoTC.txt',
+      'ST_V_SUB_CH-對白_[繁中-英語]-NoTC.txt',
+      'ST_V_SUB_對白-NoTC.txt',
+    ]);
+    expect(sub.files.filter(f=>f.ext==='srt').map(f=>f.name)).toEqual([
+      'ST_V_SUB_CH-對白_[繁中-國語].srt',
+      'ST_V_SUB_CH-對白_[繁中-英語].srt',
+      'ST_V_SUB_對白.srt',
+    ]);
+    expect(sub.files.filter(f=>f.ext==='ass').map(f=>f.name)).toEqual([
+      'ST_V_SUB_CH-對白_[繁中-國語].ass',
+      'ST_V_SUB_CH-對白_[繁中-英語].ass',
+      'ST_V_SUB_對白.ass',
     ]);
   });
 

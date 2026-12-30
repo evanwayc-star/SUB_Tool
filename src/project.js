@@ -1131,7 +1131,8 @@ const Project = {
     else resetAudioProject();
     // 外部音檔不屬於 video clip，先保留成 pending；桌面版在主影片完成載入後再依 path 還原。
     // 瀏覽器版刻意不自動重開本機檔案，讓使用者自行重新選取。
-    const pendingExternal=_normalExternalAudioSources(data.externalAudioSources);
+    // 舊專案若曾單獨停用外部音檔（enabled:false），統一由監聽藍點與輸出設定控制，載入時自動恢復有聲。
+    const pendingExternal=_normalExternalAudioSources(data.externalAudioSources).map(src=>src.enabled===false?{...src,enabled:true}:src);
     State.externalAudioState=pendingExternal;
     State.externalAudioEnd=_externalAudioEnd(pendingExternal);
     
@@ -1179,6 +1180,7 @@ const Project = {
       const clip=(raw&&typeof raw==='object')?{...raw}:{};
       // audioSrc 是 v4.35 runtime 名稱；v3 專案檔改存 audioSourceId，讀舊資料時保留相同來源識別。
       if(clip.audioSourceId==null&&clip.audioSrc!=null) clip.audioSourceId=String(clip.audioSrc);
+      if(clip.muted===true) clip.muted=false;
       return clip;
     }) : [];
     State.duration=data.duration||State.duration;
@@ -1224,6 +1226,7 @@ const Project = {
           const clip = (raw && typeof raw === 'object') ? { ...raw } : {};
           if (clip.vtrack != null) clip.vtrack = Number(clip.vtrack) || 0;
           if (clip.audioSourceId == null && clip.audioSrc != null) clip.audioSourceId = String(clip.audioSrc);
+          if (clip.muted === true) clip.muted = false;
           return clip;
         });
         return {
@@ -1238,7 +1241,7 @@ const Project = {
             audioProject: rawSeq.audioProject && typeof rawSeq.audioProject === 'object'
               ? normalizeAudioProject(rawSeq.audioProject)
               : normalizeAudioProject({ buses: [], sourceMaps: {}, exportLayout: { streams: [] } }),
-            externalAudioState: _normalExternalAudioSources(rawSeq.externalAudioSources),
+            externalAudioState: _normalExternalAudioSources(rawSeq.externalAudioSources).map(src => src.enabled === false ? { ...src, enabled: true } : src),
             notes: (Array.isArray(rawSeq.notes) ? rawSeq.notes : []).map(n => ({
               id: newId(), time: n.time || 0, text: n.text || '', done: !!n.done, category: normalizeNoteCategory(n.category),
             })),

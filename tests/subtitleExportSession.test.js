@@ -104,6 +104,83 @@ it('合併選項只在對應格式啟用時可操作，預設完整重設合併�
   expect(document.getElementById('merge_ass').checked).toBe(false);
 });
 
+it('未設定語言時「合成單一檔案」緊接在 SRT／ASS 該項後方同行；多語言時移除「合成單一檔案」僅保留對應語言分組合成', async () => {
+  showExportDialog();
+  for (const fmt of ['srt', 'ass']) {
+    const fmtInput = document.querySelector(`[data-fmt="${fmt}"]`);
+    const row = fmtInput.closest('.subtitle-export-format-row');
+    expect(row).not.toBeNull();
+    const labels = [...row.querySelectorAll(':scope > label.subtitle-export-option')];
+    expect(labels).toHaveLength(2);
+    expect(labels[0].contains(fmtInput)).toBe(true);
+    expect(labels[1].classList.contains('subtitle-export-subopt')).toBe(true);
+    expect(labels[1].querySelector(`#merge_${fmt}`)).not.toBeNull();
+    expect(labels[1].textContent.trim()).toBe('合成單一檔案');
+    expect(document.getElementById(`merge_grp_${fmt}`)).toBeNull();
+  }
+  UI.closeModal();
+
+  // 多語言多軌（CH_英語 2 軌 + CH_國語 2 軌）：不顯示「合成單一檔案」，僅在 SRT／ASS 後方顯示「依語言分組合成」
+  const multiProj = {
+    app: 'SUB Tool', version: 3, fps: 24, media: {}, clips: [],
+    tracks: [
+      { name: 'CH_英語-01' }, { name: 'CH_英語-02' },
+      { name: 'CH_國語-01' }, { name: 'CH_國語-02' },
+    ],
+    cues: [
+      { track: 1, start: 0, end: 1, text: '英語對白' },
+      { track: 2, start: 1, end: 2, text: '英語字卡' },
+      { track: 3, start: 0, end: 1, text: '國語對白' },
+      { track: 4, start: 1, end: 2, text: '國語字卡' },
+    ],
+    notes: [],
+  };
+  await Project.loadDesktop({ path: 'C:/projects/multi.subtool', b64: Buffer.from(JSON.stringify(multiProj)).toString('base64') });
+  showExportDialog();
+  for (const fmt of ['srt', 'ass']) {
+    expect(document.getElementById(`merge_${fmt}`)).toBeNull();
+    const fmtInput = document.querySelector(`[data-fmt="${fmt}"]`);
+    const row = fmtInput.closest('.subtitle-export-format-row');
+    expect(row).not.toBeNull();
+    const labels = [...row.querySelectorAll(':scope > label.subtitle-export-option')];
+    expect(labels).toHaveLength(2);
+    expect(labels[0].contains(fmtInput)).toBe(true);
+    expect(labels[1].querySelector(`#merge_grp_${fmt}`)).not.toBeNull();
+    expect(labels[1].textContent.trim()).toBe('依語言分組合成');
+  }
+  for (const cb of document.querySelectorAll('[data-fmt]')) cb.checked = cb.dataset.fmt === 'srt';
+  document.querySelector('[data-fmt="srt"]').dispatchEvent(new Event('change', { bubbles: true }));
+  const grpSrt = document.getElementById('merge_grp_srt');
+  expect(grpSrt.disabled).toBe(false);
+  grpSrt.checked = true;
+  grpSrt.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(document.getElementById('subtitleExportSummary').textContent).toContain('預計 2 個檔案');
+  confirmButton().click();
+  expect(desktop.exportDirectory).toHaveBeenCalledOnce();
+  expect(desktop.exportDirectory.mock.calls[0][0].map(f => f.name)).toEqual([
+    'ST_subtitle_SUB_CH_英語_[繁中-英語].srt',
+    'ST_subtitle_SUB_CH_國語_[繁中-國語].srt',
+  ]);
+
+  // 多語言但每種語言僅 1 軌：不提供任何跨語言合併選項
+  desktop.exportDirectory.mockClear();
+  const multiSinglePerLang = {
+    app: 'SUB Tool', version: 3, fps: 24, media: {}, clips: [],
+    tracks: [{ name: 'CH_英語-01' }, { name: 'CH_國語-01' }],
+    cues: [
+      { track: 1, start: 0, end: 1, text: '英語單軌' },
+      { track: 2, start: 0, end: 1, text: '國語單軌' },
+    ],
+    notes: [],
+  };
+  await Project.loadDesktop({ path: 'C:/projects/multi1.subtool', b64: Buffer.from(JSON.stringify(multiSinglePerLang)).toString('base64') });
+  showExportDialog();
+  expect(document.getElementById('merge_srt')).toBeNull();
+  expect(document.getElementById('merge_grp_srt')).toBeNull();
+  expect(document.getElementById('merge_ass')).toBeNull();
+  expect(document.getElementById('merge_grp_ass')).toBeNull();
+});
+
 it.each(['字幕', '備註'])('%s 舊匯出視窗不能在外部開啟另一個專案後提交新資料', async kind => {
   openExport(kind);
   const oldButton = confirmButton();

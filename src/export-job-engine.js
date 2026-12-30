@@ -8,6 +8,9 @@
    3. 交付列音訊規格合成與 WAV 萃取判定 (MAX_DELIVERY_AUDIO_BUSES / createDeliveryAudioSpec / composeDeliveryAudioPlan / resizeDeliveryAudioBuses / ensureDeliveryAudioExportDefaults / applyDeliveryAudioSpec)
    ============================================================================== */
 
+import audioGroups from '../shared/audio-groups.cjs';
+
+const { defaultDeliveryAudioStreams } = audioGroups;
 const FORBIDDEN_CHARS = /[<>:"/\\|?*]/g;
 
 /**
@@ -116,7 +119,7 @@ export function createDeliveryAudioSpec(projectAudio, deliveryRecord = {}) {
     : availableBuses;
   const streams = Array.isArray(deliveryRecord?.audioPlan?.streams)
     ? deliveryRecord.audioPlan.streams
-    : (Array.isArray(projectAudio?.exportLayout?.streams) ? projectAudio.exportLayout.streams : []);
+    : defaultDeliveryAudioStreams(projectAudio?.exportLayout?.streams);
   const spec = { buses: clone(buses), streams: clone(streams), availableBuses: clone(availableBuses) };
   if (Array.isArray(deliveryRecord?.wavBusIds)) spec.wavBusIds = clone(deliveryRecord.wavBusIds);
   if (deliveryRecord?.audioPlan?.proresAudioMode === 'discrete') spec.proresAudioMode = 'discrete';
@@ -153,14 +156,22 @@ export function composeDeliveryAudioPlan(compiledPlan, deliveryRecord = {}) {
   if (deliveryRecord?.audioPlan?.wavPackagingMode === 'perGroup') {
     finalPlan.wavPackagingMode = 'perGroup';
   }
-  if (deliveryRecord?.format === 'wav' && Array.isArray(deliveryRecord.wavBusIds)) {
+  const effectiveWavBusIds = Array.isArray(deliveryRecord?.wavBusIds)
+    ? deliveryRecord.wavBusIds
+    : (!Array.isArray(deliveryRecord?.audioBuses)
+      && Array.isArray(deliveryRecord?.audioPlan?.streams)
+      && deliveryRecord.audioPlan.streams.length
+        ? deliveryRecord.audioPlan.streams.flatMap(stream => Array.isArray(stream?.busIds) ? stream.busIds : [])
+        : null);
+  if (deliveryRecord?.format === 'wav' && Array.isArray(effectiveWavBusIds) && effectiveWavBusIds.length) {
     const busesById = new Map(finalPlan.buses.map(bus => [String(bus.id), bus]));
     const seen = new Set();
-    finalPlan.buses = deliveryRecord.wavBusIds
+    const filteredBuses = effectiveWavBusIds
       .map(id => String(id))
       .filter(id => id && !seen.has(id) && (seen.add(id), true))
       .map(id => busesById.get(id))
       .filter(Boolean);
+    if (filteredBuses.length) finalPlan.buses = filteredBuses;
   }
   return finalPlan;
 }

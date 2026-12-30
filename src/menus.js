@@ -34,6 +34,7 @@ import { emit, on } from './events.js';
 import { AudioRouting } from './audio-routing.js';
 import { setManualPlaybackSpeed } from './keyboard.js';
 import { splitMenuLabel } from './menu-label.js';
+import { menuLabel } from './ui-icons.js';
 import { copySelectedStyle, pasteStyleToSelected, hasClipboardStyle } from './subtitles.js';
 import { openSpeechRecognitionDialog } from './speech-recognition.js';
 import { openScreenTextRecognitionDialog } from './screen-text-recognition-dialog.js';
@@ -179,21 +180,32 @@ function createCtxItem(it,{inSubmenu=false}={}){
   const node=document.createElement('div');
   if(it.id) node.dataset.menuId=it.id;
   if(it.title) node.title=it.title;
-  if(it.sep){node.className='msep';return node;}
-  if(it.heading){node.className='lbl';node.textContent=it.label;return node;}
+  if(it.sep){node.className='msep';node.setAttribute('aria-hidden','true');return node;}
+  if(it.heading){
+    const {icon:hIcon,text:hText}=splitMenuLabel(it.label);
+    node.className=it.section?'lbl ctx-section-lbl':(hIcon?'lbl ctx-title-lbl':'lbl');
+    node.setAttribute('role','presentation');
+    if(hIcon){
+      node.innerHTML=`<span class="c-hicon">${hIcon}</span><span class="c-htext">${escapeHTML(hText)}</span>`;
+    }else{
+      node.textContent=hText;
+    }
+    return node;
+  }
   const hasSubmenu=Array.isArray(it.submenu)&&it.submenu.length>0;
   const {icon,text}=splitMenuLabel(it.label);
   const iconHtml=it.dotClass?`<span class="nt-dot ${escapeHTML(it.dotClass)}" aria-hidden="true"></span>`:icon;
   node.innerHTML=`<span class="c-icon">${iconHtml}</span><span class="c-text">${escapeHTML(text)}</span>`
-    +(it.checked?'<span class="chk">✓</span>':'')
+    +(it.checked?'<span class="chk" aria-hidden="true">✓</span>':'')
     +(hasSubmenu?'<span class="c-sub-arrow" aria-hidden="true">▸</span>':'');
   if(it.note){
     node.className='ctx-note'+(it.tone?' '+it.tone:'');
     node.setAttribute('role','status');
     return node;
   }
-  node.className=hasSubmenu?'ci has-submenu':'ci';
+  node.className=(hasSubmenu?'ci has-submenu':'ci')+(it.danger?' danger':'');
   node.setAttribute('role','menuitem');
+  if(typeof it.checked==='boolean') node.setAttribute('aria-checked',String(it.checked));
   node.tabIndex=-1;
   node.id=`ctx-item-${++ctxItemSerial}`;
   // 輸入框的複製／貼上選單需保留游標及 inline editor。
@@ -259,7 +271,7 @@ if (typeof document !== 'undefined') {
   document.addEventListener('mousedown',e=>{ if(e.button===2)return; if(ctx && !ctx.contains(e.target) && !ctxSub?.contains(e.target))hideCtx(); },true);
   document.addEventListener('keydown',e=>{
     if(!ctx?.classList.contains('show')||e.isComposing||e.keyCode===229) return;
-    const modal=document.querySelector('dialog[data-confirmation-dialog][open]') || document.getElementById('settingsModal') || document.querySelector('#modalBg.show');
+    const modal=document.querySelector('dialog[data-top-dialog][open], dialog[data-confirmation-dialog][open]') || document.getElementById('settingsModal') || document.querySelector('#modalBg.show');
     if(!ctxReturnFocus?.isConnected || (modal ? !modal.id || modal.id!==ctx.dataset.ownerId : ctx.dataset.ownerId)){
       hideCtx({restoreFocus:false});return;
     }
@@ -322,10 +334,10 @@ async function setCustomPlayerSpeed(){
   setPlayerSpeed(value);
 }
 function showPlayerMenu(x,y){
-  const items=[{heading:true,label:'播放速度'}];
+  const items=[{heading:true,label:menuLabel('speed','播放速度')}];
   [0.25,0.5,0.75,1,1.25,1.5,2].forEach(r=>items.push({label:r+'×',
     checked:State.monitorPlaybackRate===r,act:()=>setPlayerSpeed(r)}));
-  items.push({sep:true},{label:'自訂速度…',act:setCustomPlayerSpeed});
+  items.push({sep:true},{label:menuLabel('settings','自訂速度'),act:setCustomPlayerSpeed});
   showCtx(x,y,items);
 }
 async function setCustomSubtitleBaseline(){
@@ -347,17 +359,17 @@ async function setCustomSubtitleBaseline(){
 function showSafeFrameMenu(x, y){
   const g = normalizePreviewGuides(State.previewGuides);
   const items = [
-    { heading: true, label: '畫面參考線（僅預覽，不燒入匯出）' },
+    { heading: true, label: menuLabel('safe-frame', '畫面參考線（僅預覽，不燒入匯出）') },
     { label: '顯示畫面參考線（Ctrl+H）', checked: !!State.safeFrame, act: () => emit('action', 'safe-frame') },
     { sep: true },
-    { heading: true, label: '安全區與構圖' },
+    { heading: true, section: true, label: '安全區與構圖' },
     { label: '100% 畫布邊界（常駐）', checked: true },
     { label: '90% 動作安全框（Action Safe）', checked: g.actionSafe90, act: () => emit('previewGuides:apply', { actionSafe90: !g.actionSafe90 }) },
     { label: '80% 字幕安全框（Title Safe）', checked: g.titleSafe80, act: () => emit('previewGuides:apply', { titleSafe80: !g.titleSafe80 }) },
     { label: '中心十字線', checked: g.centerCross, act: () => emit('previewGuides:apply', { centerCross: !g.centerCross }) },
     { label: '三分構圖線（九宮格）', checked: g.thirdsGrid, act: () => emit('previewGuides:apply', { thirdsGrid: !g.thirdsGrid }) },
     { sep: true },
-    { heading: true, label: '遮幅比例（Aspect Guide）' },
+    { heading: true, section: true, label: '遮幅比例（Aspect Guide）' },
     ...ASPECT_GUIDE_PRESETS.map(preset => ({
       label: preset.label,
       checked: g.aspectRatio === preset.id,
@@ -365,11 +377,11 @@ function showSafeFrameMenu(x, y){
     })),
     { label: '遮幅外壓暗黑幕', checked: g.aspectMask, act: () => emit('previewGuides:apply', { aspectMask: !g.aspectMask }) },
     { sep: true },
-    { heading: true, label: '字幕高度參考' },
+    { heading: true, section: true, label: '字幕高度參考' },
     { label: `顯示字幕基準線（Y = ${g.subtitleBaselineY}%）`, checked: g.subtitleBaseline, act: () => emit('previewGuides:apply', { subtitleBaseline: !g.subtitleBaseline }) },
-    { label: '設定字幕基準線位置…', act: () => setCustomSubtitleBaseline() },
+    { label: menuLabel('settings', '設定字幕基準線位置'), act: () => setCustomSubtitleBaseline() },
     { sep: true },
-    { label: '還原預設參考線', act: () => emit('previewGuides:apply', { __reset: true }) },
+    { label: menuLabel('reset', '還原預設參考線'), act: () => emit('previewGuides:apply', { __reset: true }) },
   ];
   showCtx(x, y, items);
 }
@@ -390,7 +402,7 @@ function confirmMerge(cue,dir){
 function showCueMenu(x,y,contextCue=null){
   const target=contextCue || State.cues.find(c=>c.id===State.selectedId);
   if(target && State.tracks[target.track||0]?.locked){
-    showCtx(x,y,[{note:true,label:'🔒 此字幕軌已鎖定',tone:'locked'}]);
+    showCtx(x,y,[{note:true,label:menuLabel('lock','此字幕軌已鎖定'),tone:'locked'}]);
     return;
   }
   // A menu describes the selection at pointer-down. Playback, background ASR,
@@ -408,33 +420,63 @@ function showCueMenu(x,y,contextCue=null){
     &&targets.every(({cue,track})=>cue&&State.cues.find(item=>item.id===cue.id)===cue
       &&State.tracks[cue.track||0]===track&&!track?.locked);
   const n=State.selectedIds.length||(State.selectedId?1:0);
-  const items=[{heading:true,label:`已選 ${n} 條字幕`}];
-  items.push({label:`複製 ${n} 條字幕`,act:()=>copyCues()});
-  if(State.clipboard?.length) items.push({label:`貼上 ${State.clipboard.length} 條字幕`,act:()=>pasteCues()});
-  if(n){
-    const ownsHistory=History.captureOwnership();
-    const noteSources=targets.map(({cue})=>({cue,start:cue?.start,text:cue?.text,timed:cue?.timed}));
-    const createNotesInCategory=category=>{
-      if(!ownsHistory()||noteSources.some(({cue,start,text,timed})=>!Object.is(cue.start,start)||cue.text!==text||cue.timed!==timed)){
-        showToast('字幕已變更，請重新開啟右鍵選單');return;
+  const items=[{heading:true,label:menuLabel('subtitles',`已選 ${n} 條字幕`)}];
+
+  // 1. 新增與剪貼
+  items.push({heading:true,section:true,label:'新增與剪貼'});
+  items.push({label:menuLabel('add-above','上方新增空白字幕'),act:()=>addCueRelative(-1)});
+  items.push({label:menuLabel('add-below','下方新增空白字幕'),act:()=>addCueRelative(1)});
+  if(n===1 && State.selectedId){
+    const selCue=State.cues.find(c=>c.id===State.selectedId);
+    if(selCue && !(selCue.text||'').trim()){
+      const tk=selCue.track||0;
+      const list=State.cues.filter(c=>(c.track||0)===tk);
+      const i=list.findIndex(c=>c.id===State.selectedId);
+      const hasAbove=i>0&&!!(list[i-1].text||'').trim();
+      const hasBelow=i<list.length-1&&!!(list[i+1].text||'').trim();
+      if(hasAbove){
+        const raw=(list[i-1].text||'').trim();
+        const preview=raw.length>10?raw.slice(0,10):raw;
+        items.push({label:menuLabel('shift-text-down',`上方「${preview}」往下移動`),act:()=>shiftTextsDown(selCue.id)});
       }
-      addNotesFromCues(targets.map(({cue})=>cue),{category});
-    };
-    items.push({
-      id:'create-notes-from-subtitles',
-      label:'建立備註',
-      submenu:NOTE_CATEGORIES.map(cat=>({
-        id:`create-notes-from-subtitles:${cat.id}`,
-        label:cat.label,
-        dotClass:`nt-dot-${cat.id}`,
-        act:()=>createNotesInCategory(cat.id),
-      })),
-    });
+      if(hasBelow){
+        const raw=(list[i+1].text||'').trim();
+        const preview=raw.length>10?raw.slice(0,10):raw;
+        items.push({label:menuLabel('shift-text-up',`下方「${preview}」往上移動`),act:()=>shiftTextsUp(selCue.id)});
+      }
+    }
+  }
+  items.push({label:menuLabel('copy',`複製 ${n} 條字幕`),act:()=>copyCues()});
+  if(State.clipboard?.length) items.push({label:menuLabel('paste',`貼上 ${State.clipboard.length} 條字幕`),act:()=>pasteCues()});
+
+  // 2. 合併與調序
+  if(State.selectedId){
+    const selCue=State.cues.find(c=>c.id===State.selectedId);
+    if(selCue){
+      const tk=selCue.track||0;
+      const list=State.cues.filter(c=>(c.track||0)===tk);
+      const i=list.findIndex(c=>c.id===State.selectedId);
+      const hasPrev = i > 0;
+      const hasNext = i >= 0 && i < list.length - 1;
+      items.push({sep:true},{heading:true,section:true,label:'合併與調序'});
+      if (hasPrev) items.push({label:menuLabel('merge-up','與上句合併'),act:()=>confirmMerge(selCue, -1)});
+      if (hasNext) items.push({label:menuLabel('merge-down','與下句合併'),act:()=>confirmMerge(selCue, 1)});
+      if (hasPrev) items.push({label:menuLabel('swap-up','與上一句相鄰換位'),act:()=>swapAdjacentCues(selCue.id, -1)});
+      if (hasNext) items.push({label:menuLabel('swap-down','與下一句相鄰換位'),act:()=>swapAdjacentCues(selCue.id, 1)});
+      items.push({label:menuLabel('swap-text','文字交換'),act:()=>enterSwapMode(State.selectedId)});
+    }
+  }
+
+  // 3. 樣式與歸屬
+  items.push({sep:true},{heading:true,section:true,label:'樣式與歸屬'});
+  items.push({label:menuLabel('palette','拷貝樣式'),act:()=>copySelectedStyle()});
+  if(hasClipboardStyle()) items.push({label:menuLabel('paste-style','貼上樣式'),act:()=>pasteStyleToSelected()});
+  if(n){
     const currentTrackSet=new Set(targets.map(({cue})=>cue?.track||0));
     const moveTrackSubmenu=State.tracks.map((tk,i)=>{
       const allInThis=currentTrackSet.size===1&&currentTrackSet.has(i);
       if(tk.locked){
-        return {id:`move-subtitles-to-track:${i}`,label:`🔒 ${tk.name}`,title:'此字幕軌已鎖定'};
+        return {id:`move-subtitles-to-track:${i}`,label:menuLabel('lock',tk.name),title:'此字幕軌已鎖定'};
       }
       if(allInThis){
         return {id:`move-subtitles-to-track:${i}`,label:tk.name,checked:true,title:'選取的字幕已在此軌道'};
@@ -449,7 +491,7 @@ function showCueMenu(x,y,contextCue=null){
     });
     moveTrackSubmenu.push({sep:true},{
       id:'move-subtitles-to-new-track',
-      label:'＋ 新增字幕軌道並移動…',
+      label:menuLabel('plus','新增字幕軌道並移動'),
       act:async ()=>{
         const defaultName=`軌道 ${State.tracks.length+1}`;
         const raw=await promptModal(
@@ -471,41 +513,31 @@ function showCueMenu(x,y,contextCue=null){
     });
     items.push({
       id:'move-subtitles-to-track',
-      label:'→ 移動到字幕軌道',
+      label:menuLabel('move-track','移動到字幕軌道'),
       submenu:moveTrackSubmenu,
     });
-  }
-  items.push({sep:true});
-  items.push({label:`<svg viewBox="0 0 512 512" width="13" height="13" fill="currentColor" style="vertical-align:-2px"><path d="M204.3 5C104.9 24.4 24.8 104.3 5.2 203.4c-37 187 131.7 326.4 258.8 306.7 41.2-6.4 61.4-54.6 42.5-91.7-23.1-45.4 9.9-98.4 60.5-98.4h79.7c75.8 0 137.2-61.4 137.2-137.2 0-97-75.1-177.3-172-181.7-68.5-3.1-135.5-2.6-207.6 3.9zM104 224c-22.1 0-40-17.9-40-40s17.9-40 40-40 40 17.9 40 40-17.9 40-40 40zm104-72c-22.1 0-40-17.9-40-40s17.9-40 40-40 40 17.9 40 40-17.9 40-40 40zm128 0c-22.1 0-40-17.9-40-40s17.9-40 40-40 40 17.9 40 40-17.9 40-40 40zm88 96c-22.1 0-40-17.9-40-40s17.9-40 40-40 40 17.9 40 40-17.9 40-40 40z"/></svg> 拷貝樣式`,act:()=>copySelectedStyle()});
-  if(hasClipboardStyle()) items.push({label:`<svg viewBox="0 0 384 512" width="13" height="13" fill="currentColor" style="vertical-align:-2px"><path d="M336 64h-80c0-35.3-28.7-64-64-64s-64 28.7-64 64H48C21.5 64 0 85.5 0 112v352c0 26.5 21.5 48 48 48h288c26.5 0 48-21.5 48-48V112c0-26.5-21.5-48-48-48zM192 40c13.3 0 24 10.7 24 24s-10.7 24-24 24-24-10.7-24-24 10.7-24 24-24zm144 418c0 3.3-2.7 6-6 6H54c-3.3 0-6-2.7-6-6V118c0-3.3 2.7-6 6-6h42v36c0 6.6 5.4 12 12 12h168c6.6 0 12-5.4 12-12v-36h42c3.3 0 6 2.7 6 6v340z"/></svg> 貼上樣式`,act:()=>pasteStyleToSelected()});
-  items.push({sep:true});
 
-
-
-  // 單選空白字幕時，顯示文字位移選項
-  if(n===1 && State.selectedId){
-    const selCue=State.cues.find(c=>c.id===State.selectedId);
-    if(selCue && !(selCue.text||'').trim()){
-      const tk=selCue.track||0;
-      const list=State.cues.filter(c=>(c.track||0)===tk);
-      const i=list.findIndex(c=>c.id===State.selectedId);
-      const hasAbove=i>0&&!!(list[i-1].text||'').trim();
-      const hasBelow=i<list.length-1&&!!(list[i+1].text||'').trim();
-      if(hasAbove){
-        const raw=(list[i-1].text||'').trim();
-        const preview=raw.length>8?raw.slice(0,8)+'…':raw;
-        items.push({label:`↓ 上方「${preview}」往下移動`,act:()=>shiftTextsDown(selCue.id)});
+    const ownsHistory=History.captureOwnership();
+    const noteSources=targets.map(({cue})=>({cue,start:cue?.start,text:cue?.text,timed:cue?.timed}));
+    const createNotesInCategory=category=>{
+      if(!ownsHistory()||noteSources.some(({cue,start,text,timed})=>!Object.is(cue.start,start)||cue.text!==text||cue.timed!==timed)){
+        showToast('字幕已變更，請重新開啟右鍵選單');return;
       }
-      if(hasBelow){
-        const raw=(list[i+1].text||'').trim();
-        const preview=raw.length>8?raw.slice(0,8)+'…':raw;
-        items.push({label:`↑ 下方「${preview}」往上移動`,act:()=>shiftTextsUp(selCue.id)});
-      }
-      if(hasAbove||hasBelow)items.push({sep:true});
-    }
+      addNotesFromCues(targets.map(({cue})=>cue),{category});
+    };
+    items.push({
+      id:'create-notes-from-subtitles',
+      label:menuLabel('note-plus','建立備註'),
+      submenu:NOTE_CATEGORIES.map(cat=>({
+        id:`create-notes-from-subtitles:${cat.id}`,
+        label:cat.label,
+        dotClass:`nt-dot-${cat.id}`,
+        act:()=>createNotesInCategory(cat.id),
+      })),
+    });
   }
 
-  // 將以上 / 以下字幕選取
+  // 4. 範圍選取
   if(State.selectedId){
     const _c=State.cues.find(c=>c.id===State.selectedId);
     if(_c){
@@ -523,58 +555,19 @@ function showCueMenu(x,y,contextCue=null){
         setSelection({ kind:'sub', ids, primary:_c.id }); State.activeEdge='start';
         refreshSelectionUI();
       };
-      let addedSel=false;
-      if(_i>0){
-        items.push({label:'⬆ 將以上字幕選取',act:()=>selectRange(true)}); addedSel=true;
+      const hasAbove=_i>0, hasBelow=_i>=0 && _i<_list.length-1;
+      if(hasAbove||hasBelow){
+        items.push({sep:true},{heading:true,section:true,label:'範圍選取'});
+        if(hasAbove) items.push({label:menuLabel('select-above','將以上字幕選取'),act:()=>selectRange(true)});
+        if(hasBelow) items.push({label:menuLabel('select-below','將以下字幕選取'),act:()=>selectRange(false)});
       }
-      if(_i>=0 && _i<_list.length-1){
-        items.push({label:'⬇ 將以下字幕選取',act:()=>selectRange(false)}); addedSel=true;
-      }
-      if(addedSel)items.push({sep:true});
     }
   }
 
-  // 文字交換與合併
-  if(State.selectedId){
-    const selCue=State.cues.find(c=>c.id===State.selectedId);
-    if(selCue){
-      const tk=selCue.track||0;
-      const list=State.cues.filter(c=>(c.track||0)===tk);
-      const i=list.findIndex(c=>c.id===State.selectedId);
-      const hasPrev = i > 0;
-      const hasNext = i >= 0 && i < list.length - 1;
-      
-      if (hasPrev || hasNext) {
-        if (hasPrev) {
-          items.push({label:'↑ 與上句合併',act:()=>confirmMerge(selCue, -1)});
-        }
-        if (hasNext) {
-          items.push({label:'↓ 與下句合併',act:()=>confirmMerge(selCue, 1)});
-        }
-        items.push({sep:true});
-      }
-      
-      items.push({label:'⇄ 文字交換',act:()=>enterSwapMode(State.selectedId)});
-      
-      if (hasPrev || hasNext) {
-        items.push({sep:true});
-        if (hasPrev) {
-          items.push({label:'⇅ 與上一句相鄰換位',act:()=>swapAdjacentCues(selCue.id, -1)});
-        }
-        if (hasNext) {
-          items.push({label:'⇅ 與下一句相鄰換位',act:()=>swapAdjacentCues(selCue.id, 1)});
-        }
-      }
-    }
-    items.push({sep:true});
-  }
-
-  items.push({label:'⬆ 上方新增空白字幕',act:()=>addCueRelative(-1)});
-  items.push({label:'⬇ 下方新增空白字幕',act:()=>addCueRelative(1)});
+  // 5. 時間碼與刪除
   items.push({sep:true});
-  items.push({label:'⏱ 清除字幕時間點',act:()=>clearSelectedCuesTime()});
-  items.push({sep:true});
-  items.push({label:'🗑 刪除字幕',act:()=>deleteSelected()});
+  items.push({label:menuLabel('clock-off','清除字幕時間點'),act:()=>clearSelectedCuesTime()});
+  items.push({label:menuLabel('trash','刪除字幕'),danger:true,act:()=>deleteSelected()});
   const wrapSelectionGuard=item=>{
     if(Array.isArray(item.submenu)){
       return {...item,submenu:item.submenu.map(wrapSelectionGuard)};
@@ -746,15 +739,17 @@ function showAudioCtx(e,context,sourceIds,buildMenu){
     }
     let resized=false;
     items.forEach((item,i)=>{
-      const node=old[i],label=node.querySelector('.c-text')||node;
-      if(label.textContent!==item.label){label.textContent=item.label;resized=true;}
+      const node=old[i],label=node.querySelector('.c-text, .c-htext')||node;
+      const nextText=item.sep?'':splitMenuLabel(item.label).text;
+      if(!item.sep&&label.textContent!==nextText){label.textContent=nextText;resized=true;}
       if(node.title!==(item.title||'')) node.title=item.title||'';
       const check=node.querySelector('.chk');
       if(!!check!==!!item.checked){
         if(check) check.remove();
-        else{const mark=document.createElement('span');mark.className='chk';mark.textContent='✓';node.append(mark);}
+        else{const mark=document.createElement('span');mark.className='chk';mark.setAttribute('aria-hidden','true');mark.textContent='✓';node.append(mark);}
         resized=true;
       }
+      if(typeof item.checked==='boolean') node.setAttribute('aria-checked',String(item.checked));
     });
     if(resized)positionCtx(x,y);
   };
@@ -777,7 +772,6 @@ function tlContextMenuHandler(e){
     const start=Math.max(0,Number(audioEl.dataset.audioStart)||0);
     const end=Math.max(start,Number(audioEl.dataset.audioEnd)||start);
     const playhead=Media.displayTime();
-    const enabled=source?.enabled!==false&&audioEl.dataset.audioEnabled!=='false';
     const recognitionSource=source || {
       id:external?assetId:'primary-audio',
       name:sourceName||State.mediaName||'主要音訊',
@@ -803,7 +797,6 @@ function tlContextMenuHandler(e){
       locked,
       canReveal:IS_DESKTOP&&!!filePath,
       canSplit:external&&playhead>start+0.0001&&playhead<end-0.0001,
-      enabled,
       waveOptions:wave.options,
       selectedWave:wave.selected,
       waveGain:State.waveGain,
@@ -825,7 +818,6 @@ function tlContextMenuHandler(e){
       }),
       seekStart:()=>{ requestPointerSeek(start); emit('playhead:ensure'); },
       splitAtPlayhead:()=>runExternalAudioMenuAction('splitExternalAudio',[assetId,playhead]),
-      toggleAudio:()=>runExternalAudioMenuAction('toggleExternalAudioEnabled',[assetId]),
       openAudioRouting:()=>AudioRouting.openForSource(sourceId),
       hideAudioLane:()=>hideTimelineAudioLane(clipLaneId, audioEl.dataset.audioGroupName || sourceName),
       restoreHiddenAudioLanes:()=>restoreHiddenAudioLanes(clipLangKey),
@@ -1026,25 +1018,25 @@ function tlContextMenuHandler(e){
         && !State.videoTracks?.[editableAtCut.vtrack || 0]?.locked
         && !!Seq.planSplit(editableAtCut, hitCut, { minimum: minDur });
       const rulerItems = [
-        { heading: true, label: `切鏡點 ${tc}` },
-        { id: 'ruler_seek_scene_cut', label: '⏱ 跳至此切點', act: () => {
+        { heading: true, label: menuLabel('scene-cut', `切鏡點 ${tc}`) },
+        { id: 'ruler_seek_scene_cut', label: menuLabel('locate-start', '跳至此切點'), act: () => {
           if (!ownsWorkspace()) return;
           requestPointerSeek(hitCut); emit('playhead:ensure');
         }},
       ];
       if (canSplitHere) {
-        rulerItems.push({ id: 'ruler_split_at_scene_cut', label: '✂ 在此切點切割片段', act: () => {
+        rulerItems.push({ id: 'ruler_split_at_scene_cut', label: menuLabel('scissors', '在此切點切割片段'), act: () => {
           if (!ownsWorkspace()) return;
           Media.splitClipAt(hitCut);
         }});
       }
       if (splitPlan.cutCount > 1) {
-        rulerItems.push({ id: 'ruler_split_all_scene_cuts', label: `✂ 依切點切分片段（${splitPlan.cutCount} 處）`, act: () => {
+        rulerItems.push({ id: 'ruler_split_all_scene_cuts', label: menuLabel('scene-split', `依切點切分片段（${splitPlan.cutCount} 處）`), act: () => {
           if (!ownsWorkspace()) return;
           Media.splitClipsAtSceneCuts?.();
         }});
       }
-      rulerItems.push({ sep: true }, { id: 'ruler_remove_scene_cut', label: '🗑 刪除此鏡頭切點', act: () => {
+      rulerItems.push({ sep: true }, { id: 'ruler_remove_scene_cut', label: menuLabel('trash', '刪除此鏡頭切點'), danger: true, act: () => {
         if (!ownsWorkspace()) return;
         const res = removeSceneCutAtTimelineTime(hitCut, { maxFrames: 0 });
         if (res.ok) showToast(`已刪除鏡頭切點 ${tc}`);
@@ -1056,14 +1048,14 @@ function tlContextMenuHandler(e){
     const rulerItems = [];
     if (pos.status === 'inside') {
       const tc = secToEncore(snappedTime, fps, dropFrame);
-      rulerItems.push({ id: 'ruler_add_scene_cut', label: `＋ 在此新增鏡頭切點（${tc}）`, act: () => {
+      rulerItems.push({ id: 'ruler_add_scene_cut', label: menuLabel('plus-circle', `在此新增鏡頭切點（${tc}）`), act: () => {
         if (!ownsWorkspace()) return;
         const res = addManualSceneCutAtTimelineTime(snappedTime);
         if (res.ok) showToast(`已新增鏡頭切點 ${tc}`);
       }});
     }
     if (splitPlan.cutCount > 0) {
-      rulerItems.push({ id: 'ruler_split_all_scene_cuts', label: `✂ 依切點切分片段（${splitPlan.cutCount} 處）`, act: () => {
+      rulerItems.push({ id: 'ruler_split_all_scene_cuts', label: menuLabel('scene-split', `依切點切分片段（${splitPlan.cutCount} 處）`), act: () => {
         if (!ownsWorkspace()) return;
         Media.splitClipsAtSceneCuts?.();
       }});
@@ -1080,9 +1072,9 @@ function tlContextMenuHandler(e){
     e.preventDefault();
     const t=xToTime(e.clientX-rect.left);
     const tk=trackFromY(e.clientY);
-    if(State.tracks[tk]?.locked){ showCtx(e.clientX,e.clientY,[{label:'🔒 此軌道已鎖定'}]); return; }
+    if(State.tracks[tk]?.locked){ showCtx(e.clientX,e.clientY,[{note:true,tone:'locked',label:menuLabel('lock','此軌道已鎖定')}]); return; }
     const track=State.tracks[tk],ownsWorkspace=Project.captureWorkspaceOwnership();
-    showCtx(e.clientX,e.clientY,[{label:`＋ 新增空白字幕（1 秒）`,act:()=>{
+    showCtx(e.clientX,e.clientY,[{label:menuLabel('plus','新增空白字幕（1 秒）'),act:()=>{
       if(!ownsWorkspace() || State.tracks[tk]!==track){
         showToast('字幕軌或專案已變更，請重新開啟右鍵選單');return;
       }

@@ -1019,6 +1019,133 @@ function sourceChannelGroupLabel(sourceMap, sourceStream, sourceChannel, options
   return null;
 }
 
+/* ===== 素材非連續／自訂聲道順序純規則 ===== */
+
+function isContiguousChannelIndices(indices, expectedWidth = null) {
+  if (!Array.isArray(indices) || !indices.length) return false;
+  if (expectedWidth != null && indices.length !== expectedWidth) return false;
+  for (let i = 0; i < indices.length; i++) {
+    const n = indices[i];
+    if (!Number.isInteger(n) || n < 0) return false;
+    if (i > 0 && n !== indices[i - 1] + 1) return false;
+  }
+  return true;
+}
+
+function formatSourceChannelRangeLabel(oneBasedNums) {
+  const nums = (Array.isArray(oneBasedNums) ? oneBasedNums : [])
+    .map(n => Math.floor(Number(n)))
+    .filter(n => Number.isInteger(n) && n >= 1);
+  if (!nums.length) return '';
+  if (nums.length === 1) return `Ch ${nums[0]}`;
+  let contiguous = true;
+  for (let i = 1; i < nums.length; i++) {
+    if (nums[i] !== nums[i - 1] + 1) {
+      contiguous = false;
+      break;
+    }
+  }
+  if (contiguous) return `Ch ${nums[0]}–${nums[nums.length - 1]}`;
+  return `Ch ${nums.join(',')}`;
+}
+
+function parseChannelSequenceInput(rawText, { expectedCount, maxChannel } = {}) {
+  const text = String(rawText ?? '').trim();
+  const need = Math.max(1, Math.floor(Number(expectedCount) || 1));
+  const limit = Math.max(1, Math.floor(Number(maxChannel) || 1));
+  if (!text) {
+    return { ok: false, error: `請輸入 ${need} 個素材聲道編號（1–${limit}）` };
+  }
+  const cleaned = text
+    .replace(/[#＃]/g, ' ')
+    .replace(/\bch(?:annel)?\s*/gi, ' ')
+    .replace(/[，、；;/|]+/g, ' ')
+    .replace(/[–—~～]/g, '-')
+    .trim();
+  const rawTokens = cleaned.split(/\s+/).filter(Boolean);
+  const nums = [];
+  for (const tok of rawTokens) {
+    const rangeMatch = /^(\d+)-(\d+)$/.exec(tok);
+    if (rangeMatch) {
+      const a = Number(rangeMatch[1]);
+      const b = Number(rangeMatch[2]);
+      if (!Number.isInteger(a) || !Number.isInteger(b) || Math.abs(b - a) > MAX_PROJECT_AUDIO_BUSES) {
+        return { ok: false, error: `無法解析聲道範圍「${tok}」` };
+      }
+      const step = a <= b ? 1 : -1;
+      for (let v = a; step > 0 ? v <= b : v >= b; v += step) nums.push(v);
+      continue;
+    }
+    if (!/^\d+$/.test(tok)) {
+      return { ok: false, error: `無法辨識「${tok}」，請輸入 1–${limit} 的數字` };
+    }
+    nums.push(Number(tok));
+  }
+  const outOfRange = nums.find(n => !Number.isInteger(n) || n < 1 || n > limit);
+  if (outOfRange != null) {
+    return { ok: false, error: `聲道 #${outOfRange} 超出本素材範圍（共 ${limit} 軌：1–${limit}）` };
+  }
+  const seen = new Set();
+  for (const n of nums) {
+    if (seen.has(n)) {
+      return { ok: false, error: `聲道 #${n} 重複指定，同一群組內每個喇叭須對應不同素材聲道` };
+    }
+    seen.add(n);
+  }
+  if (nums.length !== need) {
+    return {
+      ok: false,
+      error: `此編組需要 ${need} 個聲道，目前輸入 ${nums.length} 個`,
+      partialChannels: nums,
+    };
+  }
+  return {
+    ok: true,
+    channels: nums,
+    indices: nums.map(n => n - 1),
+  };
+}
+
+function channelOrderPresetsForLayout(layout, channelOrder = 'smpte') {
+  const key = isDownmixLayout(layout) ? getStreamLayoutSpec(layout).inputLayout : layout;
+  if (key === 'stereo' || key === 'stereoLtRt') {
+    return [
+      { id: 'std', label: '標準連續 (L, R)', offsets: [0, 1] },
+      { id: 'swap-lr', label: '左右對調 (R, L)', offsets: [1, 0] },
+    ];
+  }
+  if (key === '2.1') {
+    return [
+      { id: 'std', label: '標準連續 (L, R, LFE)', offsets: [0, 1, 2] },
+      { id: 'lfe-first', label: 'LFE 在前 (LFE, L, R)', offsets: [1, 2, 0] },
+    ];
+  }
+  if (key === '5.1') {
+    return [
+      { id: 'std', label: '標準連續 (1 2 3 4 5 6)', offsets: [0, 1, 2, 3, 4, 5], hint: '素材依序為 L, R, C, LFE, Ls, Rs' },
+      { id: 'clfe-last', label: 'C/LFE 在後 (1 2 5 6 3 4)', offsets: [0, 1, 4, 5, 2, 3], hint: '素材依序為 L, R, Ls, Rs, C, LFE' },
+      { id: 'swap-clfe', label: 'C/LFE 對調 (1 2 4 3 5 6)', offsets: [0, 1, 3, 2, 4, 5], hint: '素材依序為 L, R, LFE, C, Ls, Rs（例：7 8 10 9 11 12）' },
+      { id: 'film', label: 'Film 電影序 (1 3 2 6 4 5)', offsets: [0, 2, 1, 5, 3, 4], hint: '素材依序為 L, C, R, Ls, Rs, LFE' },
+    ];
+  }
+  if (key === '7.1') {
+    const isSideFirst = channelOrderForLayout('7.1', channelOrder) === 'sideFirst';
+    return [
+      { id: 'std', label: '標準連續 (1–8)', offsets: [0, 1, 2, 3, 4, 5, 6, 7], hint: '依目前 7.1 目標喇叭順序連續對應' },
+      { id: 'clfe-last', label: 'C/LFE 在最後 (1 2 7 8 3 4 5 6)', offsets: [0, 1, 6, 7, 2, 3, 4, 5], hint: '素材將 C, LFE 置於第 7、8 軌' },
+      { id: 'swap-clfe', label: 'C/LFE 對調 (1 2 4 3 5 6 7 8)', offsets: [0, 1, 3, 2, 4, 5, 6, 7], hint: '素材第 3、4 軌為 LFE, C' },
+      { id: 'swap-sur', label: '後／側環繞對調 (1–4 7 8 5 6)', offsets: [0, 1, 2, 3, 6, 7, 4, 5], hint: '交換第 5–6 軌與第 7–8 軌環繞對' },
+      {
+        id: 'film',
+        label: isSideFirst ? 'Film 電影序 (1 3 2 8 4 5 6 7)' : 'Film 電影序 (1 3 2 8 6 7 4 5)',
+        offsets: isSideFirst ? [0, 2, 1, 7, 3, 4, 5, 6] : [0, 2, 1, 7, 5, 6, 3, 4],
+        hint: '素材依序為 L, C, R, Lss, Rss, Lrs, Rrs, LFE',
+      },
+    ];
+  }
+  return [];
+}
+
 /* ===== 依發音語言分組純規則（時間軸／混音器／音軌設定共用） ===== */
 
 function audioLanguageGroupMeta(rawLanguage, role = '') {
@@ -1093,6 +1220,27 @@ function shouldGroupAudioByLanguage(items) {
   if (list.length < 2) return false;
   const buckets = groupAudioItemsByLanguage(list);
   return buckets.some(b => !!b.language);
+}
+
+/**
+ * 判斷一組音訊輸出群組／素材編組是否為 M&E（`language === 'zxx'`、角色以 `ME` 結尾、或名稱明確標示 `ME`／`M&E`）。
+ */
+function isMeAudioGroup(item) {
+  if (!item || typeof item !== 'object') return false;
+  const role = item.role || normalizeGroupRole('', item.layout || 'stereo', item.name || '');
+  return audioLanguageGroupMeta(item.language, role).isMe;
+}
+
+/**
+ * 計算匯出交付時的預設音軌群組：
+ * 只要專案中有任何非 M&E 的音軌群組，M&E 預設一律不勾選（不加入預設輸出，使用者有需要再自行勾選）；
+ * 若整支序列僅有 M&E 音軌（例如獨立 M&E 版本序列），則保留 M&E 避免輸出為空。
+ */
+function defaultDeliveryAudioStreams(streams) {
+  const list = Array.isArray(streams) ? streams : [];
+  if (!list.length) return [];
+  const nonMe = list.filter(stream => stream && !isMeAudioGroup(stream));
+  return nonMe.length ? nonMe : list;
 }
 
 /**
@@ -1189,8 +1337,14 @@ module.exports = {
   inferSourceGroupsFromMap,
   buildSourceGroupsFromPreset,
   sourceChannelGroupLabel,
+  isContiguousChannelIndices,
+  formatSourceChannelRangeLabel,
+  parseChannelSequenceInput,
+  channelOrderPresetsForLayout,
   audioLanguageGroupMeta,
   groupAudioItemsByLanguage,
   shouldGroupAudioByLanguage,
+  isMeAudioGroup,
+  defaultDeliveryAudioStreams,
   formatDistinctiveSourceName,
 };

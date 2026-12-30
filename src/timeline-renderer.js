@@ -50,6 +50,7 @@ const {
   normalizeAudioLanguage,
   uiChannelLabels,
   sourceChannelGroupLabel,
+  formatSourceChannelRangeLabel,
   hasStructuredAudioGroups,
   formatAudioGroupName,
   normalizeMonitorState,
@@ -85,6 +86,7 @@ import {
   planAudioGesturePreview,
 } from './timeline-gesture-transaction.js';
 import { hideCtx, showCtx, showCueMenu, refreshOpenWaveMenu } from './menus.js';
+import { menuLabel } from './ui-icons.js';
 import {
   ensureTimelineSequencesInitialized,
   switchTimelineSequence,
@@ -217,7 +219,7 @@ function sourceGroupRangeInfo(sg, sourceMap, buses){
     }
   }
   const chRange=chNums.length
-    ? (chNums.length===1 ? `Ch ${chNums[0]}` : `Ch ${Math.min(...chNums)}–${Math.max(...chNums)}`)
+    ? formatSourceChannelRangeLabel(chNums)
     : `${(sg.channels||[]).length}ch`;
   const busRange=busRangeLabel(buses, mappedBusIds);
   return { chRange, busRange, mappedBusIds };
@@ -1178,11 +1180,11 @@ function bindTimelineLanguageTabsEvents(tablist){
     const label = code ? (audioLanguageLabel(code) || code) : '全部軌道';
     showCtx(e.clientX, e.clientY, [
       {
-        label: code ? `切換至「${label}」語言檢視` : '顯示全部語言軌道',
+        label: menuLabel('eye', code ? `切換至「${label}」語言檢視` : '顯示全部語言軌道'),
         act: () => selectTimelineLanguageTab(code),
       },
       {
-        label: code ? `複製「${label}」為獨立新序列…` : '複製目前全部軌道為新序列…',
+        label: menuLabel('copy', code ? `複製「${label}」為獨立新序列` : '複製目前全部軌道為新序列'),
         act: () => openCreateSequenceModal({
           defaultSourceId: State.activeSequenceId,
           defaultMode: code ? `lang:${code}` : 'full',
@@ -2191,6 +2193,7 @@ function renderTrackRows(){
 
       if(gut){
         const head=document.createElement('div');
+        head._memberTracks=memberIndices;
         head.className='tl-subgrp-head'+(item.collapsed?' is-collapsed':'')+(anyVis?'':' is-hidden')+(isSoloVisible?' is-solo':'');
         head.style.height=item.h+'px';
         head.style.setProperty('--subgrp-color',grp.color||'#60a5fa');
@@ -2411,6 +2414,9 @@ function renderTrackRows(){
   }
   if(activeEditRow && !keptActiveEdit) activeEditRow.remove();
   if(gut)gut.scrollTop=tlTracks.scrollTop;
+  _subtitleGutterGen++;
+  _cachedSubGutterRows = gut ? [...gut.querySelectorAll('.tl-gtrack')] : [];
+  _cachedCollapsedSubGrpHeads = gut ? [...gut.querySelectorAll('.tl-subgrp-head.is-collapsed')] : [];
   renderCueBlocks();
 }
 function refreshTrackGutterActive(){
@@ -2707,11 +2713,6 @@ function timelineSourceMuted(source,external,fallbackSourceId=null){
   try{ return !!(runtimeId&&typeof Media?.sourceMuted==='function'&&Media.sourceMuted(runtimeId)); }
   catch(_){ return false; }
 }
-function muteButtonMarkup(muted,scope='素材'){
-  const action=muted?'開啟':'關閉';
-  const title=`${action}此${scope}聲音（目前${muted?'已關閉':'已開啟'}）`;
-  return `<button type="button" class="audio-clip-mute${muted?' on':''}" aria-pressed="${muted?'true':'false'}" aria-label="${title}" title="${title}">${muted?'🔇':'🔊'}</button>`;
-}
 function isGroupAllSourcesMuted(entries){
   const sources=[...new Set((entries||[]).map(e=>e?.source).filter(Boolean))];
   if(!sources.length) return false;
@@ -2743,22 +2744,6 @@ function unmuteGroupFeedingSources(entries){
     }
   }
   return changed;
-}
-function toggleTimelineSourceMute(source,{external=false,fallbackSourceId=null,select=false}={}){
-  if(external){
-    if(select) selectExternalAudioClip(source.id,{redraw:false});
-    return runExternalAudioAction('toggleExternalAudioEnabled',[source.id]);
-  }
-  const runtimeId=runtimeAudioSourceId(source,fallbackSourceId);
-  let channels=[];
-  try{ channels=runtimeId&&typeof Media?.sourceChannels==='function' ? Media.sourceChannels(runtimeId) : []; }catch(_){}
-  if(!runtimeId||!channels.length||typeof Media?.toggleSourceMute!=='function'){
-    showToast('此素材的音訊仍在準備中');
-    return false;
-  }
-  Media.toggleSourceMute(runtimeId);
-  drawTimeline();
-  return true;
 }
 function openAudioRoutingForSource(source){
   if(!source) return;
@@ -3441,17 +3426,17 @@ function renderAtrackGutter(){
         ev.preventDefault();
         ev.stopPropagation();
         const menuItems=[
-          { label:`🔊 ${row.label}（顯示 ${row.visibleGroupCount}/${row.groupCount} ${countUnit}）`, disabled:true },
+          { heading:true, label:menuLabel('audio-clip', `${row.label}（顯示 ${row.visibleGroupCount}/${row.groupCount} ${countUnit}）`) },
         ];
         if(row.canFilterMonitored || row.onlyMonitored){
           menuItems.push({
-            label:'🎧 只看監聽中音軌（跟隨 ●）',
+            label:menuLabel('audio-routing', '只看監聽中音軌（跟隨 ●）'),
             checked:!!row.onlyMonitored,
             act:()=>toggleAudioLangOnlyMonitored(row.langKey, row.label),
           });
         }
         if(Array.isArray(row.itemSummaries) && row.itemSummaries.length){
-          menuItems.push({ sep:true });
+          menuItems.push({ sep:true }, { heading:true, section:true, label:'音軌組顯示' });
           for(const it of row.itemSummaries){
             const suffix=[it.detail, it.isMonitored?'監聽中':''].filter(Boolean).join(' · ');
             menuItems.push({
@@ -3464,7 +3449,7 @@ function renderAtrackGutter(){
         if(row.hiddenGroupCount>0 || row.onlyMonitored){
           menuItems.push({ sep:true });
           menuItems.push({
-            label:`👁 恢復顯示全部（${row.groupCount} ${countUnit}）`,
+            label:menuLabel('eye', `恢復顯示全部（${row.groupCount} ${countUnit}）`),
             act:()=>restoreHiddenAudioLanes(row.langKey, row.label),
           });
         }
@@ -3629,7 +3614,6 @@ function renderAtrackGutter(){
           expandBtn+
           monBtn+
           `<span class="aggrp-name" title="${escapeHTML(row.groupName)}${row.rangeText?` (${escapeHTML(row.rangeText)})`:''}${row.sourceFullName?`\n來源：${escapeHTML(row.sourceFullName)}`:''}">${escapeHTML(row.groupName)}</span>`+
-          (allSourcesMuted ? `<button type="button" class="audio-clip-mute aggrp-src-unmute on" aria-pressed="true" title="來源素材目前為靜音，點擊開啟此軌聲音">🔇</button>` : '')+
           `<button type="button" class="aggrp-eye" aria-label="在時間軸隱藏「${escapeHTML(row.groupName)}」" title="在時間軸隱藏「${escapeHTML(row.groupName)}」（不影響配線與匯出；點上方分組標題列即可恢復）">👁</button>`+
           (row.source ? `<button type="button" class="alock aggrp-lock${isSourceLocked?' locked':''}" aria-pressed="${isSourceLocked}" title="${isSourceLocked?'解鎖此音訊軌':'鎖定此音訊軌'}">${isSourceLocked?'🔒':'🔓'}</button>` : '')+
         `</div>`+
@@ -3644,15 +3628,6 @@ function renderAtrackGutter(){
         ev.preventDefault();
         ev.stopPropagation();
         hideTimelineAudioLane(row.laneId, row.groupName);
-      });
-
-      g.querySelector('.aggrp-src-unmute')?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
-      g.querySelector('.aggrp-src-unmute')?.addEventListener('click',ev=>{
-        ev.preventDefault(); ev.stopPropagation();
-        if(unmuteGroupFeedingSources(row.entries)){
-          showToast(`已開啟「${row.groupName}」來源素材聲音`);
-          drawTimeline();
-        }
       });
 
       g.querySelector('.audio-expand-btn')?.addEventListener('click',ev=>{
@@ -3725,7 +3700,7 @@ function renderAtrackGutter(){
       }
 
       g.addEventListener('click', ev => {
-        if (ev.target.closest('.aggrp-mon-dot,.aggrp-btn,.audio-config-btn,.audio-expand-btn,.aggrp-lock,.aggrp-eye,.aggrp-src-unmute')) return;
+        if (ev.target.closest('.aggrp-mon-dot,.aggrp-btn,.audio-config-btn,.audio-expand-btn,.aggrp-lock,.aggrp-eye')) return;
         setSelection({ kind: 'audio', ids: [] });
         focusTrackKind('audio', row.laneId);
         refreshSelectionUI();
@@ -3790,7 +3765,6 @@ function renderAtrackGutter(){
       ? `<span class="audio-src-status${row.routeStatus.unrouted?' is-unrouted':' is-routed'}" title="${escapeHTML(row.routeStatus.title)}">${escapeHTML(row.routeStatus.text)}</span>`
       : '';
     g.innerHTML=`<span class="alabel">${expandBtn}S${row.index+1}</span>`+
-      muteButtonMarkup(muted,row.external?'音檔':'影音素材')+
       `<span class="agsrc-head"><span class="aname" title="${escapeHTML(row.label)}">${escapeHTML(shownName)}</span>${statusPill}</span>`+
       `<span class="audio-wave-controls"><span class="audio-clip-route"></span><button type="button" class="audio-config-btn is-source" title="編輯素材音訊編組與配線（例：1–2 為 2.0FM、5–10 為 5.1FM）">配置</button></span>`+
       `<button type="button" class="agsrc-eye" aria-label="在時間軸隱藏「${escapeHTML(row.label)}」" title="在時間軸隱藏此音軌（不影響配線與匯出；點分組標題列或右鍵選單可恢復）">👁</button>`+
@@ -3813,7 +3787,7 @@ function renderAtrackGutter(){
       openAudioRoutingForSource(source);
     });
     g.addEventListener('click', ev => {
-      if (ev.target.closest('.audio-clip-mute,.audio-config-btn,.alock,.agsrc-eye,.audio-expand-btn')) return;
+      if (ev.target.closest('.audio-config-btn,.alock,.agsrc-eye,.audio-expand-btn')) return;
       setSelection({ kind: 'audio', ids: [] });
       focusTrackKind('audio', row.sourceId);
       refreshSelectionUI();
@@ -3821,12 +3795,6 @@ function renderAtrackGutter(){
       renderAudioTrackRows();
       refreshTrackGutterActive();
       const stSel = $('stSel'); if (stSel) stSel.textContent = '已切換至音訊軌：' + row.label;
-    });
-    const mute=g.querySelector('.audio-clip-mute');
-    mute?.addEventListener('mousedown',ev=>{ ev.preventDefault(); ev.stopPropagation(); });
-    mute?.addEventListener('click',ev=>{
-      ev.preventDefault(); ev.stopPropagation();
-      toggleTimelineSourceMute(source,{external:row.external,fallbackSourceId:row.sourceId,select:row.external});
     });
     const routeLabel=g.querySelector('.audio-clip-route');
     const updateWaveControls=()=>{
@@ -3837,7 +3805,7 @@ function renderAtrackGutter(){
       const waveLabel=selectedOption?waveOptionLabel(selectedOption):laneWave?.label||'MIX（所有聲道）';
       const waveError=selectedOption?.error;
       const waveTitle=waveError?`${waveLabel}\n${waveError.message||waveError}`:waveLabel;
-      const title=`${row.label}\n聲音：${muted?'已關閉':'已開啟'}（點喇叭按鈕切換）\n波形：${waveLabel}\n按右鍵可切換 MIX／來源聲道／人聲（分離配樂）`;
+      const title=`${row.label}\n波形：${waveLabel}\n按右鍵可切換 MIX／來源聲道／人聲（分離配樂）`;
       if(g.title!==title)g.title=title;
       if(routeLabel.title!==waveTitle)routeLabel.title=waveTitle;
       if(routeLabel.textContent!==waveLabel)routeLabel.textContent=waveLabel;
@@ -3941,6 +3909,7 @@ if(_audioGutter){
 }
 function renderCueBlocks(opts){
   if(opts?.selectionOnly === true && syncTimelineSelectionClasses()) return;
+  subtitlePreviewIndex.invalidate();
   renderClipBlocks();
   const rows = [...tlTracks.querySelectorAll('.tl-track')];
   const vw = viewportW();
@@ -4027,6 +3996,7 @@ function renderCueBlocks(opts){
   }
   
   paintSubtitleBlocks(rows, displayList);
+  syncSubtitleGutterPlayheadCues();
 }
 /* y 座標 -> 軌道索引（含垂直捲動位移） */
 
@@ -4070,6 +4040,53 @@ function syncTimelineSelectionClasses(){
 let _playheadEl = null;
 let _inpointEl = null;
 let _lastPlayheadPx = '';
+let _subtitleGutterGen = 0;
+let _cachedSubGutterRows = [];
+let _cachedCollapsedSubGrpHeads = [];
+let _lastLiveCueSig = '';
+
+function syncSubtitleGutterPlayheadCues(t=Media.displayTime()){
+  if(!_cachedSubGutterRows.length && !_cachedCollapsedSubGrpHeads.length) return;
+  const exactFps = getExactFps(State.fps || 25);
+  const time = Number.isFinite(t) ? Math.max(0, t) : 0;
+  // FPS-SYNC：與 renderVideoSub／subtitlePreviewIndex 共用同一精確整數格與半開區間 [start, end)
+  const currentFrame = Math.round(time * exactFps);
+  const activeCues = subtitlePreviewIndex.visibleAtFrame(State.cues, exactFps, currentFrame);
+  let mask = '';
+  let activeTrackSet = null;
+  if(activeCues.length){
+    activeTrackSet = new Set();
+    for(let i = 0; i < activeCues.length; i++){
+      activeTrackSet.add(activeCues[i].track || 0);
+    }
+    mask = [...activeTrackSet].sort((a, b) => a - b).join(',');
+  }
+  const sig = `${_subtitleGutterGen}|${mask}`;
+  if(sig === _lastLiveCueSig) return;
+  _lastLiveCueSig = sig;
+  for(let i = 0; i < _cachedSubGutterRows.length; i++){
+    const row = _cachedSubGutterRows[i];
+    const tk = Number(row.dataset.track) || 0;
+    const hasCue = activeTrackSet ? activeTrackSet.has(tk) : false;
+    if(row.classList.contains('has-playhead-cue') !== hasCue){
+      row.classList.toggle('has-playhead-cue', hasCue);
+    }
+  }
+  for(let i = 0; i < _cachedCollapsedSubGrpHeads.length; i++){
+    const head = _cachedCollapsedSubGrpHeads[i];
+    const members = head._memberTracks || [];
+    let hasCue = false;
+    if(activeTrackSet){
+      for(let j = 0; j < members.length; j++){
+        if(activeTrackSet.has(members[j])){ hasCue = true; break; }
+      }
+    }
+    if(head.classList.contains('has-playhead-cue') !== hasCue){
+      head.classList.toggle('has-playhead-cue', hasCue);
+    }
+  }
+}
+
 function updatePlayhead(t=Media.displayTime()){
   const x=timeToX(t);
   const ph = (_playheadEl && _playheadEl.isConnected) ? _playheadEl : (_playheadEl = $('tlPlayhead'));
@@ -4082,6 +4099,7 @@ function updatePlayhead(t=Media.displayTime()){
     if(State.inPoint!=null){ ip.style.display='block'; ip.style.left=timeToX(State.inPoint)+'px'; }
     else if(ip.style.display!=='none') ip.style.display='none';
   }
+  syncSubtitleGutterPlayheadCues(t);
 }
 export function alignTimelineToPlayhead(){
   const width=viewportW(),scale=State.pxPerSec,time=Media.displayTime();
@@ -4746,6 +4764,7 @@ const _handleDragUpdate = (e) => {
   });
   // 手勢預覽直接改動 cue 時間且尚未 emit 重繪事件，播放中的作用字幕須立刻更新。
   subtitlePreviewIndex.invalidate();
+  syncSubtitleGutterPlayheadCues();
   
   // P3：拖曳期間只更新樣式，用 mousedown 快取的 element 參照（免每 frame 字串選擇器、免全掃 overlap）
   const rows = [...tlTracks.querySelectorAll('.tl-track')];

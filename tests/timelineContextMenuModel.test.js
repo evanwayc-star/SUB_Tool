@@ -6,6 +6,7 @@ import {
   buildVideoClipMenu,
   normalizeWaveOptions,
 } from '../src/timeline-context-menu-model.js';
+import { splitMenuLabel } from '../src/menu-label.js';
 
 const WAVE_OPTIONS = [
   { selection: 'mix', label: 'MIX（所有聲道）', ready: true },
@@ -20,6 +21,14 @@ function itemById(items, id) {
   return items.find(item => item.id === id);
 }
 
+function plainText(item) {
+  return splitMenuLabel(item?.label).text;
+}
+
+function hasSvgIcon(item) {
+  return splitMenuLabel(item?.label).icon.startsWith('<svg ');
+}
+
 function expectCleanSeparators(items) {
   expect(items[0]?.id).not.toBe('separator');
   expect(items.at(-1)?.id).not.toBe('separator');
@@ -32,6 +41,13 @@ function expectCleanSeparators(items) {
 
   const stableIds = itemIds(items).filter(id => id !== 'separator');
   expect(new Set(stableIds).size).toBe(stableIds.length);
+}
+
+function expectNoEllipsisInActions(items) {
+  for (const item of items) {
+    if (item.sep || item.heading || item.note) continue;
+    expect(plainText(item)).not.toMatch(/\.\.\.|…$/);
+  }
 }
 
 describe('normalizeWaveOptions', () => {
@@ -54,18 +70,24 @@ describe('normalizeWaveOptions', () => {
     expect(normalizeWaveOptions({ selection: 'mix' })).toEqual([]);
   });
 
-  it('人聲分離選項保留自己的進度標籤，未分析時可直接開始', () => {
-    const selectWave=vi.fn();
-    const options=normalizeWaveOptions([
-      {id:'mix',label:'MIX（所有聲道）'},
-      {id:'vocals',label:'人聲（分離配樂 42%）',ready:false,statusLabel:true},
+  it('人聲分離選項排在 MIX 之後、個別聲道之前，並保留自己的進度標籤', () => {
+    const selectWave = vi.fn();
+    const options = normalizeWaveOptions([
+      { id: 'mix', label: 'MIX（所有聲道）' },
+      { id: 'ch1', label: 'S1 Ch 1' },
+      { id: 'ch2', label: 'S2 Ch 1' },
+      { id: 'vocals', label: '人聲（分離配樂 42%）', ready: false, statusLabel: true },
     ]);
-    const items=buildAudioTrackMenu({waveOptions:options,selectedWave:'vocals'},{selectWave});
-    const vocal=itemById(items,'wave:vocals');
-    expect(vocal).toMatchObject({label:'人聲（分離配樂 42%）',checked:true});
+    const items = buildAudioTrackMenu({ waveOptions: options, selectedWave: 'vocals' }, { selectWave });
+    const waveIds = itemIds(items).filter(id => id.startsWith('wave:'));
+    expect(waveIds).toEqual(['wave:mix', 'wave:vocals', 'wave:ch1', 'wave:ch2']);
+    const vocal = itemById(items, 'wave:vocals');
+    expect(plainText(vocal)).toBe('人聲（分離配樂 42%）');
+    expect(hasSvgIcon(vocal)).toBe(true);
+    expect(vocal.checked).toBe(true);
     vocal.act();
     expect(selectWave).toHaveBeenCalledWith('vocals');
-    const original=itemById(items,'wave:mix');
+    const original = itemById(items, 'wave:mix');
     original.act();
     expect(selectWave).toHaveBeenLastCalledWith('mix');
   });
@@ -79,13 +101,13 @@ describe('影片／圖片片段右鍵選單', () => {
       itemById(items, 'screen_text_recognition').act();
     }
     expect(recognizeScreenText).toHaveBeenCalledTimes(2);
-    for (const context of [{ isImage:true }, { frozen:true }, { canRecognizeScreenText:false }]) {
-      const items = buildVideoClipMenu({ canRecognizeScreenText:true, ...context }, { recognizeScreenText });
+    for (const context of [{ isImage: true }, { frozen: true }, { canRecognizeScreenText: false }]) {
+      const items = buildVideoClipMenu({ canRecognizeScreenText: true, ...context }, { recognizeScreenText });
       expect(itemIds(items)).not.toContain('screen_text_recognition');
     }
   });
 
-  it('未鎖定影片依安全定位、剪輯、聲音、排列、轉場、移除分組', () => {
+  it('未鎖定影片依定位、剪輯、畫面與轉場、軌道與順序、音訊處理、移除分組，且不含省略號', () => {
     const items = buildVideoClipMenu({
       name: 'master.mov',
       canReveal: true,
@@ -99,39 +121,50 @@ describe('影片／圖片片段右鍵選單', () => {
 
     expect(itemIds(items)).toEqual([
       'heading',
+      'section_locate',
       'reveal_source',
       'seek_clip_start',
       'separator',
+      'section_edit',
       'split_at_playhead',
       'edit_duration',
       'edit_speed',
       'freeze_clip',
-      'edit_geometry',
       'reset_trim',
       'separator',
-      'detach_audio',
-      'hard_limiter',
-      'audio_routing',
+      'section_visual',
+      'edit_geometry',
+      'fade',
+      'crossfade_previous',
       'separator',
+      'section_arrange',
       'move_track_up',
       'move_track_down',
       'swap_previous',
       'swap_next',
       'separator',
-      'fade',
-      'crossfade_previous',
+      'section_audio',
+      'audio_routing',
+      'hard_limiter',
+      'detach_audio',
       'separator',
       'remove_clip',
     ]);
-    expect(items[0]).toMatchObject({ heading: true, label: '🎬 master.mov' });
-    expect(itemById(items, 'reveal_source')?.label).toBe('📂 在檔案管理器中顯示');
-    expect(itemById(items, 'audio_routing')?.label).toBe('🎧 音訊配線…');
-    expect(itemById(items, 'edit_speed')?.label).toBe('⏩ 修改速度／反轉影片…');
-    expect(itemById(items, 'remove_clip')?.label).toBe('🗑 從時間軸移除此片段');
+    expect(items[0].heading).toBe(true);
+    expect(plainText(items[0])).toBe('master.mov');
+    expect(hasSvgIcon(items[0])).toBe(true);
+    expect(plainText(itemById(items, 'reveal_source'))).toBe('在檔案總管中顯示');
+    expect(plainText(itemById(items, 'audio_routing'))).toBe('音訊配線');
+    expect(plainText(itemById(items, 'edit_speed'))).toBe('修改速度／反轉影片');
+    expect(plainText(itemById(items, 'fade'))).toBe('淡入淡出（轉場）');
+    expect(itemById(items, 'fade')?.checked).toBe(true);
+    expect(plainText(itemById(items, 'remove_clip'))).toBe('從時間軸移除此片段');
+    expect(itemById(items, 'remove_clip')?.danger).toBe(true);
+    expectNoEllipsisInActions(items);
     expectCleanSeparators(items);
   });
 
-  it('圖片保留剪輯與排列組，但完整省略影音組', () => {
+  it('圖片保留剪輯、畫面與排列組，使用 SVG 標題圖示並完整省略影音組', () => {
     const items = buildVideoClipMenu({
       name: 'still.png',
       isImage: true,
@@ -145,36 +178,44 @@ describe('影片／圖片片段右鍵選單', () => {
 
     expect(itemIds(items)).toEqual([
       'heading',
+      'section_locate',
       'reveal_source',
       'seek_clip_start',
       'separator',
+      'section_edit',
       'split_at_playhead',
       'edit_duration',
-      'edit_geometry',
       'reset_trim',
       'separator',
+      'section_visual',
+      'edit_geometry',
+      'fade',
+      'crossfade_previous',
+      'separator',
+      'section_arrange',
       'move_track_up',
       'move_track_down',
       'swap_previous',
       'swap_next',
       'separator',
-      'fade',
-      'crossfade_previous',
-      'separator',
       'remove_clip',
     ]);
-    expect(items[0]).toMatchObject({ heading: true, label: '🖼 still.png' });
+    expect(items[0].heading).toBe(true);
+    expect(plainText(items[0])).toBe('still.png');
+    expect(hasSvgIcon(items[0])).toBe(true);
+    expect(plainText(itemById(items, 'edit_geometry'))).toBe('圖片大小與位置');
     expect(itemIds(items)).not.toContain('detach_audio');
     expect(itemIds(items)).not.toContain('audio_routing');
+    expectNoEllipsisInActions(items);
     expectCleanSeparators(items);
   });
 
   it.each([
-    { name: '鎖定影片', isImage: false, heading: '🎬 locked.mov' },
-    { name: '鎖定圖片', isImage: true, heading: '🖼 locked.png' },
-  ])('$name 只保留檔案定位與播放頭安全操作', ({ isImage, heading }) => {
+    { name: '鎖定影片', isImage: false, fileName: 'locked.mov' },
+    { name: '鎖定圖片', isImage: true, fileName: 'locked.png' },
+  ])('$name 只保留檔案定位與播放頭安全操作', ({ isImage, fileName }) => {
     const items = buildVideoClipMenu({
-      name: isImage ? 'locked.png' : 'locked.mov',
+      name: fileName,
       isImage,
       locked: true,
       canReveal: true,
@@ -188,15 +229,18 @@ describe('影片／圖片片段右鍵選單', () => {
     expect(itemIds(items)).toEqual([
       'heading',
       'locked_status',
+      'section_locate',
       'reveal_source',
       'seek_clip_start',
     ]);
-    expect(items[0]).toMatchObject({ heading: true, label: heading });
+    expect(items[0].heading).toBe(true);
+    expect(plainText(items[0])).toBe(fileName);
+    expect(hasSvgIcon(items[0])).toBe(true);
     expect(itemById(items, 'locked_status')).toMatchObject({
       note: true,
       tone: 'locked',
-      label: '🔒 此視訊軌已鎖定',
     });
+    expect(plainText(itemById(items, 'locked_status'))).toBe('此視訊軌已鎖定');
     expectCleanSeparators(items);
   });
 
@@ -222,9 +266,9 @@ describe('影片／圖片片段右鍵選單', () => {
 
 describe('音訊片段右鍵選單', () => {
   it.each([
-    { locked: false, expectedHeadingIndex: 0 },
-    { locked: true, expectedHeadingIndex: 0 },
-  ])('影片原音 locked=$locked 仍保留定位、辨識、配線與波形', ({ locked }) => {
+    { locked: false },
+    { locked: true },
+  ])('影片原音 locked=$locked 仍保留定位、配線、辨識與波形', ({ locked }) => {
     const items = buildAudioClipMenu({
       name: 'master.mov',
       external: false,
@@ -236,11 +280,13 @@ describe('音訊片段右鍵選單', () => {
     const expected = [
       'heading',
       ...(locked ? ['locked_status'] : []),
+      'section_locate',
       'reveal_source',
-      'speech_recognition',
       'separator',
-      'hard_limiter',
+      'section_audio',
       'audio_routing',
+      'hard_limiter',
+      'speech_recognition',
       'separator',
       'wave_heading',
       'wave:mix',
@@ -250,30 +296,32 @@ describe('音訊片段右鍵選單', () => {
     expect(itemIds(items)).toEqual(expected);
     expect(itemById(items, 'wave:ch1')?.checked).toBe(true);
     expect(itemById(items, 'wave:mix')?.checked).toBe(false);
+    expectNoEllipsisInActions(items);
     expectCleanSeparators(items);
   });
 
-  it('未鎖定外部音訊依定位、分析、片段、配線、波形、移除分組', () => {
+  it('未鎖定外部音訊依定位、剪輯、音訊與辨識、波形、移除分組，且不再提供片段靜音切換', () => {
     const items = buildAudioClipMenu({
       name: 'voice.wav',
       external: true,
       canReveal: true,
       canSplit: true,
-      enabled: true,
       waveOptions: WAVE_OPTIONS,
     });
 
     expect(itemIds(items)).toEqual([
       'heading',
+      'section_locate',
       'reveal_source',
-      'speech_recognition',
-      'separator',
       'seek_audio_start',
-      'split_at_playhead',
-      'toggle_audio',
       'separator',
-      'hard_limiter',
+      'section_clip',
+      'split_at_playhead',
+      'separator',
+      'section_audio',
       'audio_routing',
+      'hard_limiter',
+      'speech_recognition',
       'separator',
       'wave_heading',
       'wave:mix',
@@ -281,40 +329,44 @@ describe('音訊片段右鍵選單', () => {
       'separator',
       'remove_audio',
     ]);
-    expect(itemById(items, 'remove_audio')?.label).toBe('🗑 從時間軸移除此片段');
+    expect(itemIds(items)).not.toContain('toggle_audio');
+    expect(plainText(itemById(items, 'remove_audio'))).toBe('從時間軸移除此片段');
+    expect(itemById(items, 'remove_audio')?.danger).toBe(true);
+    expectNoEllipsisInActions(items);
     expectCleanSeparators(items);
   });
 
-  it('鎖定外部音訊隱藏切割與移除，其他安全操作維持原順序', () => {
+  it('鎖定外部音訊隱藏剪輯區塊與移除，其他安全操作維持原順序', () => {
     const items = buildAudioClipMenu({
       name: 'locked.wav',
       external: true,
       locked: true,
       canReveal: true,
       canSplit: true,
-      enabled: false,
       waveOptions: WAVE_OPTIONS,
     });
 
     expect(itemIds(items)).toEqual([
       'heading',
       'locked_status',
+      'section_locate',
       'reveal_source',
-      'speech_recognition',
-      'separator',
       'seek_audio_start',
-      'toggle_audio',
       'separator',
-      'hard_limiter',
+      'section_audio',
       'audio_routing',
+      'hard_limiter',
+      'speech_recognition',
       'separator',
       'wave_heading',
       'wave:mix',
       'wave:ch1',
     ]);
+    expect(itemIds(items)).not.toContain('section_clip');
     expect(itemIds(items)).not.toContain('split_at_playhead');
+    expect(itemIds(items)).not.toContain('toggle_audio');
     expect(itemIds(items)).not.toContain('remove_audio');
-    expect(itemById(items, 'toggle_audio')?.label).toContain('開啟');
+    expectNoEllipsisInActions(items);
     expectCleanSeparators(items);
   });
 
@@ -329,17 +381,17 @@ describe('音訊片段右鍵選單', () => {
 });
 
 describe('音訊軌道空白區與列頭選單', () => {
-  it('同列切片波形不同時顯示混合狀態，操作明確套用整列',()=>{
-    const items=buildAudioTrackMenu({
-      waveOptions:WAVE_OPTIONS,selectedWave:'mixed',waveSourceCount:2,
+  it('同列切片波形不同時顯示混合狀態，操作明確套用整列', () => {
+    const items = buildAudioTrackMenu({
+      waveOptions: WAVE_OPTIONS, selectedWave: 'mixed', waveSourceCount: 2,
     });
-    expect(itemById(items,'wave_heading').label).toBe('顯示整列各片段的波形');
-    expect(itemById(items,'wave_mixed')).toMatchObject({note:true,label:'混合（依各片段）；選取後套用整列'});
-    expect(itemById(items,'wave:mix').checked).toBe(false);
-    expect(itemById(items,'wave:ch1').checked).toBe(false);
+    expect(itemById(items, 'wave_heading').label).toBe('顯示整列各片段的波形');
+    expect(itemById(items, 'wave_mixed')).toMatchObject({ note: true, label: '混合（依各片段）；選取後套用整列' });
+    expect(itemById(items, 'wave:mix').checked).toBe(false);
+    expect(itemById(items, 'wave:ch1').checked).toBe(false);
   });
 
-  it.each([false, true])('locked=%s 依序顯示定位、配線與波形', locked => {
+  it.each([false, true])('locked=%s 依序顯示定位、音訊配置與波形', locked => {
     const items = buildAudioTrackMenu({
       name: 'track.wav',
       external: true,
@@ -351,15 +403,18 @@ describe('音訊軌道空白區與列頭選單', () => {
     expect(itemIds(items)).toEqual([
       'heading',
       ...(locked ? ['locked_status'] : []),
+      'section_locate',
       'reveal_source',
       'separator',
-      'hard_limiter',
+      'section_audio',
       'audio_routing',
+      'hard_limiter',
       'separator',
       'wave_heading',
       'wave:mix',
       'wave:ch1',
     ]);
+    expectNoEllipsisInActions(items);
     expectCleanSeparators(items);
   });
 });

@@ -526,4 +526,44 @@ describe('Project 與 History 共用已提交快照',()=>{
     expect(oldEntry.snap.cues[0]).toMatchObject({text:'已提交',style:{fontSize:88}});
     expect(History.stack[History.hi].snap.cues[0]).toMatchObject({text:'新專案',style:{fontSize:92}});
   });
+
+  it('舊專案載入時自動解除外部音檔 enabled=false 與影片片段 muted=true（含所有分頁序列）',async()=>{
+    Project.apply({
+      app:'SUB Tool',
+      version:3,
+      fps:24,
+      tracks:[{name:'字幕'}],
+      cues:[],
+      clips:[{id:'c1',name:'main.mov',path:'C:/main.mov',offset:0,in:0,out:10,dur:10,muted:true}],
+      externalAudioSources:[{audioSourceId:'ext1',name:'20FM.wav',path:'C:/20FM.wav',offset:0,in:0,out:10,duration:10,enabled:false}],
+      sequences:[
+        {
+          id:'main',
+          name:'主序列',
+          tracks:[{name:'字幕'}],
+          cues:[],
+          clips:[{id:'c1',name:'main.mov',path:'C:/main.mov',offset:0,in:0,out:10,dur:10,muted:true}],
+          externalAudioSources:[{audioSourceId:'ext1',name:'20FM.wav',path:'C:/20FM.wav',offset:0,in:0,out:10,duration:10,enabled:false}],
+        },
+        {
+          id:'seq-en',
+          name:'英語',
+          tracks:[{name:'英語'}],
+          cues:[],
+          clips:[{id:'c2',name:'en.mov',path:'C:/en.mov',offset:0,in:0,out:10,dur:10,muted:true}],
+          externalAudioSources:[{audioSourceId:'ext2',name:'en_20FM.wav',path:'C:/en_20FM.wav',offset:0,in:0,out:10,duration:10,enabled:false}],
+        },
+      ],
+      activeSequenceId:'main',
+    });
+    expect(State.externalAudioState[0].enabled).toBe(true);
+    expect(State.timelineSequences[0].snapshot.externalAudioState[0].enabled).toBe(true);
+    expect(State.timelineSequences[0].snapshot.clips[0].muted).toBe(false);
+    expect(State.timelineSequences[1].snapshot.externalAudioState[0].enabled).toBe(true);
+    expect(State.timelineSequences[1].snapshot.clips[0].muted).toBe(false);
+    await Project.saveAs();
+    const saved=decode(desk.saveProject.mock.calls[0][1]);
+    expect(saved.externalAudioSources[0].enabled).toBe(true);
+    expect(saved.clips[0].muted).toBe(false);
+  });
 });

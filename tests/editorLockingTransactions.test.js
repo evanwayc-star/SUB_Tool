@@ -147,19 +147,17 @@ it.each(['none','forward','backward'])('刪除影片後只選合法相鄰段，�
   expect(History.stack).toHaveLength(2);
 });
 
-it.each(['context','mute','select'])('鎖定外音的 %s 入口保留字幕選取，唯讀選單、播放定位和 mute 可用',async action=>{
+it.each(['context','select'])('鎖定外音的 %s 入口保留字幕選取，唯讀選單與播放定位可用且無列頭靜音鈕',async action=>{
   const asset=Media.createExternalAudioSource({audioSourceId:'locked-audio',duration:4,path:'C:/locked.wav',offset:2,locked:true});
   History.reset();Timeline.drawTimeline();
+  expect(document.querySelector('.agtrack[data-audio-source-id="locked-audio"] .audio-clip-mute')).toBe(null);
   if(action==='context'){
     context(document.querySelector('.external-audio-block'));
     expect(document.querySelector('[data-menu-id="locked_status"]')).not.toBe(null);
     expect(document.querySelector('[data-menu-id="remove_audio"]')).toBe(null);
+    expect(document.querySelector('[data-menu-id="toggle_audio"]')).toBe(null);
     document.querySelector('[data-menu-id="seek_audio_start"]').click();
     expect(Media.seek).toHaveBeenLastCalledWith(2);
-  }else if(action==='mute'){
-    document.querySelector('.agtrack[data-audio-source-id="locked-audio"] .audio-clip-mute').click();
-    await Promise.resolve();expect(asset.enabled).toBe(false);expect(State.externalAudioState[0].enabled).toBe(false);
-    expect(History.stack).toHaveLength(2);
   }else Timeline.selectExternalAudioClip(asset.id);
   expect(State.selectedId).toBe('keep');expect(State.selectedAudioClipId).toBe(null);expect(State.activeTrackKind).toBe('sub');
 });

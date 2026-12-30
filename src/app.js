@@ -67,6 +67,7 @@ import { activeModal, setIn, setOut, nudge, stepBoundary, dispatchWorkspaceActio
 import { Project, isProjectDirty } from './project.js';
 import { Seq } from './sequence.js';
 import { showCtx, hideCtx, showCueMenu, showPlayerMenu } from './menus.js';
+import { menuLabel } from './ui-icons.js';
 import { History, recordHistory, renderHistory, syncCompareSnapshot } from './history.js';
 import { pocTest as _wcPocTest, demuxFile as _wcDemux, TrackDecoder as _wcTrackDecoder, demuxIndex as _wcDemuxIndex, SampleReader as _wcSampleReader } from './decode/diagnostics.js'; // WebCodecs 診斷入口（掛 window.SUB.WC）
 import { WCPreview } from './decode/player.js'; // 階段1：WebCodecs 接管原生預覽畫面（rafLoop 每幀 tick）
@@ -159,8 +160,8 @@ on('note:openInPanel', n => focusNoteInPanel(n, { open: true }));
 on('note:selectInPanel', n => focusNoteInPanel(n, { open: false }));
 on('cue:openEdit', StylePanelController.openCueEditModal);
 on('action', doAction);
-// 原生視窗讓位／回歸時，來源提示也須改讀目前可見的 presenter。
-on('mpv:sync', ()=>{_syncMpvPanel();updatePreviewViews();wakeAppTicker();});
+// 原生視窗讓位／回歸時，來源提示與監看時間碼也須改讀目前可見的 presenter。
+on('mpv:sync', ()=>{_syncMpvPanel();updatePreviewViews();renderTimecodeWatermark();wakeAppTicker();});
 on('history:record', recordHistory); // 供 media.js 等低階模組記錄歷史（避免 media→history 循環相依）
 on('history:inspect', target => {
   if (!target) return;
@@ -302,9 +303,11 @@ _videoSub?.addEventListener('contextmenu', e => {
     if (changed) { styleChanged(); recordHistory(preset ? label : label + cueSuffix(cue)); }
   };
 
-  const items = [];
-  items.push({label:'↔ 水平置中', act:()=>alignPreview({ posX:50, align:'center' }, '字幕水平置中')});
-  items.push({label:'↕ 垂直置中', act:()=>alignPreview({ posY:50, valign:'middle' }, '字幕垂直置中')});
+  const items = [
+    { heading: true, label: menuLabel('subtitles', '字幕對齊') },
+    { label: menuLabel('align-center-h', '水平置中'), act:()=>alignPreview({ posX:50, align:'center' }, '字幕水平置中') },
+    { label: menuLabel('align-center-v', '垂直置中'), act:()=>alignPreview({ posY:50, valign:'middle' }, '字幕垂直置中') },
+  ];
   
   showCtx(e.clientX, e.clientY, items);
 });
@@ -1394,32 +1397,6 @@ async function initDesktop(){
   window.SUB.WC = { pocTest: _wcPocTest, demuxFile: _wcDemux, TrackDecoder: _wcTrackDecoder, preview: WCPreview,
     demuxIndex: _wcDemuxIndex, SampleReader: _wcSampleReader }; // 階段0 PoC＋階段1 預覽＋v4.29 串流式 demux（驗證/診斷入口）
   window.SUB.SubStyle = { effStyle, styleToCss, styleMatchesPreset, pruneRedundantCueStyle, verticalChars, STYLE_DEFAULTS, CUE_STYLE_KEYS, ASS_PLAY_RES, loadPresets, getPresets, getAllPresets, BUILTIN_PRESETS, isBuiltinPresetName, savePresets, styleSnapshot, loadFonts, getFonts, anchorPct }; // v4.23 字幕樣式（驗證/診斷入口）
-}
-
-{
-  const audioTracksCountInput = document.getElementById('projectAudioTracksCount');
-  if (audioTracksCountInput) {
-    const syncBusCountInput = () => {
-      audioTracksCountInput.value = String(State.audioProject?.buses?.length ?? 2);
-    };
-    audioTracksCountInput.addEventListener('change', async () => {
-      const raw = String(audioTracksCountInput.value ?? '').trim();
-      const val = /^\d+$/.test(raw) ? Number(raw) : NaN;
-      if (!Number.isInteger(val) || val < 0 || val > 64) {
-        syncBusCountInput();
-        return;
-      }
-      if (typeof AudioRouting !== 'undefined' && AudioRouting.setBusCount) {
-        if (await AudioRouting.setBusCount(val)) {
-          const actual = State.audioProject?.buses?.length ?? val;
-          audioTracksCountInput.value = String(actual);
-          setStatus(`已將專案音軌數設定為 ${actual}`, 'ok');
-        } else {
-          syncBusCountInput();
-        }
-      }
-    });
-  }
 }
 
 init();

@@ -29,11 +29,11 @@ function measureDelivery() {
   const chapter = card.querySelector('.delivery-chapter-options');
   const checkbox = chapter?.querySelector('input');
   const caption = checkbox?.nextElementSibling;
-  const help = chapter?.querySelector('.delivery-option-help');
+  const help = card.querySelector('.delivery-option-help');
   const option = checkbox ? {
     aligned: Math.abs((box(checkbox).top + box(checkbox).height / 2) - (box(caption).top + box(caption).height / 2)) < 1,
-    helpFits: box(help).left >= box(card).left && box(help).right <= box(card).right,
-    description: document.getElementById(checkbox.getAttribute('aria-describedby'))?.textContent,
+    fitsInCard: box(chapter).left >= box(card).left - 1 && box(chapter).right <= box(card).right + 1,
+    hasNoVerboseHelp: help === null,
   } : null;
   return {
     width: innerWidth,
@@ -80,15 +80,14 @@ async function inspectDelivery(client, dir) {
     assert.deepEqual(result.horizontalOverflow, [], `${result.width}px 控制項不可超出輸出項目`);
     assert(result.selectText.every(select => select.fits), `${result.width}px 格式、畫面尺寸與影格率完整可讀：${JSON.stringify(result.selectText)}`);
     assert(result.inputHeights.every(height => height === 34), `${result.width}px 規格與檔案輸入高度一致`);
-    assert(result.option.aligned && result.option.helpFits, `${result.width}px 書籤勾選與說明對齊`);
-    assert.equal(result.option.description, '寫入章節，供支援章節的播放器快速跳轉。');
+    assert(result.option.aligned && result.option.fitsInCard && result.option.hasNoVerboseHelp, `${result.width}px 書籤勾選對齊且無冗餘說明字`);
   }
   await client.evaluate(`(() => {
     const input = document.querySelector('.ev-chapter-notes'); input.click();
     document.getElementById('evAddRowBtn').click();
   })()`);
   assert.equal(await client.evaluate('document.querySelector(".ev-chapter-notes").checked'), true, '新增輸出保留原項目的書籤設定');
-  assert.equal(await client.evaluate('new Set([...document.querySelectorAll(".ev-chapter-notes")].map(input=>input.getAttribute("aria-describedby"))).size'), 2, '每個書籤說明各自關聯');
+  assert.equal(await client.evaluate('document.querySelectorAll(".ev-chapter-notes").length'), 2, '每列皆具備獨立書籤勾選項');
   await client.evaluate('document.querySelector(".ev-del[data-idx=\\"1\\"]").click()');
   const variants = [];
   for (const [format, width, height] of [['airline-dmpes',1600,900], ['bd-iso',1600,900], ['airline-dmpes',901,600], ['bd-iso',375,812], ['h264',375,812]]) {

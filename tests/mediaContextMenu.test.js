@@ -208,11 +208,11 @@ describe('延遲音訊選單的原來源資格',()=>{
     document.getElementById(gutter?'tlGutterAtracks':'tlAtracks').appendChild(element);
     await loadMenus();openContextMenu(element);return element;
   }
-  it.each(['remove_audio','toggle_audio','split_at_playhead','seek_audio_start','audio_routing','speech_recognition','wave:mix','reveal_source','hard_limiter'])('同ID新來源不能接受舊選單的 %s',async action=>{
+  it.each(['remove_audio','split_at_playhead','seek_audio_start','audio_routing','speech_recognition','wave:mix','reveal_source','hard_limiter'])('同ID新來源不能接受舊選單的 %s',async action=>{
     const original=source();await mountAudio(original);
     const replacement={...original,name:'replacement.wav',path:'C:/replacement.wav'};mocks.State.externalAudioState=[replacement];
     const item=document.querySelector(`[data-menu-id="${action}"]`);expect(item).toBeTruthy();item.click();
-    expect(mocks.removeExternalAudio).not.toHaveBeenCalled();expect(mocks.toggleExternalAudioEnabled).not.toHaveBeenCalled();expect(mocks.splitExternalAudio).not.toHaveBeenCalled();
+    expect(mocks.removeExternalAudio).not.toHaveBeenCalled();expect(mocks.splitExternalAudio).not.toHaveBeenCalled();
     expect(mocks.showSourceInFolder).not.toHaveBeenCalled();expect(mocks.setSourceWaveSelection).not.toHaveBeenCalled();expect(mocks.openHardLimiterDialog).not.toHaveBeenCalled();
     const {AudioRouting}=await import('../src/audio-routing.js');const {openSpeechRecognitionDialog}=await import('../src/speech-recognition.js');const {requestPointerSeek}=await import('../src/timeline-interaction-engine.js');
     expect(AudioRouting.openForSource).not.toHaveBeenCalled();expect(openSpeechRecognitionDialog).not.toHaveBeenCalled();expect(requestPointerSeek).not.toHaveBeenCalled();

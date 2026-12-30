@@ -143,7 +143,7 @@ export function _syncMpvPanel(){
   // Only the dialog itself covers the native video, not its full-screen backdrop.
   if($('modalBg')?.classList.contains('show')) add($('modalBg').querySelector('.modal'));
   add(document.querySelector('#settingsModal .settings-modal-content'));
-  add(document.querySelector('dialog[data-confirmation-dialog][open]'));
+  document.querySelectorAll('dialog[data-top-dialog][open], dialog[data-confirmation-dialog][open]').forEach(add);
   document.querySelectorAll('.float-panel.show').forEach(add);
   add($('searchDialog'));
   if($('ctxmenu')?.classList.contains('show')) add($('ctxmenu'));
@@ -313,7 +313,15 @@ function syncMpvTimecodeWatermark(text, rect){
   const sig=payload ? `${payload.text}|${payload.rect.x}|${payload.rect.y}|${payload.rect.w}|${payload.rect.h}` : '';
   if(sig===_mpvTimecodeWatermarkSig) return;
   _mpvTimecodeWatermarkSig=sig;
-  try{ mpv.setTimecodeWatermark(payload).catch(()=>{}); }catch(e){}
+  try{
+    mpv.setTimecodeWatermark(payload).then(ok=>{
+      if(ok===false && _mpvTimecodeWatermarkSig===sig) _mpvTimecodeWatermarkSig='';
+    }).catch(()=>{
+      if(_mpvTimecodeWatermarkSig===sig) _mpvTimecodeWatermarkSig='';
+    });
+  }catch(e){
+    _mpvTimecodeWatermarkSig='';
+  }
 }
 
 export function renderTimecodeWatermark(time=Media.displayTime(), stageRect){

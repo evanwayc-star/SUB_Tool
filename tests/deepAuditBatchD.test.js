@@ -748,10 +748,9 @@ Dialogue: 0,0:00:03.00,0:00:04.00,ExtMain,,0,0,0,,{\\i1}外部斜體句
     expect(State.activeTrackKind).toBe('sub');
   });
 
-  it('11. [H-10 / L-9] index.html & app.js support 0..64 project audio tracks and guard untimed compare seeks', async () => {
-    const countInput = document.getElementById('projectAudioTracksCount');
-    expect(countInput?.getAttribute('min')).toBe('0');
-    expect(countInput?.getAttribute('max')).toBe('64');
+  it('11. [H-10 / L-9] AudioRouting supports 0..64 project audio tracks without toolbar count box and app.js guards untimed compare seeks', async () => {
+    expect(document.getElementById('projectAudioTracksCount')).toBeNull();
+    expect(document.querySelector('.project-audio-count')).toBeNull();
 
     expect(await AudioRouting.setBusCount(2)).toBe(true);
     expect(State.audioProject.buses).toHaveLength(2);
@@ -765,6 +764,5 @@ Dialogue: 0,0:00:03.00,0:00:04.00,ExtMain,,0,0,0,,{\\i1}外部斜體句
 
     const appSource = fs.readFileSync(path.resolve('src/app.js'), 'utf8');
     expect(appSource).toContain('if (cue.timed !== false) requestPointerSeek(cue.start);');
-    expect(appSource).toContain('!Number.isInteger(val) || val < 0 || val > 64');
   });
 });

@@ -6,6 +6,7 @@ import {
   buildSubtitleGroups,
   buildTimelineSubtitleLayout,
   findSubtitleGroupByIndices,
+  isMultiLanguageSubtitleTracks,
   parseSubtitleTrackName,
   resolveSubtitleTrackMeta,
   selectAudioStreamsForLanguage,
@@ -314,5 +315,60 @@ describe('多語分組字幕交付燒錄與專案存檔還原', () => {
     // 舊專案與其他自訂發音語言仍可正規化並寫入標準語言代碼
     expect(audioGroups.normalizeAudioLanguage('日語')).toBe('jpn');
     expect(audioGroups.audioLanguageLabel('jpn')).toBe('日語');
+  });
+
+  it('isMultiLanguageSubtitleTracks 準確區分未設語言、單一語言多軌與多語言多軌', () => {
+    expect(isMultiLanguageSubtitleTracks([{ name: '軌道 1' }, { name: 'ENCORE 字幕' }, { name: 'ENCORE 字幕' }])).toBe(false);
+    expect(isMultiLanguageSubtitleTracks([{ name: 'CH-對白' }, { name: 'CH-字卡' }])).toBe(false);
+    expect(isMultiLanguageSubtitleTracks([
+      { name: 'CH_英語-01' }, { name: 'CH_英語-02' },
+      { name: 'CH_國語-01' }, { name: 'CH_國語-02' },
+    ])).toBe(true);
+    expect(isMultiLanguageSubtitleTracks([
+      { name: '軌道 1', group: '', language: 'cmn', audioLanguage: 'eng' },
+      { name: '軌道 2', group: '', language: 'cmn', audioLanguage: 'cmn' },
+    ])).toBe(true);
+  });
+
+  it('播放時間點落在字幕半開區間 [start, end) 時，對應字幕軌標頭 (.tl-gtrack) 自動亮起 has-playhead-cue', () => {
+    State.fps = 24;
+    State.tracks = [
+      { name: 'CH-對白', visible: true, locked: true, language: 'cmn', audioLanguage: 'cmn', group: 'CH' },
+      { name: 'CH-歌詞', visible: true, locked: true, language: 'cmn', audioLanguage: 'cmn', group: 'CH' },
+    ];
+    State.trackCount = 2;
+    State.listTrack = 0;
+    State.cues = [
+      { id: 'c1', track: 0, start: 1.0, end: 3.0, text: '一份辣椒刀豆' },
+      { id: 'c2', track: 1, start: 2.5, end: 4.0, text: '副歌歌詞' },
+      { id: 'c3', track: 1, timed: false, start: 1.0, end: 3.0, text: '未定時字幕不應亮燈' },
+    ];
+    Timeline.drawTimeline();
+
+    const rows = () => [...document.querySelectorAll('#tlGutterTracks .tl-gtrack')];
+    expect(rows()).toHaveLength(2);
+
+    // 0.5s：兩軌皆無字幕
+    Timeline.updatePlayhead(0.5);
+    expect(rows().map(r => r.classList.contains('has-playhead-cue'))).toEqual([false, false]);
+
+    // 1.5s：僅 CH-對白 有字幕（未定時 timed:false 不觸發）
+    Timeline.updatePlayhead(1.5);
+    expect(rows().map(r => r.classList.contains('has-playhead-cue'))).toEqual([true, false]);
+
+    // 2.75s：CH-對白 與 CH-歌詞 同時有字幕
+    Timeline.updatePlayhead(2.75);
+    expect(rows().map(r => r.classList.contains('has-playhead-cue'))).toEqual([true, true]);
+
+    // 3.0s（精確 Out 半開邊界）：CH-對白 結束熄燈，僅 CH-歌詞 亮起
+    Timeline.updatePlayhead(3.0);
+    expect(rows().map(r => r.classList.contains('has-playhead-cue'))).toEqual([false, true]);
+
+    // 摺疊 CH 分組時，摺疊分組標題列亦同步反映組內當下是否有字幕
+    document.querySelector('#tlGutterTracks .tl-subgrp-toggle')?.click();
+    Timeline.updatePlayhead(3.0);
+    expect(document.querySelector('#tlGutterTracks .tl-subgrp-head.is-collapsed')?.classList.contains('has-playhead-cue')).toBe(true);
+    Timeline.updatePlayhead(5.0);
+    expect(document.querySelector('#tlGutterTracks .tl-subgrp-head.is-collapsed')?.classList.contains('has-playhead-cue')).toBe(false);
   });
 });

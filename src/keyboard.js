@@ -84,7 +84,7 @@ function consumeKey(event) {
 }
 
 function activeModal() {
-  return document.querySelector('dialog[data-confirmation-dialog][open]') ||
+  return document.querySelector('dialog[data-top-dialog][open], dialog[data-confirmation-dialog][open]') ||
     document.getElementById('settingsModal') || document.querySelector('#modalBg.show');
 }
 
@@ -155,7 +155,7 @@ if (typeof window !== 'undefined') {
       return;
     }
     if (key === 'Escape') {
-      if (modal?.matches('dialog[data-confirmation-dialog]')) event.stopPropagation(); // native dialog cancel
+      if (modal?.matches('dialog[data-top-dialog], dialog[data-confirmation-dialog]')) event.stopPropagation(); // native dialog cancel
       else if (!modal && target?.matches?.('select, ' + NON_TEXT_CONTROL)) releaseControlFocus(target);
       return;
     }
