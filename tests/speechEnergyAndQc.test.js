@@ -68,10 +68,11 @@ beforeAll(async () => {
 });
 
 describe('可見字數計算與語音對齊設定白名單', () => {
-  it('countSubtitleVisibleChars 剝除 HTML/ASS 標籤、換行與半全形空格，並確認檢查面板不含已取消之 CPS／最短格數列', () => {
+  it('countSubtitleVisibleChars 剝除 HTML/ASS 標籤、換行與半全形空格，並確認過短／語速檢查僅列於參考區且不自動拉長字幕', () => {
     expect(countSubtitleVisibleChars('<b>你好</b> <i>世界</i>\\N{\\an8}　測試')).toBe(6);
     expect(document.getElementById('cpOverCps')).toBeNull();
-    expect(document.getElementById('cpShortDur')).toBeNull();
+    expect(document.getElementById('cpShortDur')?.classList.contains('cp-issue')).toBe(false);
+    expect(document.getElementById('cpHighCps')?.classList.contains('cp-issue')).toBe(false);
     expect(document.querySelector('[data-act="fix-short-cues"]')).toBeNull();
   });
 

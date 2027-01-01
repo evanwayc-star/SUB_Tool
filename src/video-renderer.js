@@ -167,6 +167,7 @@ export function _syncMpvPanel(){
   if($('ctxsubmenu')?.classList.contains('show')) add($('ctxsubmenu'));
   if($('toast')?.classList.contains('show')) add($('toast'));
   if($('tsFontListbox') && !$('tsFontListbox').hidden) add($('tsFontListbox'));
+  if($('tsPresetListbox') && !$('tsPresetListbox').hidden) add($('tsPresetListbox'));
   document.querySelectorAll('.menu.open .items').forEach(add);
   _watchMpvOverlays(observed);
   getNativePreviewRuntime().setNativeViewport({
@@ -375,7 +376,7 @@ export function toggleTimecodeWatermark(){
   btn?.setAttribute('aria-pressed',String(State.timecodeWatermark));
   renderTimecodeWatermark(Media.displayTime());
   saveConfig();
-  showToast(State.timecodeWatermark?'時間碼浮水印：開（僅播放器監看，不燒入匯出）':'時間碼浮水印：關');
+  showToast(State.timecodeWatermark?'TC 浮水印：開':'TC 浮水印：關');
 }
 
 let _lastStageH = 0;

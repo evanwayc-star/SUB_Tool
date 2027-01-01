@@ -21,10 +21,11 @@ import {
   focusTrackKind,
   pruneSelection,
 } from './state.js';
-import { $ } from './dom.js';
+import { $, tlScroll } from './dom.js';
 import { Seq } from './sequence.js';
 import { Media } from './media.js';
 import { History, syncCompareSnapshot } from './history.js';
+import { exitSubModeForProjectSwitch } from './subtitle-model.js';
 import { renderNotes } from './notes.js';
 import { emit } from './events.js';
 import { secToEncore } from './time.js';
@@ -598,6 +599,9 @@ function applySequenceSnapshotToLiveState(targetSeq, targetTime, { onSwitched = 
   const view = targetSeq.view || {};
 
   emit('media:sequenceWillRestore');
+  exitSubModeForProjectSwitch();
+  if (typeof History.cancelAllPreviews === 'function') History.cancelAllPreviews();
+  else History.cancelPreviewsForTargets?.(State.cues);
   State.presetEdit = null;
 
   const hasExplicitZeroTracks = Array.isArray(snap.tracks) && snap.tracks.length === 0 && snap.trackCount === 0;
@@ -631,6 +635,8 @@ function applySequenceSnapshotToLiveState(targetSeq, targetTime, { onSwitched = 
   State.audioOnlyMonitoredByLang = structuredClone(view.audioOnlyMonitoredByLang || {});
   State._langTabMonitorSnapshot = view.langTabMonitorSnapshot ? structuredClone(view.langTabMonitorSnapshot) : null;
   if (Number.isFinite(view.pxPerSec) && view.pxPerSec > 0) State.pxPerSec = view.pxPerSec;
+  const restoredViewStart = Number.isFinite(view.viewStart) && view.viewStart >= 0 ? view.viewStart : 0;
+  State.viewStart = restoredViewStart;
 
   const nextListTrack = State.trackCount === 0
     ? -1
@@ -663,8 +669,12 @@ function applySequenceSnapshotToLiveState(targetSeq, targetTime, { onSwitched = 
   void Media.restoreSequenceEditState(clampedTime, { switchingSequence: true });
 
   if (targetSeq.history && Array.isArray(targetSeq.history.stack) && targetSeq.history.stack.length) {
-    History.stack = targetSeq.history.stack;
-    History.hi = Math.min(Math.max(0, targetSeq.history.hi || 0), History.stack.length - 1);
+    if (typeof History.activateSequenceStack === 'function') {
+      History.activateSequenceStack(targetSeq.history);
+    } else {
+      History.stack = targetSeq.history.stack;
+      History.hi = Math.min(Math.max(0, targetSeq.history.hi || 0), History.stack.length - 1);
+    }
   } else {
     History.reset();
     targetSeq.history = { stack: History.stack.slice(), hi: History.hi };
@@ -675,6 +685,13 @@ function applySequenceSnapshotToLiveState(targetSeq, targetTime, { onSwitched = 
   if (sel) sel.value = String(State.listTrack);
   emit('render:listTrackSel');
   emit('render:all');
+  if (tlScroll && Number.isFinite(State.pxPerSec) && State.pxPerSec > 0) {
+    tlScroll.scrollLeft = Math.max(0, restoredViewStart * State.pxPerSec);
+    if (tlScroll.scrollWidth > tlScroll.clientWidth) {
+      State.viewStart = tlScroll.scrollLeft / State.pxPerSec;
+      emit('render:all');
+    }
+  }
   renderNotes();
   syncCompareSnapshot();
   onSwitched?.(clampedTime);
@@ -867,32 +884,29 @@ export function openCreateSequenceModal({
         l.audioCount ? `${l.audioCount} 組音軌` : (l.dormantMeCount ? `自動啟用素材 ${l.dormantMeCount} 組 M&E 音軌` : ''),
         l.subCount ? `${l.subCount} 條字幕軌` : '',
       ].filter(Boolean).join('＋');
-      html += `<option value="${escapeHTML(val)}"${selectedMode === val ? ' selected' : ''}>從「${escapeHTML(l.label)}」建立新序列（保留影片剪輯${detail ? `＋${escapeHTML(detail)}` : ''}）</option>`;
+      html += `<option value="${escapeHTML(val)}"${selectedMode === val ? ' selected' : ''}>抽出「${escapeHTML(l.label)}」（影片${detail ? `＋${escapeHTML(detail)}` : ''}）</option>`;
     }
-    html += `<option value="media-only"${selectedMode === 'media-only' ? ' selected' : ''}>保留來源影音與剪輯、清空字幕（重新打點新序列）</option>`;
-    html += `<option value="blank"${selectedMode === 'blank' ? ' selected' : ''}>建立空白序列（空時間軸，可自由放入其他片段）</option>`;
+    html += `<option value="media-only"${selectedMode === 'media-only' ? ' selected' : ''}>僅保留影音剪輯（清空字幕）</option>`;
+    html += `<option value="blank"${selectedMode === 'blank' ? ' selected' : ''}>空白序列</option>`;
     return html;
   };
 
   const initialSuggested = suggestNameFor(initialSource.id, resolvedDefaultMode);
-  const initialIsBlank = resolvedDefaultMode === 'blank';
+  const hideSourcePicker = resolvedDefaultMode === 'blank' || State.timelineSequences.length <= 1;
   const bodyHtml =
     `<div class="dlg-stack" style="display:flex;flex-direction:column;gap:12px">` +
       `<label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">` +
-        `<span style="color:var(--text-dim);font-weight:600">新序列名稱</span>` +
-        `<input type="text" id="newSeqNameInput" maxlength="48" value="${escapeHTML(initialSuggested)}" placeholder="例如：90秒預告剪輯、英語序列" style="padding:6px 8px;font-size:13px">` +
+        `<span style="color:var(--text-dim);font-weight:600">序列名稱</span>` +
+        `<input type="text" id="newSeqNameInput" maxlength="48" value="${escapeHTML(initialSuggested)}" placeholder="例如：90秒預告、英語序列" style="padding:6px 8px;font-size:13px">` +
       `</label>` +
       `<label style="display:flex;flex-direction:column;gap:5px;font-size:12.5px">` +
-        `<span style="color:var(--text-dim);font-weight:600">內容建立方式</span>` +
+        `<span style="color:var(--text-dim);font-weight:600">建立方式</span>` +
         `<select id="newSeqModeSel" style="padding:6px 8px;font-size:12.5px">${buildModeOptionsHtml(initialSource.id, resolvedDefaultMode)}</select>` +
       `</label>` +
-      `<label id="newSeqSourceWrap" style="display:${initialIsBlank ? 'none' : 'flex'};flex-direction:column;gap:5px;font-size:12.5px">` +
-        `<span style="color:var(--text-dim);font-weight:600">複製來源序列</span>` +
+      `<label id="newSeqSourceWrap" style="display:${hideSourcePicker ? 'none' : 'flex'};flex-direction:column;gap:5px;font-size:12.5px">` +
+        `<span style="color:var(--text-dim);font-weight:600">來源序列</span>` +
         `<select id="newSeqSourceSel" style="padding:6px 8px;font-size:12.5px">${sourceOptionsHtml}</select>` +
       `</label>` +
-      `<p class="dlg-hint" style="margin:0;font-size:12px;color:var(--text-dim);line-height:1.5">` +
-        `新序列為獨立時間軸：在新序列載入不同素材、切割影片或修改字幕皆不會影響原序列；切換序列時會自動對齊播放時間碼。` +
-      `</p>` +
     `</div>`;
 
   const session = openModal('新增序列', bodyHtml, [
@@ -917,7 +931,7 @@ export function openCreateSequenceModal({
       },
     },
     { label: '取消', act: () => session.close() },
-  ], { width: '480px' });
+  ], { width: '440px' });
 
   setTimeout(() => {
     const nameInp = document.getElementById('newSeqNameInput');
@@ -933,7 +947,7 @@ export function openCreateSequenceModal({
     });
     const refreshSuggested = () => {
       if (!srcSel || !modeSel || !nameInp) return;
-      if (srcWrap) srcWrap.style.display = modeSel.value === 'blank' ? 'none' : 'flex';
+      if (srcWrap) srcWrap.style.display = (modeSel.value === 'blank' || State.timelineSequences.length <= 1) ? 'none' : 'flex';
       const next = suggestNameFor(srcSel.value, modeSel.value);
       if (!userEditedName || nameInp.value === lastSuggested) {
         nameInp.value = next;

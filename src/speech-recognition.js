@@ -59,7 +59,6 @@ export {
 };
 
 const ASR_CONFIG_KEY = 'subtool_asr_config';
-const providerTimingAvailable = () => Date.now() < Date.UTC(2027, 1, 26);
 const ASR_PROVIDER_UI_META = Object.freeze({
   builtin: {
     badge: '本機離線 GPU',
@@ -160,7 +159,7 @@ export function getAsrConfig() {
   const legacyAlignment = taskMode === 'align' || saved.speechLanguage ? legacyLanguage : 'auto';
   return {
     taskMode,
-    openaiTiming:saved.openaiTiming === 'local' || !providerTimingAvailable() ? 'local' : 'provider',
+    openaiTiming:saved.openaiTiming === 'local' ? 'local' : 'provider',
     provider: Object.hasOwn(ASR_PROVIDER_UI_META, saved.provider) ? saved.provider : 'google',
     preferredBuiltinModel: typeof saved.preferredBuiltinModel === 'string' ? saved.preferredBuiltinModel : '',
     alignmentLanguage: asrLanguage(saved.alignmentLanguage ?? legacyAlignment),
@@ -685,6 +684,7 @@ export function insertAsrSubtitles(results, {
   preserveSelection = false,
   boundToPlacement = false,
   onSkippedSegment = null,
+  targetTrackIndex = null,
   timelineFps = State.fps || 24,
   timelineDropFrame = State.dropFrame || false
 } = {}) {
@@ -832,13 +832,25 @@ export function insertAsrSubtitles(results, {
   if (plannedCues.length === 0) return 0;
 
   const selectNewTrack = !preserveSelection && !hasActiveCueEdit();
-  const tracks = new Map();
-  for (const cue of plannedCues) {
-    const name = trackNameForSegment?.(cue.sourceSegment) || trackName;
-    if (!tracks.has(name)) tracks.set(name, { index:State.tracks.length + tracks.size, track:newTrack(name) });
+  const explicitTargetIdx = Number.isInteger(targetTrackIndex)
+    && targetTrackIndex >= 0
+    && targetTrackIndex < State.tracks.length
+    ? targetTrackIndex
+    : null;
+  if (explicitTargetIdx !== null && State.tracks[explicitTargetIdx]?.locked) {
+    throw new Error('目標字幕軌已鎖定，請先解鎖或改選新建字幕軌。');
   }
-  for (const { track } of tracks.values()) State.tracks.push(track);
-  if (selectNewTrack) State.listTrack = tracks.values().next().value.index;
+  const tracks = new Map();
+  if (explicitTargetIdx === null) {
+    for (const cue of plannedCues) {
+      const name = trackNameForSegment?.(cue.sourceSegment) || trackName;
+      if (!tracks.has(name)) tracks.set(name, { index:State.tracks.length + tracks.size, track:newTrack(name) });
+    }
+    for (const { track } of tracks.values()) State.tracks.push(track);
+    if (selectNewTrack) State.listTrack = tracks.values().next().value.index;
+  } else if (selectNewTrack) {
+    State.listTrack = explicitTargetIdx;
+  }
   const newCues = plannedCues.map(cue => ({
     start: cue.start,
     end: cue.end,
@@ -847,7 +859,9 @@ export function insertAsrSubtitles(results, {
     timed: cue.timed !== false,
     id: newId(),
     ...(cue.evidence && {recognition:cue.evidence}),
-    track: tracks.get(trackNameForSegment?.(cue.sourceSegment) || trackName).index,
+    track: explicitTargetIdx !== null
+      ? explicitTargetIdx
+      : tracks.get(trackNameForSegment?.(cue.sourceSegment) || trackName).index,
     ...(trackNameForSegment && ['card','dialogue'].includes(cue.sourceSegment.kind) ? { kind:cue.sourceSegment.kind } : {})
   }));
 
@@ -904,11 +918,11 @@ export function openAsrMonitorDialog(session) {
       const count=Math.max(0,Number(snapshot.result?.count)||0);
       return count>0
         ? {title:`已建立 ${count} 句字幕`,help:'字幕已加入專案。'}
-        : {title:'未產生字幕',help:'沒有可建立的字幕，可重新調整音訊或設定。'};
+        : {title:'未產生字幕',help:'沒有可建立的字幕。'};
     }
-    if(status==='failed') return {title:'工作未完成',help:'請檢查錯誤訊息並確認專案內的字幕，或重新開啟辨識設定。'};
+    if(status==='failed') return {title:'工作未完成',help:'請確認專案內的字幕，或重新開啟辨識設定。'};
     if(status==='cancelled') return {title:'工作已取消',help:'請確認專案內的字幕，或重新開啟辨識設定。'};
-    return {title:'可以繼續剪輯',help:'縮小後於背景繼續執行，完成自動建立字幕軌。'};
+    return {title:'可以繼續剪輯',help:'背景執行中'};
   };
   const outcome=outcomeCopy(session);
   const html = `
@@ -1265,11 +1279,9 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
         <div class="asr-mode-options" role="group" aria-label="選擇語音辨識或文本匹配">
           <button type="button" id="asrModeTranscribe" class="asr-mode-option" data-asr-mode="transcribe" aria-pressed="${initialTaskMode === 'transcribe'}">
             <span class="asr-mode-option-title">語音辨識</span>
-            <span class="asr-mode-option-copy">從聲音產生字幕文字與時間碼</span>
           </button>
           <button type="button" id="asrModeAlign" class="asr-mode-option" data-asr-mode="align" aria-pressed="${initialTaskMode === 'align'}">
             <span class="asr-mode-option-title">文本匹配</span>
-            <span class="asr-mode-option-copy">保留逐行原稿，只分析對應時間</span>
           </button>
         </div>
         <select id="asrTaskMode" class="asr-native-mode-select" aria-label="生成方式" tabindex="-1">
@@ -1296,25 +1308,25 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
               </div>
             </div>
             <input type="file" id="asrTranscriptFileInput" accept=".txt,text/plain" hidden>
-            <textarea id="asrTranscript" rows="8" placeholder="貼上已校對、已分行的文字稿…" aria-describedby="asrTranscriptHelp asrTranscriptError"></textarea>
+            <textarea id="asrTranscript" rows="8" placeholder="貼上已分行的文字稿（每行固定為一條字幕）…" aria-describedby="asrTranscriptError"></textarea>
             <div id="asrTranscriptFileSummary" class="asr-file-summary" style="display:none;"></div>
             <div id="asrTranscriptError" class="asr-field-error" role="alert" hidden></div>
-            <div id="asrTranscriptHelp" class="asr-helper">每個非空白行固定為一條字幕，不改寫分行或內容。</div>
           </div>
         </section>
 
-        <section class="asr-card asr-engine-card" aria-labelledby="asrEngineTitle">
-          <div class="asr-card-heading asr-card-heading-compact">
-            ${asrIcon('engine')}
-            <div class="asr-heading-copy">
-              <h4 id="asrEngineTitle">辨識引擎</h4>
+        <section class="asr-card asr-engine-shell" aria-labelledby="asrEngineTitle">
+          <div class="asr-engine-card">
+            <div class="asr-card-heading asr-card-heading-compact">
+              ${asrIcon('engine')}
+              <div class="asr-heading-copy">
+                <h4 id="asrEngineTitle">辨識引擎</h4>
+              </div>
+              <span id="asrProviderBadge" class="asr-provider-badge">${escapeHTML(ASR_PROVIDER_UI_META[conf.provider]?.badge || '')}</span>
             </div>
-            <span id="asrProviderBadge" class="asr-provider-badge">${escapeHTML(ASR_PROVIDER_UI_META[conf.provider]?.badge || '')}</span>
-          </div>
 
-          <div class="asr-field asr-provider-field">
-            <label for="asrProvider">聲音分析引擎</label>
-            <select id="asrProvider" class="asr-provider-select">
+            <div class="asr-field asr-provider-field">
+              <label for="asrProvider">聲音分析引擎</label>
+              <select id="asrProvider" class="asr-provider-select">
           <option value="builtin" ${conf.provider === 'builtin' ? 'selected' : ''}>程式內建本機 AI 引擎</option>
           <option value="groq" ${conf.provider === 'groq' ? 'selected' : ''}>Groq</option>
           <option value="openai" ${conf.provider === 'openai' ? 'selected' : ''}>OpenAI</option>
@@ -1322,54 +1334,54 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
           <option value="google" ${conf.provider === 'google' ? 'selected' : ''}>Google Gemini</option>
           <option value="elevenlabs" ${conf.provider === 'elevenlabs' ? 'selected' : ''}>ElevenLabs</option>
         </select>
-            <div id="asrProviderHint" class="asr-helper">${escapeHTML(providerHintText(conf.provider, initialTaskMode))}</div>
-          </div>
+              <div id="asrProviderHint" class="asr-helper">${escapeHTML(providerHintText(conf.provider, initialTaskMode))}</div>
+            </div>
 
       <!-- 雲端 API Key -->
-          <div id="asrKeyRow" class="asr-field" style="display:${cloudProvider ? 'flex' : 'none'};">
-            <div class="asr-field-heading">
-              <label id="asrKeyLabel" for="asrApiKey">API Key</label>
-              <button type="button" id="asrKeyHelp" class="asr-inline-link"></button>
+            <div id="asrKeyRow" class="asr-field" style="display:${cloudProvider ? 'flex' : 'none'};">
+              <div class="asr-field-heading">
+                <label id="asrKeyLabel" for="asrApiKey">API Key</label>
+                <button type="button" id="asrKeyHelp" class="asr-inline-link"></button>
+              </div>
+              <div class="asr-secret-input">
+                <input type="password" id="asrApiKey" placeholder="首次使用請輸入 API Key…" value="${escapeHTML(selectedApiKey || '')}" autocomplete="off" aria-describedby="asrApiKeyError asrKeySavedStatus">
+                <button type="button" id="asrToggleApiKey" aria-pressed="false" aria-label="顯示 API Key">顯示</button>
+                <button type="button" id="asrSaveApiKey" class="asr-compact-button" style="display:${secureBridge ? '' : 'none'};">儲存</button>
+              </div>
+              <div id="asrKeySavedStatus" class="asr-helper" role="status"></div>
+              <div id="asrApiKeyError" class="asr-field-error" role="alert" hidden></div>
             </div>
-            <div class="asr-secret-input">
-              <input type="password" id="asrApiKey" placeholder="首次使用請輸入 API Key…" value="${escapeHTML(selectedApiKey || '')}" autocomplete="off" aria-describedby="asrApiKeyError asrKeySavedStatus">
-              <button type="button" id="asrToggleApiKey" aria-pressed="false" aria-label="顯示 API Key">顯示</button>
-              <button type="button" id="asrSaveApiKey" class="asr-compact-button" style="display:${secureBridge ? '' : 'none'};">儲存</button>
-            </div>
-            <div id="asrKeySavedStatus" class="asr-helper" role="status"></div>
-            <div id="asrApiKeyError" class="asr-field-error" role="alert" hidden></div>
-          </div>
 
 
-          <div class="asr-field asr-language-field">
-            <label for="asrLanguage">音訊語言</label>
-            <select id="asrLanguage">
+            <div class="asr-field asr-language-field">
+              <label for="asrLanguage">音訊語言</label>
+              <select id="asrLanguage">
             <option value="auto" ${initialLanguage === 'auto' ? 'selected' : ''}>自動偵測 (Auto)</option>
             <option value="zh" ${initialLanguage === 'zh' ? 'selected' : ''}>繁體中文 (Chinese)</option>
             <option value="en" ${initialLanguage === 'en' ? 'selected' : ''}>英文 (English)</option>
             <option value="ja" ${initialLanguage === 'ja' ? 'selected' : ''}>日文 (Japanese)</option>
             <option value="ko" ${initialLanguage === 'ko' ? 'selected' : ''}>韓文 (Korean)</option>
           </select>
+            </div>
           </div>
 
+          <div id="asrBuiltinModelRow" class="asr-field asr-engine-suboption" style="display:${conf.provider === 'builtin' && initialTaskMode === 'transcribe' ? 'flex' : 'none'};">
+            <label for="asrBuiltinModel">本機 GPU 語音模型</label>
+            <select id="asrBuiltinModel">
+              <option value="onnx-community/whisper-large-v3" ${!conf.preferredBuiltinModel || conf.preferredBuiltinModel === 'onnx-community/whisper-large-v3' ? 'selected' : ''}>Whisper Large v3 旗艦版（預設・最高精準度・GPU 加速）</option>
+              <option value="onnx-community/whisper-large-v3-turbo" ${conf.preferredBuiltinModel === 'onnx-community/whisper-large-v3-turbo' ? 'selected' : ''}>Whisper Large v3 Turbo（高速精準・逐字時間碼・GPU 加速）</option>
+              <option value="onnx-community/whisper-small" ${conf.preferredBuiltinModel === 'onnx-community/whisper-small' ? 'selected' : ''}>Whisper Small（輕量快速・低顯存適用）</option>
+              <option value="onnx-community/whisper-base" ${conf.preferredBuiltinModel === 'onnx-community/whisper-base' ? 'selected' : ''}>Whisper Base（極速草稿）</option>
+            </select>
+          </div>
+          <div id="asrOpenAiTimingField" class="asr-field asr-engine-suboption" ${conf.provider === 'openai' ? '' : 'hidden'}><label for="asrOpenAiTiming">OpenAI 時間依據</label><select id="asrOpenAiTiming"><option value="provider" ${conf.openaiTiming!=='local'?'selected':''}>供應商時間（含說話者辨識）</option><option value="local" ${conf.openaiTiming==='local'?'selected':''}>GPT 原文＋本機 Whisper 對時</option></select></div>
         </section>
-      </div>
-      <div id="asrBuiltinModelRow" class="asr-field" style="display:${conf.provider === 'builtin' && initialTaskMode === 'transcribe' ? 'flex' : 'none'};">
-        <label for="asrBuiltinModel">本機 GPU 語音模型</label>
-        <select id="asrBuiltinModel">
-          <option value="onnx-community/whisper-large-v3" ${!conf.preferredBuiltinModel || conf.preferredBuiltinModel === 'onnx-community/whisper-large-v3' ? 'selected' : ''}>Whisper Large v3 旗艦版（預設・最高精準度・GPU 加速）</option>
-          <option value="onnx-community/whisper-large-v3-turbo" ${conf.preferredBuiltinModel === 'onnx-community/whisper-large-v3-turbo' ? 'selected' : ''}>Whisper Large v3 Turbo（高速精準・逐字時間碼・GPU 加速）</option>
-          <option value="onnx-community/whisper-small" ${conf.preferredBuiltinModel === 'onnx-community/whisper-small' ? 'selected' : ''}>Whisper Small（輕量快速・低顯存適用）</option>
-          <option value="onnx-community/whisper-base" ${conf.preferredBuiltinModel === 'onnx-community/whisper-base' ? 'selected' : ''}>Whisper Base（極速草稿）</option>
-        </select>
       </div>
       <div class="asr-field"><label for="asrResultMode">結果處理</label><select id="asrResultMode"><option value="apply">直接加入新字幕軌</option><option value="review">先複核，再加入新軌</option><option value="trial">辨識播放點附近 20 秒，先看候選</option></select></div>
       <details class="asr-inline-details"><summary>試聽與專案詞表</summary><div class="asr-field">
         <button type="button" id="asrListen" class="asr-compact-button">試聽 20 秒音訊</button><audio id="asrTrialAudio" controls hidden></audio><p id="asrTrialStatus" role="status"></p>
         <label for="asrProjectTerms">專案人名與術語（每行一詞）</label><textarea rows="3" id="asrProjectTerms" maxlength="8000">${escapeHTML((State.recognitionTerms||[]).join('\n'))}</textarea>
       </div></details>
-      <div id="asrOpenAiTimingField" class="asr-field" hidden><label for="asrOpenAiTiming">OpenAI 時間依據</label><select id="asrOpenAiTiming"><option value="provider" ${providerTimingAvailable()?'':'disabled'}>供應商時間（聽寫可保留說話者）</option><option value="local" ${conf.openaiTiming==='local'?'selected':''}>GPT 原文＋本機 Whisper 對時</option></select>
-      <p class="asr-helper">${providerTimingAvailable()?'供應商時間模型預定 2027-02-26 停用。':'供應商時間模型已停用。'}本機對時首次使用會下載 Whisper，不含說話者標籤。</p></div>
       <input type="hidden" id="asrTargetSummary" value="自動建立「${initialTaskMode === 'align' ? '文本匹配' : '語音辨識'}」新軌">
 
       <section id="asrProgressContainer" class="asr-card asr-progress-card" role="region" aria-label="辨識進度" style="display:none;">
@@ -1414,15 +1426,25 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
     const speed=Number(source.speed)>0?Number(source.speed):1;
     return sliceRecognitionClip(source,{start,end:Math.min(bounds.end,start+20/speed)});
   };
-  const ownsDialog=()=>alive&&ownsWorkspace()&&(modalSession?.isCurrent?.()??true);
+  const isCurrentModal=()=>alive&&(modalSession?.isCurrent?.()??true);
+  const ownsDialog=()=>isCurrentModal()&&ownsWorkspace();
+  let unsubscribeWorkspace=()=>{};
+  const setMinimizeButtonVisible=visible=>{
+    const minimizeBtn=document.getElementById('asrMinimizeBtn');
+    if(!minimizeBtn)return;
+    minimizeBtn.hidden=!visible;
+    minimizeBtn.style.display=visible?'':'none';
+  };
   const closeOwned=()=>{
-    if(!ownsDialog()) return;
+    if(!isCurrentModal()) return;
     stopSample();
+    unsubscribeWorkspace();
     if(modalSession?.close) modalSession.close({committed:true}); else closeModal({committed:true});
     alive=false;releaseWorkSubscription();
   };
   const abortActiveRecognition = () => {
     stopSample();
+    unsubscribeWorkspace();
     alive=false;releaseWorkSubscription();
     const session = getAsrSession();
     if(!workId||session?.id!==workId) return;
@@ -1434,7 +1456,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
     clearAsrSession(workId);
   };
   const cancelRecognition = () => {
-    if(!ownsDialog()) return;
+    if(!isCurrentModal()) return;
     if(workId){
       const session=getAsrSession();
       if(session?.id===workId && ['completed','failed','cancelled'].includes(session.progress?.status)) clearAsrSession(workId);
@@ -1442,6 +1464,10 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
     }
     closeOwned();
   };
+  unsubscribeWorkspace = Project.onWorkspaceInvalidated?.(() => {
+    if (!isCurrentModal()) return;
+    cancelRecognition();
+  }) || (() => {});
   const minimizeToBackground = () => {
     if(!ownsDialog()) return;
     if(workId) setAsrSessionDialogOpen(false, workId);
@@ -1604,8 +1630,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
             button.disabled = true;
             button.textContent = '處理中…';
           });
-          const minimizeBtn = document.getElementById('asrMinimizeBtn');
-          if (minimizeBtn) minimizeBtn.style.display = '';
+          setMinimizeButtonVisible(true);
         }
         setFormProcessing(true);
         if (progressContainer) progressContainer.style.display = 'flex';
@@ -1724,7 +1749,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
             if(!results.some(group=>group.segments.some(segment=>segment.text?.trim())))return {count:0};
             if(resultMode!=='apply'||changed()){
               const count=stageRecognitionReview('speech',{groups:results,fps:frozenFps,dropFrame:frozenDropFrame,terms:projectTerms,changed,
-                apply:groups=>insertAsrSubtitles(groups,options),onResolve:()=>clearAsrSession(workId),
+                apply:(groups,applyOpts)=>insertAsrSubtitles(groups,{...options,...applyOpts}),onResolve:()=>clearAsrSession(workId),
                 retry:()=>openSpeechRecognitionDialog(liveClip(acceptedClips[0].id)),
                 rerunLabel:mode==='align'?'用已有語音在本機重對附近幾行':provider==='builtin'?'用本機模型重跑這段':'僅重跑這段（雲端可能計費）',
                 rerun:async(group,index,signal)=>{
@@ -1826,6 +1851,10 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
             }
           }
 
+          if (alignmentNeedsReview) {
+            setMinimizeButtonVisible(false);
+            if (progressContainer) progressContainer.style.display = 'none';
+          }
           if (!alignmentNeedsReview && isModalShowing) closeOwned();
           if (taskMode === 'align') {
             if (partialAlignment) {
@@ -1894,8 +1923,15 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
               button.textContent = taskMode === 'align' ? '開始匹配' : '開始辨識';
             });
           }
+          setMinimizeButtonVisible(false);
           setFormProcessing(false);
-          progressBar?.classList.remove('indeterminate');
+          if (progressContainer) progressContainer.style.display = 'none';
+          if (progressBar) {
+            progressBar.classList.remove('indeterminate');
+            progressBar.style.width = '0%';
+            progressBar.setAttribute('aria-valuenow', '0');
+          }
+          if (progressPercent) progressPercent.textContent = '0%';
           // Cancellation/replacement resolves in the session, without entering
           // this catch. Record a real failure once, preserving the dialog alert.
           if (!getAsrSession()?.dialogOpen) {
@@ -2160,13 +2196,16 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
       stopSample();
       const status=document.getElementById('asrTrialStatus'), audio=document.getElementById('asrTrialAudio');
       const job=new AbortController();sampleJob=job;
-      const selected=recognitionRangePlan(rangeEl.value,clips).clips;
+      const rangeMode=rangeEl?.value||initialRangeMode;
+      const selected=recognitionRangePlan(rangeMode,clips).clips;
       if(selected.length!==1){status.textContent='請選取單一音訊來源試聽。';return;}
-      const clip=trialClip(selected[0]);
-      const selection=clip.recognitionSelection || recognitionAudioSelectionByValue.get(document.getElementById('asrRecognitionAudioSource')?.value)||'all';
-      status.textContent='正在準備本機試聽…';audio.hidden=true;
       let source;
       try{
+        const clip=trialClip(selected[0]);
+        const selection=clip.recognitionSelection
+          || (rangeMode==='clip' && recognitionAudioSelectionByValue.get(document.getElementById('asrRecognitionAudioSource')?.value||'all'))
+          || ALL_RECOGNITION_SOURCE_CHANNELS;
+        status.textContent='正在準備本機試聽…';audio.hidden=true;
         source=await getClipRecognitionSource(clip,{signal:job.signal,recognitionSelection:selection});
         if(!source)throw new Error('沒有可試聽的聲音');
         const start=clip.in, end=Math.min(clip.out,source.duration);
@@ -2175,6 +2214,7 @@ export function openSpeechRecognitionDialog(preferredSource = null) {
         if(job.signal.aborted||!ownsDialog())return;
         sampleUrl=URL.createObjectURL(blob);audio.src=sampleUrl;audio.hidden=false;
         status.textContent=`試聽 ${Math.round((end-start)*10)/10} 秒，尚未送出辨識。`;
+        if(Media.playing)Media.pause?.();
         void audio.play().catch(()=>{});
       }catch(error){if(!job.signal.aborted&&ownsDialog())status.textContent=error.message;}
       finally{await source?.close?.();}

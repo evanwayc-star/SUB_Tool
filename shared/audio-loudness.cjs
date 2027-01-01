@@ -143,12 +143,41 @@ function buildDownmixFilter(kind, options = {}) {
 }
 
 // 可保存的來源效果；播放快取與工作進度永遠不屬於此快照。
+function computePeakInputBoost(maximumAmplitude, targetLoudness) {
+  const maxAmp = Number(maximumAmplitude);
+  const target = Number(targetLoudness);
+  if (!Number.isFinite(maxAmp) || !Number.isFinite(target)) return 0;
+  return +Math.max(0, maxAmp - target).toFixed(1);
+}
+
+function matchHardLimiterPreset(raw) {
+  if (!raw || typeof raw !== 'object') return 'custom';
+  const norm = normalizeLimiterOptions({
+    maximumAmplitude: raw.maximumAmplitude ?? raw.max,
+    targetLoudness: raw.targetLoudness ?? raw.min,
+    inputBoost: raw.inputBoost ?? computePeakInputBoost(raw.maximumAmplitude ?? raw.max ?? -6, raw.targetLoudness ?? raw.min ?? -12),
+    lookAheadTime: raw.lookAheadTime ?? raw.lookAhead,
+    releaseTime: raw.releaseTime ?? raw.release,
+    isTruePeak: raw.isTruePeak,
+    linkChannels: raw.linkChannels,
+  });
+  const found = HARD_LIMITER_PRESETS.find(p =>
+    p.isTruePeak === norm.isTruePeak
+    && p.maximumAmplitude === norm.maximumAmplitude
+    && p.targetLoudness === norm.targetLoudness
+    && p.lookAheadTime === norm.lookAheadTime
+    && p.releaseTime === norm.releaseTime
+    && p.linkChannels === norm.linkChannels
+    && (p.isTruePeak || p.inputBoost === norm.inputBoost));
+  return found ? found.id : 'custom';
+}
+
 function normalizeAudioLimiterSpec(spec) {
   if (!spec || typeof spec !== 'object') return null;
   const options = normalizeLimiterOptions({
     maximumAmplitude: spec.max ?? spec.maximumAmplitude,
     targetLoudness: spec.min ?? spec.targetLoudness,
-    inputBoost: spec.inputBoost ?? Math.abs(Number(spec.max ?? -6) - Number(spec.min ?? -12)),
+    inputBoost: spec.inputBoost ?? computePeakInputBoost(spec.max ?? -6, spec.min ?? -12),
     lookAheadTime: spec.lookAhead ?? spec.lookAheadTime,
     releaseTime: spec.release ?? spec.releaseTime,
     isTruePeak: spec.isTruePeak,
@@ -567,6 +596,8 @@ module.exports = {
   buildDownmix71To51Filter,
   buildDownmixFilter,
   HARD_LIMITER_PRESETS,
+  computePeakInputBoost,
+  matchHardLimiterPreset,
   dbToLinear,
   linearToDb,
   normalizeLimiterOptions,

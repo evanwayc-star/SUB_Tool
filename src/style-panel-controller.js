@@ -14,6 +14,7 @@ import { ensureProjectSaved, Project } from './project.js';
 import { beginCueEdit } from './subtitle-model.js';
 import { showCtx, hideCtx } from './menus.js';
 import { initFontCombobox, syncFontCombobox } from './font-combobox.js';
+import { initPresetCombobox, syncPresetCombobox } from './preset-combobox.js';
 
 let renderAll, renderVideoSub, refreshMpvSubs, drawTimeline, refreshStyleSummaries, initPresetLibrary, styleChanged;
 
@@ -59,7 +60,7 @@ function captureTrackStyleConfirmation({i,trk,cue}){
   };
 }
 
-const CUE_SOURCE_CONTROL_IDS=new Set(['tsPresetSel','tsPresetSave','tsPresetMgr','tsUnify','tsUnifyExclude']);
+const CUE_SOURCE_CONTROL_IDS=new Set(['tsPresetSel','tsPresetInput','tsPresetToggle','tsPresetSave','tsPresetMgr','tsResetCueStyle','tsUnify','tsUnifyExclude']);
 
 function normalizeAngleDeg(value){
   const [lo,hi]=styleNumberBounds('angle')||[-180,180];
@@ -85,7 +86,8 @@ function setStylePanelInteractivity(panel, { hasCue, editingPreset }){
   panel.querySelectorAll('button, input, select, textarea').forEach(control=>{
     control.disabled=!enabled || (editingPreset && CUE_SOURCE_CONTROL_IDS.has(control.id));
   });
-  if(!enabled) syncFontCombobox();
+  syncFontCombobox();
+  syncPresetCombobox();
 }
 
 function renderTrackStyle(){
@@ -98,16 +100,41 @@ function renderTrackStyle(){
   const { trk, cue, cues }=t;
   const idx=cue ? State.cues.filter(c=>(c.track||0)===State.listTrack).indexOf(cue)+1 : 0;
   const multi=cues.length>1;
+  const st=effStyle(cue, trk); // 生效值（缺欄位以預設後援）
+  const mixedKeys=new Set();
+  if(multi && !editingPreset){
+    const peerStyles=cues.map(c=>effStyle(c,trk));
+    for(const key of CUE_STYLE_KEYS){
+      const baseVal=peerStyles[0][key];
+      const norm=v=>typeof v==='string'?v.toLowerCase():(typeof v==='number'?Math.round(v*1000)/1000:Boolean(v));
+      const bNorm=norm(baseVal);
+      if(peerStyles.some(ps=>norm(ps[key])!==bNorm)) mixedKeys.add(key);
+    }
+  }
   const labelStr = editingPreset ? `編輯常用樣式：${State.presetEdit.name}`
                            : locked ? '字幕樣式｜軌道已鎖定'
-                           : multi ? `已選 ${cues.length} 句樣式（基準：第 ${idx} 句）`
+                           : multi ? `已選 ${cues.length} 句${mixedKeys.size ? `（混用 ${mixedKeys.size} 項）` : `（第 ${idx} 句）`}`
                            : cue ? `第 ${idx} 句樣式` : '字幕樣式｜請先選取字幕';
   $('tsTitle').textContent = labelStr;
-  $('tsTitle').title = multi ? `改動會同時套用到選取的這 ${cues.length} 句（面板顯示的是第 ${idx} 句的值）`
-                     : cue ? '改動只影響這一句；要套用到整軌請按「全軌套用」'
-                     : '請先在字幕列表或時間軸選取一則字幕，再調整樣式';
+  $('tsTitle').title = multi ? `同時套用至已選 ${cues.length} 句${mixedKeys.size ? `；標示虛線框者表示各句目前數值不同` : ''}`
+                     : '';
   panel.classList.toggle('per-cue', !!cue);
-  const st=effStyle(cue, trk); // 生效值（缺欄位以預設後援）
+  const resetBtn=$('tsResetCueStyle');
+  if(resetBtn){
+    const hasCustomOverride=!editingPreset && !locked && cues.some(c=>c.style && Object.keys(c.style).length>0);
+    resetBtn.hidden=!hasCustomOverride;
+  }
+  const FIELD_MIX_MAP=[
+    ['tsSize','fontSize'],['tsColor','color'],['tsPosX','posX'],['tsPosY','posY'],['tsAngle','angle'],['tsAngleDial','angle'],
+    ['tsOutline','outline'],['tsOutlineColor','outlineColor'],['tsShadow','shadow'],
+    ['tsSpacing','letterSpacing'],['tsLineSp','lineSpacing'],['tsBgColor','bgColor'],['tsBgAlpha','bgAlpha'],
+    ['tsFont','font'],['tsBold','bold'],['tsItalic','italic'],['tsVertical','vertical'],['tsBgBox','bgBox'],
+    ['tsAlign','align'],['tsValign','valign'],
+  ];
+  for(const [elId,key] of FIELD_MIX_MAP){
+    $(elId)?.classList.toggle('is-mixed',mixedKeys.has(key));
+  }
+  $('tsFontCombobox')?.classList.toggle('is-mixed',mixedKeys.has('font'));
   const setV=(id,v)=>{ const el=$(id); if(el&&document.activeElement!==el) el.value=v; };
   const setPressed=(button,pressed)=>{
     if(!button)return;
@@ -170,6 +197,7 @@ function renderTrackStyle(){
     psel.innerHTML = html; 
     psel.value=cur||''; 
   }
+  syncPresetCombobox();
 }
 
 async function startInlineEdit(block,c){
@@ -234,8 +262,7 @@ async function openCueEditModal(c){
     `<section class="cue-edit-section" aria-labelledby="cueEditOrigLabel"><div class="cue-edit-heading"><span id="cueEditOrigLabel">原文</span><span id="cueEditOrigCount" class="cue-edit-count" title="不含空白與換行">${countText(orig)}</span><button type="button" id="cueEditCopy" aria-label="複製原文">複製</button></div>`+
     `<div id="cueEditOrig" class="cue-edit-text cue-edit-original" role="textbox" aria-readonly="true" aria-multiline="true" aria-labelledby="cueEditOrigLabel" tabindex="0">${escapeHTML(orig)}</div></section>`+
     `<section class="cue-edit-section" aria-labelledby="cueEditLabel"><div class="cue-edit-heading"><span id="cueEditLabel">修改文字</span><span id="cueEditCount" class="cue-edit-count" title="不含空白與換行" aria-live="polite">${countText(orig)}</span></div>`+
-    `<div id="cueEditTa" class="cue-edit-text" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="cueEditLabel" aria-describedby="cueEditHint cueEditCount"></div>`+
-    `<p id="cueEditHint" class="cue-edit-hint">Enter 確認 · Shift+Enter 換行</p></section></div>`,
+    `<div id="cueEditTa" class="cue-edit-text" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="cueEditLabel" aria-describedby="cueEditCount" title="Enter 確認 · Shift+Enter 換行 · Ctrl+Enter 於播放點切分"></div></section></div>`,
     [{label:'確認',primary:true,enterDefault:true,act:doConfirm},{label:'取消',act:()=>session.close()}],
     { keepVideo:true, onDismiss:owner.cancel, onReplaced:owner.cancel }); // 對話框靠右停、遮罩透明、不隱藏 mpv → 編輯時看得到後面的畫面
   // seek 到這句的起點，讓後面顯示的正是這句對應的畫面（方便對著影像改字）
@@ -577,6 +604,20 @@ let _tsDialDragging = false;
   /* 常用樣式庫（管理視窗、編輯模式、匯入匯出）：見 initPresetLibrary()。
      這一段與樣式面板的接線互不相干，抽出來讓 initUI 只剩面板本身。 */
   initPresetLibrary();
+  $('tsResetCueStyle')?.addEventListener('click',()=>{
+    const t=styleTarget(); if(!t || State.presetEdit || !t.cues.length) return;
+    let count=0;
+    for(const c of t.cues){
+      if(c.style && Object.keys(c.style).length>0){
+        c.style=null;
+        count++;
+      }
+    }
+    if(!count) return;
+    styleChanged(); drawTimeline();
+    recordHistory('還原軌道預設樣式'+cuesHistorySuffix(t.cues,t.trk));
+    showToast(count>1?`已將 ${count} 句還原為軌道預設樣式`:'已還原為軌道預設樣式');
+  });
   /* 全軌套用：清掉本軌所有「逐句樣式覆蓋」，讓每句都回到軌道樣式。
      ── 軌道樣式本來就是全軌生效；唯一會脫隊的就是設過覆蓋的句子（列表標 ✱ 自訂）。
         本鈕＝那些句子的一鍵歸隊，而非「把樣式複製到每一句」。 */
@@ -646,6 +687,7 @@ let _tsDialDragging = false;
   $('tsAlign')?.addEventListener('change',e=>tsSet('align', e.target.value));
   $('tsValign')?.addEventListener('change',e=>tsSet('valign', e.target.value));
   initFontCombobox();
+  initPresetCombobox();
 }
 
 export const StylePanelController = {

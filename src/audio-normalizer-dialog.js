@@ -13,6 +13,8 @@ import { IS_DESKTOP } from './state.js';
 import {
   HARD_LIMITER_PRESETS,
   LIMITER_DB_RANGE,
+  computePeakInputBoost,
+  matchHardLimiterPreset,
   normalizeLimiterOptions,
   analyzePeaksLoudness,
   audioMotherPath,
@@ -22,13 +24,34 @@ const DESK = typeof window !== 'undefined' ? window.subtool : null;
 let refreshOpenPanel;
 export function refreshAudioNormalizerDialog(){refreshOpenPanel?.();}
 
+const PRESET_SPEC_DESCRIPTIONS = Object.freeze({
+  limit_minus_1db: '提高限制到 -1 dB（串流平台 YouTube／Podcast · -14 LUFS / -1 dBTP）',
+  limit_minus_6db: '提高限制到 -6 dB（短片／對白強化 · -12 LUFS / -6 dBTP）',
+  limit_minus_12db: '提高限制到 -12 dB（廣播／旁白混音預留 · -18 LUFS / -12 dBTP）',
+});
+
+function formatPresetOptionLabel(preset) {
+  return PRESET_SPEC_DESCRIPTIONS[preset?.id] || preset?.label || '';
+}
+
+function formatSignedGainDb(db) {
+  const rounded = Object.is(+(db.toFixed(1)), -0) ? 0 : +(db.toFixed(1));
+  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)} dB`;
+}
+
 function optionsForSpec(s) {
   if(!s)return normalizeLimiterOptions({preset:'custom',inputBoost:6});
-  if(s.maximumAmplitude!=null)return normalizeLimiterOptions(s);
-  return normalizeLimiterOptions({
-    maximumAmplitude:s.max,targetLoudness:s.min,inputBoost:s.inputBoost??Math.abs(s.max-s.min),
-    lookAheadTime:s.lookAhead,releaseTime:s.release,isTruePeak:s.isTruePeak,linkChannels:s.linkChannels,
-  });
+  const normalized = s.maximumAmplitude!=null
+    ? normalizeLimiterOptions(s)
+    : normalizeLimiterOptions({
+      maximumAmplitude:s.max,targetLoudness:s.min,inputBoost:s.inputBoost??computePeakInputBoost(s.max,s.min),
+      lookAheadTime:s.lookAhead,releaseTime:s.release,isTruePeak:s.isTruePeak,linkChannels:s.linkChannels,
+    });
+  const explicitPreset = typeof s.preset === 'string' && (s.preset === 'custom' || HARD_LIMITER_PRESETS.some(p => p.id === s.preset))
+    ? s.preset
+    : '';
+  normalized.preset = explicitPreset || matchHardLimiterPreset(normalized);
+  return normalized;
 }
 
 function sameLimiterOptions(a,b){
@@ -80,33 +103,12 @@ export function openHardLimiterDialog(audioSource) {
 
   const presetOptionsHtml = HARD_LIMITER_PRESETS.map(p => `
     <option value="${escapeHTML(p.id)}" ${p.id === currentOptions.preset ? 'selected' : ''}>
-      ${escapeHTML(p.label)}
+      ${escapeHTML(formatPresetOptionLabel(p))}
     </option>
   `).join('');
 
   const html = `
     <div class="hard-limiter-panel hl-dialog">
-      <style>
-        .hl-slider { --hl-progress: 0%; -webkit-appearance: none; appearance: none; flex: 1; min-width: 0; cursor: pointer; height: 24px; margin: 0; padding: 0; border: 0;
-          background: linear-gradient(to right, var(--accent) 0 var(--hl-progress), #333a48 var(--hl-progress) 100%) center / calc(100% - 14px) 4px no-repeat; }
-        .hl-slider:focus { border: 0; box-shadow: none; }
-        .hl-slider::-webkit-slider-runnable-track { height: 4px; background: transparent; border: 0; }
-        .hl-slider::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; margin-top: -5px; border: 0; border-radius: 50%; background: var(--accent); }
-        .hl-slider::-moz-range-track { height: 4px; background: transparent; border: 0; }
-        .hl-slider::-moz-range-thumb { width: 14px; height: 14px; border: 0; border-radius: 50%; background: var(--accent); }
-        .hl-slider:focus-visible::-webkit-slider-thumb { outline: 2px solid #fde68a; outline-offset: 2px; }
-        .hl-slider:focus-visible::-moz-range-thumb { outline: 2px solid #fde68a; outline-offset: 2px; }
-        .hl-ctrl-row { display: grid; grid-template-columns: 7.5em minmax(0,1fr) 68px 38px; align-items: center; gap: 8px; }
-        @media(max-width:480px){
-          .hl-meter-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
-          .hl-ctrl-row { grid-template-columns: minmax(0,1fr) 68px 38px; }
-          .hl-ctrl-row > .hl-label { grid-column: 1 / -1; }
-        }
-        .hl-input-num { width: 68px; min-height: 28px; background: var(--panel); border: 1px solid var(--border2); border-radius: 5px; color: var(--text); font-size: 12px; font-weight: 600; text-align: right; padding: 2px 6px; font-family: "JetBrains Mono","Cascadia Mono",Consolas,monospace; font-variant-numeric: tabular-nums; }
-        .hl-unit { font-size: 11.5px; color: var(--text-dim); white-space: nowrap; }
-        .hl-analysis-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(59,130,246,0.3); color: #93c5fd; background: rgba(59,130,246,0.1); font-variant-numeric: tabular-nums; }
-      </style>
-
       <div class="hl-status-banner ${hasApplied ? 'is-on' : 'is-off'}" id="hlStatusBanner">
         <div class="hl-status-main">
           <span id="hlStatusIcon" class="hl-status-dot" aria-hidden="true"></span>
@@ -139,19 +141,19 @@ export function openHardLimiterDialog(audioSource) {
         </div>
         <div class="hl-meter-grid">
           <div class="hl-meter-cell">
-            <div class="hl-meter-lbl">最大</div>
+            <div id="hlAnalyzedMaxLabel" class="hl-meter-lbl">最大</div>
             <div id="hlAnalyzedMax" class="hl-meter-val" style="color:#f87171">${initialAnalysis && initialAnalysis.maxDb > -90 ? initialAnalysis.maxDb + ' dB' : '-- dB'}</div>
           </div>
           <div class="hl-meter-cell">
-            <div class="hl-meter-lbl">平均</div>
+            <div id="hlAnalyzedMeanLabel" class="hl-meter-lbl">平均</div>
             <div id="hlAnalyzedMean" class="hl-meter-val" style="color:#38bdf8">${initialAnalysis && initialAnalysis.meanDb > -90 ? initialAnalysis.meanDb + ' dB' : '-- dB'}</div>
           </div>
           <div class="hl-meter-cell">
-            <div class="hl-meter-lbl">最小</div>
+            <div id="hlAnalyzedMinLabel" class="hl-meter-lbl">最小</div>
             <div id="hlAnalyzedMin" class="hl-meter-val" style="color:#34d399">${initialAnalysis && initialAnalysis.minDb > -90 ? initialAnalysis.minDb + ' dB' : '-- dB'}</div>
           </div>
           <div class="hl-meter-cell">
-            <div class="hl-meter-lbl">動態範圍</div>
+            <div id="hlAnalyzedDRLabel" class="hl-meter-lbl">動態範圍</div>
             <div id="hlAnalyzedDR" class="hl-meter-val" style="color:#c084fc">${initialAnalysis ? initialAnalysis.dynamicRangeDb + ' dB' : '-- dB'}</div>
           </div>
         </div>
@@ -179,6 +181,11 @@ export function openHardLimiterDialog(audioSource) {
           <input type="range" id="hlMinAmp" class="hl-slider" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.targetLoudness}" aria-label="最小聲音目標">
           <input type="number" id="hlMinAmpNum" class="hl-input-num" min="${LIMITER_DB_RANGE.min}" max="${LIMITER_DB_RANGE.max}" step="0.5" value="${currentOptions.targetLoudness}" aria-label="最小聲音目標數值">
           <span id="hlTargetUnit" class="hl-unit">LUFS</span>
+        </div>
+
+        <div id="hlGainEstimate" class="hl-gain-estimate" role="status" aria-live="polite">
+          <span>預計整體增益變化</span>
+          <strong id="hlGainEstimateVal">--</strong>
         </div>
 
         <p id="hlModeHelp" class="dlg-hint"></p>
@@ -326,11 +333,43 @@ export function openHardLimiterDialog(audioSource) {
     slider.style.setProperty('--hl-progress', `${progress * 100}%`);
   }
 
+  let latestMeasurement = null;
+
+  function updateGainEstimate() {
+    const valEl = document.getElementById('hlGainEstimateVal');
+    if (!valEl) return;
+    const analysis = latestMeasurement || initialAnalysis;
+    if (!currentOptions.isTruePeak) {
+      const boost = Number(currentOptions.inputBoost) || 0;
+      if (analysis && (analysis.isSilence || !(analysis.maxDb > -90))) {
+        valEl.textContent = '0.0 dB（無聲保護）';
+        return;
+      }
+      const peakClipped = analysis && Number.isFinite(analysis.maxDb) && (analysis.maxDb + boost > currentOptions.maximumAmplitude + 0.05);
+      valEl.textContent = `${formatSignedGainDb(boost)}${peakClipped ? `（峰值壓限於 ${currentOptions.maximumAmplitude} dBFS）` : ''}`;
+      return;
+    }
+    if (!analysis) {
+      valEl.textContent = '等待聲量分析…';
+      return;
+    }
+    if (analysis.isSilence || !(analysis.maxDb > -90) || !(analysis.meanDb > -90)) {
+      valEl.textContent = '0.0 dB（無聲保護）';
+      return;
+    }
+    const effectiveTarget = Math.min(currentOptions.targetLoudness, currentOptions.maximumAmplitude);
+    const gainDelta = effectiveTarget - analysis.meanDb;
+    const ceilingCapped = (analysis.maxDb + gainDelta) > currentOptions.maximumAmplitude + 0.05;
+    valEl.textContent = `${formatSignedGainDb(gainDelta)}${ceilingCapped ? `（峰值受限於 ${currentOptions.maximumAmplitude} dBTP）` : ''}`;
+  }
+
   function updateUi() {
     levelControls.forEach(control => syncLevelControl(control));
     peakRadio.checked = !currentOptions.isTruePeak;
     truePeakRadio.checked = currentOptions.isTruePeak;
+    if (presetSel && currentOptions.preset) presetSel.value = currentOptions.preset;
     const truePeak=currentOptions.isTruePeak;
+    const ceilingBelowTarget = currentOptions.maximumAmplitude < currentOptions.targetLoudness;
     const peakUnit=truePeak?'dBTP':'dBFS';
     const targetLabel=truePeak?'目標整體響度':'增益計算基準';
     const targetUnit=truePeak?'LUFS':'dB';
@@ -344,8 +383,13 @@ export function openHardLimiterDialog(audioSource) {
     minAmpSlider.setAttribute('aria-describedby','hlModeHelp');
     minAmpNum.setAttribute('aria-describedby','hlModeHelp');
     document.getElementById('hlModeHelp').textContent=truePeak
-      ? '調整整段響度，衝突時優先遵守峰值上限。'
-      : '一般峰值模式不進行響度標準化，以峰值與基準差值計算輸入增益。';
+      ? (ceilingBelowTarget
+        ? '優先遵守峰值上限（峰值低於目標響度，受上限壓抑）'
+        : '優先遵守峰值上限')
+      : (ceilingBelowTarget
+        ? '不進行響度標準化（維持 0 dB 輸入增益）'
+        : '不進行響度標準化（依峰值差計算輸入增益）');
+    updateGainEstimate();
     updateStatusBanner();
   }
 
@@ -369,9 +413,9 @@ export function openHardLimiterDialog(audioSource) {
       const previous=currentOptions[control.key];
       syncLevelControl(control, value);
       if(currentOptions[control.key]===previous)return;
-      currentOptions.inputBoost = +(Math.abs(currentOptions.maximumAmplitude - currentOptions.targetLoudness)).toFixed(1);
-      currentOptions.preset = presetSel.value = 'custom';
-      updateStatusBanner();
+      currentOptions.inputBoost = computePeakInputBoost(currentOptions.maximumAmplitude, currentOptions.targetLoudness);
+      currentOptions.preset = presetSel.value = matchHardLimiterPreset(currentOptions);
+      updateUi();
     };
     control.slider.oninput = () => changeLevel(control.slider.valueAsNumber);
     control.number.onchange = () => changeLevel(control.number.valueAsNumber);
@@ -380,18 +424,19 @@ export function openHardLimiterDialog(audioSource) {
       || appliedTarget.audioLimiterSpec.max !== currentOptions.maximumAmplitude
       || appliedTarget.audioLimiterSpec.min !== currentOptions.targetLoudness)) {
     // 舊專案超界值收斂後，以畫面實際顯示的數值重算增益。
-    currentOptions.inputBoost = +(Math.abs(currentOptions.maximumAmplitude - currentOptions.targetLoudness)).toFixed(1);
+    currentOptions.inputBoost = computePeakInputBoost(currentOptions.maximumAmplitude, currentOptions.targetLoudness);
   }
 
   peakRadio.onchange = () => {
     currentOptions.isTruePeak = false;
+    currentOptions.inputBoost = computePeakInputBoost(currentOptions.maximumAmplitude, currentOptions.targetLoudness);
     currentOptions.preset = presetSel.value = 'custom';
     updateUi();
   };
 
   truePeakRadio.onchange = () => {
     currentOptions.isTruePeak = true;
-    currentOptions.preset = presetSel.value = 'custom';
+    currentOptions.preset = presetSel.value = matchHardLimiterPreset(currentOptions);
     updateUi();
   };
   updateUi();
@@ -429,22 +474,33 @@ export function openHardLimiterDialog(audioSource) {
     });
     DESK.analyzeAudioLoudness(filePath, duration, requestId).then(res => {
       if (!res || !ownsAnalysis()) return;
+      latestMeasurement = res;
+      const isRms = res.meanSource === 'volumedetect';
+      const maxLblEl = analysisPanel.querySelector('#hlAnalyzedMaxLabel');
+      const meanLblEl = analysisPanel.querySelector('#hlAnalyzedMeanLabel');
+      const minLblEl = analysisPanel.querySelector('#hlAnalyzedMinLabel');
+      const drLblEl = analysisPanel.querySelector('#hlAnalyzedDRLabel');
       const maxEl = analysisPanel.querySelector('#hlAnalyzedMax');
       const meanEl = analysisPanel.querySelector('#hlAnalyzedMean');
       const minEl = analysisPanel.querySelector('#hlAnalyzedMin');
       const drEl = analysisPanel.querySelector('#hlAnalyzedDR');
       const tagEl = analysisPanel.querySelector('#hlAnalysisStatus');
 
+      if (maxLblEl) maxLblEl.textContent = '真峰值 dBTP';
+      if (meanLblEl) meanLblEl.textContent = isRms ? 'RMS dBFS' : '整體響度 LUFS';
+      if (minLblEl) minLblEl.textContent = '門檻 LUFS';
+      if (drLblEl) drLblEl.textContent = '響度範圍 LU';
       if (maxEl) maxEl.textContent = `${res.maxDb > -90 ? res.maxDb : '無聲'} dB`;
       if (meanEl) meanEl.textContent = `${res.meanDb > -90 ? res.meanDb : '無聲'} dB`;
-      if (minEl) minEl.textContent = `${res.minDb > -90 ? res.minDb : '極小'} dB`;
-      if (drEl) drEl.textContent = `${res.dynamicRangeDb} dB`;
+      if (minEl) minEl.textContent = `${res.minDb > -90 ? res.minDb : '極小'} LUFS`;
+      if (drEl) drEl.textContent = `${res.dynamicRangeDb} LU`;
       if (tagEl) {
-        tagEl.textContent = res.meanSource === 'volumedetect' ? '平均聲量（RMS）' : '精準量測 (ITU 1770)';
+        tagEl.textContent = isRms ? '平均聲量（RMS）' : '精準量測 (ITU 1770)';
         tagEl.style.color = '#34d399';
         tagEl.style.borderColor = 'rgba(52,211,153,0.4)';
         tagEl.style.background = 'rgba(52,211,153,0.1)';
       }
+      updateGainEstimate();
     }).catch(err => {
       if (!ownsAnalysis()) return;
       const tagEl=analysisPanel.querySelector('#hlAnalysisStatus');

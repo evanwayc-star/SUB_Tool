@@ -1,9 +1,14 @@
 import { $, setEnterDefault } from './dom.js';
+import { emit } from './events.js';
+import { recordHistory } from './history.js';
 import { Media } from './media.js';
 import { Project } from './project.js';
-import { DESK, State } from './state.js';
-import { secToEncore } from './time.js';
+import { normalizeRecognitionEvidence } from './recognition-evidence.js';
+import { DESK, State, newId, newTrack, setSelection, syncTrackCount } from './state.js';
+import { extendDurationForCues, snapCueToFrames, sortCues } from './subtitle-model.js';
+import { secToEncore, snapTimeToFrame } from './time.js';
 import { openModal, showToast } from './ui.js';
+import { escapeHTML } from './util.js';
 import { capturePlayheadOcrCanvas, encodePlayheadOcrRegion } from './playhead-ocr-frame.js';
 import { mountPlayheadOcrRegion } from './playhead-ocr-region.js';
 import { commitPlayheadOcrCue, PLAYHEAD_OCR_DURATION_SECONDS } from './playhead-ocr-cue.js';
@@ -40,6 +45,114 @@ const lastModels = {
   gemini: SCREEN_TEXT_DEFAULT_MODELS.gemini,
 };
 const lastCustomModels = { 'hybrid-gemini': '', 'hybrid-openai': '', openai: '', gemini: '' };
+
+function resolveCurrentSubtitleTrackIndex() {
+  const tracks = Array.isArray(State.tracks) ? State.tracks : [];
+  if (!tracks.length) return -1;
+  return Number.isInteger(State.listTrack) && State.listTrack >= 0 && State.listTrack < tracks.length
+    ? State.listTrack
+    : 0;
+}
+
+function currentSubtitleTrackName() {
+  const idx = resolveCurrentSubtitleTrackIndex();
+  if (idx < 0) return '新字幕軌';
+  return State.tracks[idx]?.name || `軌道 ${idx + 1}`;
+}
+
+function buildReviewPreviewDataUrl(sourceCanvas, rects, fallbackPngBase64) {
+  const srcW = Number(sourceCanvas?.width) || 0;
+  const srcH = Number(sourceCanvas?.height) || 0;
+  const isUnmockedJsdom = typeof navigator !== 'undefined'
+    && /jsdom/i.test(navigator.userAgent || '')
+    && typeof sourceCanvas?.getContext?.mock !== 'object';
+  if (!isUnmockedJsdom && srcW > 0 && srcH > 0 && typeof document !== 'undefined') {
+    const list = Array.isArray(rects) && rects.length ? rects : null;
+    let left = 0, top = 0, right = srcW, bottom = srcH;
+    if (list) {
+      left = srcW; top = srcH; right = 0; bottom = 0;
+      for (const r of list) {
+        left = Math.min(left, Math.max(0, r.x));
+        top = Math.min(top, Math.max(0, r.y));
+        right = Math.max(right, Math.min(srcW, r.x + r.width));
+        bottom = Math.max(bottom, Math.min(srcH, r.y + r.height));
+      }
+    }
+    const cropW = Math.max(1, right - left);
+    const cropH = Math.max(1, bottom - top);
+    const scale = Math.min(1, 1280 / cropW, 480 / cropH);
+    const out = document.createElement('canvas');
+    out.width = Math.max(1, Math.round(cropW * scale));
+    out.height = Math.max(1, Math.round(cropH * scale));
+    let ctx = null;
+    try { ctx = out.getContext('2d'); } catch { ctx = null; }
+    if (ctx && typeof ctx.drawImage === 'function') {
+      try {
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(sourceCanvas, left, top, cropW, cropH, 0, 0, out.width, out.height);
+        if (list && list.length > 1) {
+          ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+          ctx.fillRect(0, 0, out.width, out.height);
+          for (const r of list) {
+            const sx = Math.max(left, r.x), sy = Math.max(top, r.y);
+            const sw = Math.min(right, r.x + r.width) - sx;
+            const sh = Math.min(bottom, r.y + r.height) - sy;
+            if (sw <= 0 || sh <= 0) continue;
+            const dx = Math.round((sx - left) * scale);
+            const dy = Math.round((sy - top) * scale);
+            const dw = Math.max(1, Math.round(sw * scale));
+            const dh = Math.max(1, Math.round(sh * scale));
+            ctx.drawImage(sourceCanvas, sx, sy, sw, sh, dx, dy, dw, dh);
+          }
+        }
+        const dataUrl = out.toDataURL('image/png');
+        if (typeof dataUrl === 'string' && dataUrl.startsWith('data:image/')) return dataUrl;
+      } catch { /* fallback to encoded PNG base64 */ }
+    }
+  }
+  return fallbackPngBase64 ? `data:image/png;base64,${fallbackPngBase64}` : '';
+}
+
+function commitPlayheadOcrToActiveTrack({
+  text, time, fps = State.fps, dropFrame = State.dropFrame, originalText = text, provider,
+} = {}) {
+  if (typeof text !== 'string' || !text.trim()) throw Error('請輸入要新增的字幕文字。');
+  if (!Number.isFinite(time) || time < 0) throw Error('無法取得擷取畫格的時間。');
+  if (!Number.isFinite(fps) || fps <= 0 || fps !== State.fps || dropFrame !== State.dropFrame) {
+    throw Error('專案格率或時碼設定已變更，請重新擷取畫格。');
+  }
+  const existingIdx = resolveCurrentSubtitleTrackIndex();
+  const createdTrack = existingIdx < 0;
+  if (!createdTrack && State.tracks[existingIdx]?.locked) {
+    const lockedName = State.tracks[existingIdx]?.name || `軌道 ${existingIdx + 1}`;
+    throw Error(`「${lockedName}」字幕軌已鎖定，請先解鎖。`);
+  }
+  const track = createdTrack ? 0 : existingIdx;
+  // FPS-SYNC: measure the duration from the snapped capture frame.
+  const start = snapTimeToFrame(time, fps, dropFrame);
+  const cue = {
+    id: newId(), track, text, timed: true, start, end: start + PLAYHEAD_OCR_DURATION_SECONDS,
+    recognition: normalizeRecognitionEvidence({ kind: 'screen', originalText, provider, timingEvidence: 'frame' }),
+  };
+  snapCueToFrames(cue, { fps, dropFrame });
+
+  if (createdTrack) {
+    State.tracks.push(newTrack('軌道 1'));
+    syncTrackCount();
+  }
+  State.cues.push(cue);
+  sortCues();
+  State.listTrack = track;
+  setSelection({ kind: 'sub', ids: [cue.id] });
+  State.activeEdge = 'start';
+  extendDurationForCues([cue]);
+  recordHistory('播放點 OCR 新增字幕');
+  if (createdTrack) emit('timeline:invalidate');
+  emit('render:listTrackSel');
+  emit('render:all');
+  emit('render:selection');
+  return cue;
+}
 
 export async function openPlayheadOcr() {
   if (!DESK?.recognizeFrameText) {
@@ -81,6 +194,7 @@ export async function openPlayheadOcr() {
     unsubServerProgress = null;
     frame = null;
   };
+  const activeTrackLabel = currentSubtitleTrackName();
   const languages = selectableLanguages.map(id =>
     `<label><input type="checkbox" value="${id}"${lastLanguages.includes(id) ? ' checked' : ''}>${FRAME_TEXT_LANGUAGES[id]}</label>`).join('');
   const modal = openModal('辨識播放點文字', `<div class="recognition-review">
@@ -128,8 +242,22 @@ export async function openPlayheadOcr() {
       </div>
     </div>
     <div id="playheadOcrRegion" hidden></div>
-    <div id="playheadOcrLabel" hidden><label>字幕文字<textarea id="playheadOcrText" rows="5" dir="auto" aria-describedby="playheadOcrHint"></textarea></label>
-    <p id="playheadOcrHint" class="cue-edit-hint">Enter 建立字幕 · Shift+Enter 換行</p></div>
+    <div id="playheadOcrLabel" hidden>
+      <div id="playheadOcrReviewPreview" class="playhead-ocr-review-preview" hidden>
+        <img id="playheadOcrReviewImage" alt="擷取畫格校對預覽" draggable="false">
+      </div>
+      <div class="playhead-ocr-review-head">
+        <label for="playheadOcrText">字幕文字</label>
+        <label class="playhead-ocr-target-field">
+          <span>目標軌道</span>
+          <select id="playheadOcrTargetTrack" aria-label="目標字幕軌">
+            <option value="ocr" selected>寫入 OCR 軌（預設）</option>
+            <option value="active">寫入目前字幕軌（${escapeHTML(activeTrackLabel)}）</option>
+          </select>
+        </label>
+      </div>
+      <textarea id="playheadOcrText" rows="5" dir="auto" placeholder="Enter 建立字幕 · Shift+Enter 換行"></textarea>
+    </div>
     </div>`, [
     { label:'取消', act:() => modal.close() },
     { label:'開始辨識', id:'playheadOcrStart', hidden:true, primary:true, act:recognize },
@@ -143,6 +271,8 @@ export async function openPlayheadOcr() {
 
   const status = $('playheadOcrStatus'), region = $('playheadOcrRegion'), options = $('playheadOcrOptions');
   const editor = $('playheadOcrLabel'), input = $('playheadOcrText'), button = $('playheadOcrConfirm');
+  const reviewPreview = $('playheadOcrReviewPreview'), reviewImage = $('playheadOcrReviewImage');
+  const targetTrackSel = $('playheadOcrTargetTrack');
   const start = $('playheadOcrStart'), back = $('playheadOcrBack'), reselect = $('playheadOcrReselect');
   const providerSel = $('playheadOcrProvider'), modelSel = $('playheadOcrModel');
   const customModelField = $('playheadOcrCustomModelField'), customModelInput = $('playheadOcrCustomModel');
@@ -389,12 +519,27 @@ export async function openPlayheadOcr() {
         (start.disabled ? '拖曳框選區域，或雙擊選取整張畫格' : '範圍：已框選區域');
     }
   }
+  function formatReviewStatusText() {
+    if (!frame) return '';
+    const trackLabel = targetTrackSel?.value === 'active'
+      ? `${currentSubtitleTrackName()} 軌`
+      : 'OCR 軌';
+    const target = `${trackLabel} · ${secToEncore(frame.time, fps, dropFrame)} · ${PLAYHEAD_OCR_DURATION_SECONDS} 秒`;
+    return originalText?.trim() ? target : `沒有辨識到文字，可重新框選或手動輸入。${target}`;
+  }
+  if (targetTrackSel) {
+    targetTrackSel.onchange = () => {
+      if (phase === 'review' && frame) status.textContent = formatReviewStatusText();
+    };
+  }
   function choose(message) {
     if (!current() || !frame) return;
     phase = 'select';
     originalText = undefined;
     region.hidden = options.hidden = false;
     editor.hidden = true;
+    if (reviewPreview) reviewPreview.hidden = true;
+    if (reviewImage) reviewImage.removeAttribute('src');
     start.style.display = '';
     back.style.display = reselect.style.display = button.style.display = 'none';
     button.disabled = true;
@@ -461,12 +606,25 @@ export async function openPlayheadOcr() {
       if (typeof result?.text !== 'string') throw new Error('辨識引擎沒有傳回文字結果。');
       originalText = input.value = result.text;
       phase = 'review';
+      const thumbUrl = buildReviewPreviewDataUrl(frame.canvas, selection, pngBase64);
+      if (reviewImage && reviewPreview) {
+        if (thumbUrl) {
+          reviewImage.src = thumbUrl;
+          reviewPreview.hidden = false;
+        } else {
+          reviewImage.removeAttribute('src');
+          reviewPreview.hidden = true;
+        }
+      }
+      if (targetTrackSel) {
+        const activeOption = targetTrackSel.querySelector('option[value="active"]');
+        if (activeOption) activeOption.textContent = `寫入目前字幕軌（${currentSubtitleTrackName()}）`;
+      }
       editor.hidden = false;
       back.style.display = 'none';
       reselect.style.display = button.style.display = '';
       setEnterDefault(button, true);
-      const target = `OCR 軌 · ${secToEncore(frame.time, fps, dropFrame)} · ${PLAYHEAD_OCR_DURATION_SECONDS} 秒`;
-      status.textContent = originalText.trim() ? target : `沒有辨識到文字，可重新框選或手動輸入。${target}`;
+      status.textContent = formatReviewStatusText();
       button.disabled = !input.value.trim();
       input.focus({ preventScroll:true });
     } catch (error) {
@@ -477,15 +635,20 @@ export async function openPlayheadOcr() {
   }
   function confirm() {
     if (phase !== 'review' || !current() || !input.value.trim()) return;
+    const payload = {
+      text: input.value,
+      time: frame.time,
+      fps,
+      dropFrame,
+      originalText,
+      provider: providerSel.value === 'local' ? 'builtin' : providerSel.value,
+    };
     try {
-      commitPlayheadOcrCue({
-        text: input.value,
-        time: frame.time,
-        fps,
-        dropFrame,
-        originalText,
-        provider: providerSel.value === 'local' ? 'builtin' : providerSel.value,
-      });
+      if (targetTrackSel?.value === 'active') {
+        commitPlayheadOcrToActiveTrack(payload);
+      } else {
+        commitPlayheadOcrCue(payload);
+      }
     } catch (error) {
       status.textContent = error.message;
       return;

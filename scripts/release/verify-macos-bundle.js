@@ -72,6 +72,72 @@ function createBuiltInAsarReader() {
   };
 }
 
+function stripCommentsForRequireScan(source) {
+  return String(source || '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|[^:\\])\/\/.*$/gm, '$1 ');
+}
+
+function verifyAsarModuleClosure(asar, asarPath, {
+  entryFiles = [
+    'electron/main.js',
+    'electron/preload.js',
+    'electron/compare-preload.js',
+    'electron/mixer-preload.js',
+    'electron/queue-preload.js',
+  ],
+  requiredHtml = [
+    'electron/compare.html',
+    'electron/mixer.html',
+    'electron/queue.html',
+    'electron/queue-confirmation.html',
+    'electron/gpu-vision-host.html',
+  ],
+} = {}) {
+  const allEntries = new Set(asar.listPackage(asarPath).map(entry => String(entry).replace(/\\/g, '/')));
+  const missing = [];
+  for (const html of requiredHtml) {
+    if (!allEntries.has(html)) missing.push(`app.asar 缺少視窗模板 ${html}`);
+  }
+  const visited = new Set();
+  const queue = [];
+  for (const entry of entryFiles) {
+    if (!allEntries.has(entry)) missing.push(`app.asar 缺少程式入口 ${entry}`);
+    else queue.push(entry);
+  }
+  const resolveRelative = (fromEntry, spec) => {
+    const clean = spec.split(/[?#]/, 1)[0];
+    const base = path.posix.normalize(path.posix.join(path.posix.dirname(fromEntry), clean));
+    return [base, `${base}.js`, `${base}.cjs`, `${base}.json`, `${base}/index.js`]
+      .find(candidate => allEntries.has(candidate));
+  };
+  const reqRe = /\brequire(?:\.resolve)?\s*\(\s*['"](\.[^'"]+)['"]/g;
+  while (queue.length > 0) {
+    const current = queue.pop();
+    if (visited.has(current)) continue;
+    visited.add(current);
+    if (!/\.(?:js|cjs)$/i.test(current)) continue;
+    let src = '';
+    try {
+      src = asar.extractFile(asarPath, current).toString('utf8');
+    } catch (err) {
+      missing.push(`無法自 app.asar 讀取 ${current}：${err?.message || err}`);
+      continue;
+    }
+    const cleanSrc = stripCommentsForRequireScan(src);
+    for (const match of cleanSrc.matchAll(reqRe)) {
+      const spec = match[1];
+      const resolved = resolveRelative(current, spec);
+      if (!resolved) {
+        missing.push(`app.asar 模組閉包缺漏：${current} -> ${spec}`);
+      } else if (!visited.has(resolved)) {
+        queue.push(resolved);
+      }
+    }
+  }
+  return missing;
+}
+
 function assertArm64MachO(spawnSync, binaryPath, label, failures) {
   if (!fs.existsSync(binaryPath)) {
     failures.push(`缺少必要執行檔：${label} (${binaryPath})`);
@@ -135,6 +201,9 @@ function verifyMacosBundle(options = {}) {
         const asarHtml = asar.extractFile(asarPath, 'dist/index.html');
         distHtmlMatch = sha256Buffer(asarHtml) === sha256File(repoHtmlPath);
         if (!distHtmlMatch) failures.push('app.asar 內的 dist/index.html 與目前建置雜湊不一致');
+      }
+      if (files.some(entry => String(entry).replace(/\\/g, '/') === 'electron/main.js')) {
+        failures.push(...verifyAsarModuleClosure(asar, asarPath));
       }
     } catch (error) {
       failures.push(`無法讀取 app.asar：${error?.message || error}`);
@@ -235,4 +304,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { verifyMacosBundle, createBuiltInAsarReader };
+module.exports = { verifyMacosBundle, createBuiltInAsarReader, verifyAsarModuleClosure };

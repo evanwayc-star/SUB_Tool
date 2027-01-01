@@ -171,6 +171,61 @@ export function describePreviewGuidesSummary(guides, enabled = true) {
   return parts.length ? `安全框：開（${parts.join('＋')}）` : '安全框：開（尚未勾選參考線項目）';
 }
 
+/**
+ * 預覽畫面拖曳字幕座標時，於畫面參考線開啟期間對作用中參考線進行柔和磁吸（Alt／Ctrl 旁路）。
+ */
+export function snapSubtitlePreviewPosition(posX, posY, guides, {
+  enabled = false,
+  bypass = false,
+  thresholdPct = 1.2,
+} = {}) {
+  const rawX = clamp(Number(posX) || 0, 0, 100);
+  const rawY = clamp(Number(posY) || 0, 0, 100);
+  if (!enabled || bypass || !(thresholdPct > 0)) {
+    return { posX: rawX, posY: rawY, snappedX: false, snappedY: false };
+  }
+  const g = normalizePreviewGuides(guides);
+  const xTargets = [];
+  const yTargets = [];
+  if (g.centerCross) {
+    xTargets.push(50);
+    yTargets.push(50);
+  }
+  if (g.titleSafe80) {
+    xTargets.push(10, 90);
+    yTargets.push(10, 90);
+  }
+  if (g.actionSafe90) {
+    xTargets.push(5, 95);
+    yTargets.push(5, 95);
+  }
+  if (g.subtitleBaseline) {
+    yTargets.push(safeFrameYToScreenY(g.subtitleBaselineY));
+  }
+  const snapAxis = (val, targets) => {
+    let best = val;
+    let bestDist = thresholdPct;
+    let hit = false;
+    for (const target of targets) {
+      const dist = Math.abs(val - target);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = target;
+        hit = true;
+      }
+    }
+    return { value: best, hit };
+  };
+  const sx = snapAxis(rawX, xTargets);
+  const sy = snapAxis(rawY, yTargets);
+  return {
+    posX: sx.value,
+    posY: sy.value,
+    snappedX: sx.hit,
+    snappedY: sy.hit,
+  };
+}
+
 function assRectOutline(x0, y0, x1, y1, colorBgr, alphaHex, borderWidth = 2) {
   const left = Math.round(x0);
   const top = Math.round(y0);

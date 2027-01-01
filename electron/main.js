@@ -7,7 +7,8 @@
 /* SUB Tool — Electron 主程序
    提供：原生檔案對話框、平台原生 ffmpeg/ffprobe（MXF 轉檔、多音軌抽取、波形）、
          專案/字幕直接讀寫磁碟。前端沿用同一份 index.html。 */
-const { app, BrowserWindow, Menu, ipcMain, dialog, protocol, session, webContents, screen, safeStorage } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, dialog, protocol, session, webContents, screen, safeStorage, powerSaveBlocker, Notification } = require('electron');
+const { createPowerSaveGuard, createQueueDesktopFeedback } = require('./power-save-guard');
 const { ALLOWED_NATIVE_EDIT_ACTIONS, installMacApplicationMenu } = require('./macos-menu');
 const { applyWindowUiZoom, attachUiZoomShortcuts } = require('./ui-zoom');
 const { runNativeFileDialogChildMode, createNativeFileDialogRunner } = require('./native-file-dialog');
@@ -49,7 +50,7 @@ const { createMpvHost } = require('./mpv-host');
 const { createProcessMonitor } = require('./process-monitor');
 const { createMediaIntakeRuntime, createMediaIngestCoordinator, createSourceWaveformCoordinator, sourceAudioClockFilter } = require('./media-intake-runtime');
 const { createCompareWindow } = require('./compare-window');
-const { createMixerWindow } = require('./mixer-window');
+const { createMixerWindow, clampMixerBounds } = require('./mixer-window');
 const { createMediaProbe } = require('./media-probe');
 const { createClipFrameCache, validateClipFrameRequest } = require('./clip-frame-cache');
 const { createClipAudioCache, validateReverseAudioRequest } = require('./clip-audio-cache');
@@ -270,20 +271,26 @@ function createWindow() {
 
 function showMainWindow() {
   if (_isAppQuitting) return false;
-  const win = mainWin && !mainWin.isDestroyed() ? mainWin : createWindow();
+  const win = mainWin && !mainWin.isDestroyed?.() ? mainWin : createWindow();
   if (!win) return false;
-  if (win.isMinimized()) win.restore();
-  win.show();
-  win.focus();
+  if (win.isMinimized?.()) win.restore?.();
+  win.show?.();
+  win.focus?.();
   _mainHiddenForQueue = false;
-  mpvHost.showForParentRestore();
+  if (typeof mpvHost !== 'undefined') mpvHost?.showForParentRestore?.();
   return true;
 }
 
 function hideMainWindow() {
-  if (!mainWin || mainWin.isDestroyed()) return false;
-  mpvHost.hideForParent();
-  mainWin.hide();
+  if (!mainWin || mainWin.isDestroyed?.()) return false;
+  if (typeof compareWindow !== 'undefined') compareWindow?.close?.();
+  if (typeof mixerWindow !== 'undefined') mixerWindow?.close?.();
+  if (typeof nativeAudioMeter !== 'undefined') nativeAudioMeter?.stop?.();
+  if (typeof mpvHost !== 'undefined') {
+    mpvHost?.pause?.();
+    mpvHost?.hideForParent?.();
+  }
+  mainWin.hide?.();
   _mainHiddenForQueue = true;
   return true;
 }
@@ -516,6 +523,7 @@ app.on('before-quit', (event) => {
         speechAudioReader.cancelAllAndWait(),
         screenTextRuntime.cancelAllAndWait(),
         frameTextRuntime.close(),
+        typeof localVisionGpu !== 'undefined' ? localVisionGpu?.stop?.() : undefined,
         vocalWaveformRuntime.cancelAllAndWait(),
         typeof sceneCutRuntime !== 'undefined' ? sceneCutRuntime.cancelAllAndWait() : undefined,
         nativeAudioMeter.stop(),
@@ -535,6 +543,8 @@ app.on('before-quit', (event) => {
       await mpvHost.disposeAndWait?.();
       // Keep active HTTP readers/URLs intact if a fallible cleanup aborts quit.
       await mediaIntakeRuntime.close();
+      if (typeof queueDesktopFeedback !== 'undefined') queueDesktopFeedback.reset();
+      if (typeof powerSaveGuard !== 'undefined') powerSaveGuard.dispose();
     })
     .then(() => {
       _quitReady = true;
@@ -585,6 +595,8 @@ app.on('before-quit', (event) => {
     });
 });
 app.on('quit', () => {
+  if (typeof queueDesktopFeedback !== 'undefined') queueDesktopFeedback.reset();
+  if (typeof powerSaveGuard !== 'undefined') powerSaveGuard.dispose();
   mpvHost.dispose();
   void mediaIntakeRuntime.close();
   const ownsTmp = () => {
@@ -1009,9 +1021,21 @@ ipcMain.handle('project:openRecent', (e, token) => {
   return projectWorkspace.openRecent(token);
 });
 
-ipcMain.handle('project:clearRecent', e => {
+ipcMain.handle('project:clearRecent', (e, options) => {
   if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
-  return projectWorkspace.clearRecent();
+  return projectWorkspace.clearRecent(options && typeof options === 'object' ? { keepPinned: Boolean(options.keepPinned) } : undefined);
+});
+
+ipcMain.handle('project:pinRecent', (e, payload) => {
+  if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
+  const token = typeof payload === 'string' ? payload : payload?.token;
+  const pinned = typeof payload === 'object' && payload !== null && typeof payload.pinned === 'boolean' ? payload.pinned : undefined;
+  return projectWorkspace.pinRecent(token, pinned);
+});
+
+ipcMain.handle('project:pruneMissingRecent', e => {
+  if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
+  return projectWorkspace.pruneMissingRecent();
 });
 
 ipcMain.handle('project:draftSave', (e, record) => {
@@ -1533,6 +1557,7 @@ function openQueueWindow() {
   const queueDocument = path.join(__dirname, 'queue.html');
   localResourceServer.protectApplicationWindow(queueWin, { document: queueDocument });
   queueWin.loadFile(queueDocument);
+  if (typeof queueDesktopFeedback !== 'undefined') queueDesktopFeedback?.reapplyTaskbar?.();
   /* 關掉監控視窗如果會順帶結束整個程式，而且還有工作在轉檔，就先問過使用者。
      這裡不能只看「有沒有在轉檔」——主視窗還開著時，關監控視窗只是收起監控畫面，
      轉檔照跑，這種情況跳確認視窗只會擾民。 */
@@ -1594,6 +1619,27 @@ function queueStatusSnapshot() {
 
    現在佇列【自己擁有】那些狀態；單份工作的完整執行交易則由
    delivery-runner.js 持有。這裡只負責 Electron adapters 與事件接線。 */
+const powerSaveGuard = createPowerSaveGuard({ powerSaveBlocker });
+const queueDesktopFeedback = createQueueDesktopFeedback({
+  powerSaveGuard,
+  setProgressBar: (progress, options) => {
+    for (const win of [mainWin, queueWin]) {
+      if (!win || win.isDestroyed?.() || typeof win.setProgressBar !== 'function') continue;
+      if (progress < 0) win.setProgressBar(-1);
+      else win.setProgressBar(progress, options);
+    }
+  },
+  notify: ({ title, body }) => {
+    if (IS_TRANSPORT_ACCEPTANCE || !Notification || typeof Notification.isSupported !== 'function' || !Notification.isSupported()) return;
+    const n = new Notification({ title, body, silent: false });
+    n.on('click', () => {
+      showMainWindow();
+      openQueueWindow();
+    });
+    n.show();
+  },
+});
+
 QueueManager = createExportQueue({
   dir: () => EXPORT_QUEUE_DIR,
   store: QueueStore,
@@ -1611,6 +1657,13 @@ QueueManager = createExportQueue({
     safeWinSend(mainWin, 'queue:update');
     safeWinSend(mainWin, 'queue-status', queueStatusSnapshot());
     if (queueWin && !queueWin.isDestroyed()) safeWinSend(queueWin, 'queue:update');
+    if (typeof queueDesktopFeedback !== 'undefined') {
+      queueDesktopFeedback.sync({
+        jobs: QueueManager.jobs(),
+        isPaused: QueueManager.isPaused,
+        shuttingDown: QueueManager.shuttingDown || _isAppQuitting,
+      });
+    }
   },
   onJobFailed: () => openQueueWindow(), // 失敗時把監控視窗叫出來
 });
@@ -1640,10 +1693,28 @@ ipcMain.handle('queue:getAll', e => {
   if (typeof isMainWindowSender === 'function' && typeof isQueueWindowSender === 'function'
     && !isMainWindowSender(e) && !isQueueWindowSender(e)) throw new Error('未授權的佇列視窗請求');
   return {
-    jobs: QueueManager.jobs().map(job => ({ ...job,
-      payload: { ...job.payload, audioSummary: QueueHistory.audioSummary(job.payload),
-        ...(job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.RUNNING ? { sizeLabel: deliverySizeLabel(job.payload) } : {}) },
-    })),
+    jobs: QueueManager.jobs().map(job => {
+      let actualSizeBytes = null;
+      let outputExists = false;
+      if (job.status === JOB_STATUS.DONE && typeof job.payload?.outPath === 'string' && job.payload.outPath) {
+        try {
+          const st = fs.statSync(job.payload.outPath);
+          if (st.isFile()) {
+            outputExists = true;
+            if (Number.isFinite(st.size) && st.size >= 0) actualSizeBytes = st.size;
+          }
+        } catch (_) {}
+      }
+      return {
+        ...job,
+        ...(job.status === JOB_STATUS.DONE ? { outputExists, ...(actualSizeBytes !== null ? { actualSizeBytes } : {}) } : {}),
+        payload: {
+          ...job.payload,
+          audioSummary: QueueHistory.audioSummary(job.payload),
+          ...(job.status === JOB_STATUS.QUEUED || job.status === JOB_STATUS.RUNNING ? { sizeLabel: deliverySizeLabel(job.payload) } : {}),
+        },
+      };
+    }),
     isPaused: QueueManager.isPaused,
     concurrency: QueueManager.concurrency,
     deliveryFormatPresets: DELIVERY_FORMAT_PRESETS,
@@ -1654,6 +1725,25 @@ ipcMain.handle('queue:getStatus', e => {
   if (typeof isMainWindowSender === 'function' && typeof isQueueWindowSender === 'function'
     && !isMainWindowSender(e) && !isQueueWindowSender(e)) throw new Error('未授權的佇列視窗請求');
   return queueStatusSnapshot();
+});
+
+ipcMain.handle('queue:openOutput', async (e, jobId) => {
+  if (typeof isMainWindowSender === 'function' && typeof isQueueWindowSender === 'function'
+    && !isMainWindowSender(e) && !isQueueWindowSender(e)) throw new Error('未授權的佇列視窗請求');
+  if (typeof jobId !== 'string' || !jobId || jobId.length > 128) throw new TypeError('無效的佇列工作識別');
+  const job = QueueManager.jobs().find(current => current.id === jobId);
+  if (!job || job.status !== JOB_STATUS.DONE) throw new Error('僅能開啟已完成的匯出成品');
+  assertQueueOutputFormat(job);
+  const outPath = path.resolve(job.payload.outPath);
+  const permitted = requirePermittedDeliveryRevealPath(outPath);
+  const targetPath = path.resolve(permitted || outPath);
+  let st;
+  try { st = fs.lstatSync(targetPath); } catch (_) { st = null; }
+  if (!st || !st.isFile() || st.isSymbolicLink()) throw new Error('找不到已完成的輸出檔案，可能已被移動或刪除');
+  const { shell } = require('electron');
+  const errMsg = await shell.openPath(targetPath);
+  if (errMsg) throw new Error(errMsg);
+  return true;
 });
 
 ipcMain.handle('queue:estimateSize', (event, id, draft) => {
@@ -2280,7 +2370,8 @@ ipcMain.handle('audio:vocal-wave-chunk', (e, request) => {
   if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
   const chunk = validateChunkRequest(request);
   requireReadablePath('audio:vocal-wave-chunk', chunk.path);
-  return vocalWaveformRuntime.readChunk(e.sender, chunk);
+  const exec = () => vocalWaveformRuntime.readChunk(e.sender, chunk);
+  return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('audio:vocal-wave-chunk', exec) : exec();
 });
 ipcMain.handle('audio:vocal-wave-peaks', (e, request) => {
   if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
@@ -2296,7 +2387,7 @@ ipcMain.handle('video:scene-cuts', (e, request) => {
   if (!isMainWindowSender(e) || _isAppQuitting) throw new Error('無法在此視窗開始鏡頭切換偵測');
   const validated = validateSceneCutRequest(request);
   requireReadablePath('video:scene-cuts', validated.path);
-  return sceneCutRuntime.detect(e.sender, validated, {
+  const exec = () => sceneCutRuntime.detect(e.sender, validated, {
     onProgress: update => {
       try {
         if (!e.sender.isDestroyed()) {
@@ -2309,6 +2400,7 @@ ipcMain.handle('video:scene-cuts', (e, request) => {
       } catch (_) {}
     },
   });
+  return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('video:scene-cuts', exec) : exec();
 });
 ipcMain.handle('video:scene-cuts-cancel', (e, { requestId } = {}) =>
   isMainWindowSender(e) ? sceneCutRuntime.cancel(e.sender, requestId) : false);
@@ -2357,6 +2449,7 @@ async function runAudioNormalizationJob(e, src, duration, requestId, work) {
   audioNormalizationJobs.set(key, controller);
   const cancel = () => controller.abort();
   e.sender.once('destroyed', cancel);
+  const releasePowerSave = typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.acquire('audio:normalization') : () => {};
   try { return await work({
     signal: controller.signal,
     duration,
@@ -2368,6 +2461,7 @@ async function runAudioNormalizationJob(e, src, duration, requestId, work) {
       } catch (_) {}
     },
   }); } finally {
+    releasePowerSave();
     audioNormalizationJobs.delete(key);
     e.sender.removeListener('destroyed', cancel);
   }
@@ -2395,7 +2489,8 @@ ipcMain.handle('speech:audioRead', (e, request) => {
   if (_isAppQuitting) throw new Error('程式正在結束，無法讀取辨識音訊');
   const chunk = validateSpeechAudioRequest(request);
   requireReadablePath('speech:audioRead', chunk.path);
-  return speechAudioReader.read(e.sender, chunk);
+  const exec = () => speechAudioReader.read(e.sender, chunk);
+  return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('speech:audioRead', exec) : exec();
 });
 ipcMain.handle('speech:audioCancel', (e, { requestId } = {}) => {
   if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
@@ -2415,7 +2510,11 @@ ipcMain.handle('speech:keys-save', (event, keys) => {
   speechCloudSender(event);
   return speechCloud.save(keys);
 });
-ipcMain.handle('speech:cloud-request', (event, input) => speechCloud.send(speechCloudSender(event), input));
+ipcMain.handle('speech:cloud-request', (event, input) => {
+  const sender = speechCloudSender(event);
+  const exec = () => speechCloud.send(sender, input);
+  return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('speech:cloud-request', exec) : exec();
+});
 ipcMain.handle('speech:cloud-cancel', (event, id) => speechCloud.cancel(speechCloudSender(event), id));
 ipcMain.handle('ocr:settings-get', event => {
   if (!isMainWindowSender(event)) throw new Error('無法在此視窗讀取畫面文字辨識設定');
@@ -2423,7 +2522,8 @@ ipcMain.handle('ocr:settings-get', event => {
 });
 ipcMain.handle('ocr:frame', (event, request) => {
   if (!isMainWindowSender(event) || _isAppQuitting) throw new Error('無法在此視窗開始單格辨識');
-  return frameTextRuntime.recognize(event.sender, request);
+  const exec = () => frameTextRuntime.recognize(event.sender, request);
+  return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('ocr:frame', exec) : exec();
 });
 ipcMain.handle('ocr:frame-cancel', (event, requestId) =>
   isMainWindowSender(event) && frameTextRuntime.cancel(event.sender, requestId));
@@ -2434,7 +2534,8 @@ ipcMain.handle('ocr:settings-save', (event, settings) => {
 ipcMain.handle('ocr:recognize', (event, request) => {
   if (!isMainWindowSender(event) || _isAppQuitting) throw new Error('無法在此視窗開始畫面文字辨識');
   requireReadablePath('ocr:recognize', request?.path);
-  return screenTextRuntime.recognize(event.sender, request);
+  const exec = () => screenTextRuntime.recognize(event.sender, request);
+  return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('ocr:recognize', exec) : exec();
 });
 ipcMain.handle('ocr:plan', (event, request) => {
   if (!isMainWindowSender(event) || _isAppQuitting) throw new Error('無法在此視窗預覽辨識範圍');
@@ -2459,7 +2560,8 @@ ipcMain.handle('ocr:server-model-status', event => {
 });
 ipcMain.handle('ocr:server-model-download', event => {
   if (!isMainWindowSender(event) || _isAppQuitting) throw new Error('無法在此視窗下載本機高精度模型');
-  return paddleServerManager.ensureDownloaded();
+  const exec = () => paddleServerManager.ensureDownloaded();
+  return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('ocr:server-model-download', exec) : exec();
 });
 ipcMain.handle('ocr:server-model-cancel', event =>
   isMainWindowSender(event) && paddleServerManager.cancelDownload());
@@ -2469,7 +2571,8 @@ ipcMain.handle('ocr:server-model-cancel', event =>
 ipcMain.handle('speech:compressAudio', async (e, { bytes, requestId } = {}) => {
   if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
   if (!FFMPEG) throw new Error('找不到 ffmpeg，無法建立辨識用 MP3');
-  return speechCompressionRuntime.compress(bytes, requestId);
+  const exec = () => speechCompressionRuntime.compress(bytes, requestId);
+  return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('speech:compressAudio', exec) : exec();
 });
 ipcMain.handle('speech:cancelCompression', async (e, { requestId } = {}) => {
   if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
@@ -2755,7 +2858,10 @@ ipcMain.handle('ffmpeg:ingest', async (e, request) => {
   const owner = mediaIntakeOwner(e, request);
   const { path: src, duration, needsProxy, audio, queue } = request;
   requireReadablePath('ffmpeg:ingest', src);
-  const run = lease => mediaIntakeRuntime.ingest({ src, duration, needsProxy, audio, failedProxy: request.failedProxy }, mediaIntakeSession(e, lease, owner));
+  const run = lease => {
+    const exec = () => mediaIntakeRuntime.ingest({ src, duration, needsProxy, audio, failedProxy: request.failedProxy }, mediaIntakeSession(e, lease, owner));
+    return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('ffmpeg:ingest', exec) : exec();
+  };
   /* queue=false 是同視窗新的主素材，會淘汰其舊主素材及尚未開始的背景工作；queue=true
      則排在連 streamIngest 的完整 completion 後面，絕不與它同時寫 cache。 */
   return queue ? mediaIngestCoordinator.enqueue(run, owner, request.interactive === true) : mediaIngestCoordinator.replace(run, owner);
@@ -2790,8 +2896,11 @@ ipcMain.handle('ffmpeg:prepareSourceWaveform', async (e, request) => {
   if (e.sender.isDestroyed?.()) cancel();
   try {
     return await mediaWaveformCoordinator.enqueue(async lease => {
-      prepared = await mediaIntakeRuntime.waveform({ src, duration, audio, start, length, ignoreCached, continuous, channel, displayPeaks }, mediaIntakeSession(e, lease, owner));
-      return prepared;
+      const exec = async () => {
+        prepared = await mediaIntakeRuntime.waveform({ src, duration, audio, start, length, ignoreCached, continuous, channel, displayPeaks }, mediaIntakeSession(e, lease, owner));
+        return prepared;
+      };
+      return typeof powerSaveGuard !== 'undefined' ? powerSaveGuard.trackPromise('ffmpeg:prepareSourceWaveform', exec) : exec();
     }, owner, channel);
   } catch (error) {
     // native 已交回但 coordinator 尚未發布時若失權，renderer 不會取得路徑，仍由 main 回收。
@@ -2830,8 +2939,32 @@ ipcMain.handle('ffmpeg:streamIngest', async (e, request) => {
   const owner = mediaIntakeOwner(e, request);
   const { path: src, duration, audio } = request;
   requireReadablePath('ffmpeg:streamIngest', src);
-  return mediaIngestCoordinator.replace(lease =>
-    mediaIntakeRuntime.stream({ src, duration, audio, failedProxy: request.failedProxy }, mediaIntakeSession(e, lease, owner)), owner);
+  return mediaIngestCoordinator.replace(lease => {
+    const exec = () => mediaIntakeRuntime.stream({ src, duration, audio, failedProxy: request.failedProxy }, mediaIntakeSession(e, lease, owner));
+    if (typeof powerSaveGuard === 'undefined') return exec();
+    const release = powerSaveGuard.acquire('ffmpeg:streamIngest');
+    let pending;
+    try {
+      pending = Promise.resolve(exec());
+    } catch (err) {
+      release();
+      throw err;
+    }
+    return pending.then(
+      res => {
+        if (res && typeof res.completion?.then === 'function') {
+          Promise.resolve(res.completion).catch(() => {}).finally(release);
+        } else {
+          release();
+        }
+        return res;
+      },
+      err => {
+        release();
+        throw err;
+      },
+    );
+  }, owner);
 });
 ipcMain.handle('ffmpeg:releaseStream', (e, streamLeaseId) => {
   if (typeof isMainWindowSender === 'function' && !isMainWindowSender(e)) throw new Error('未授權的視窗請求');
@@ -3170,7 +3303,7 @@ ipcMain.on('open-compare-window', (event, payload) => {
 });
 
 ipcMain.on('compare:command', (event, command) => {
-  if (!compareWindow.isSender(event?.sender) || !command || typeof command !== 'object') return;
+  if (!compareWindow.isSender(event?.sender) || !command || typeof command !== 'object' || Array.isArray(command) || typeof command.type !== 'string') return;
   safeWinSend(mainWin, 'compare:command', command);
 });
 
@@ -3186,6 +3319,13 @@ const mixerWindow = createMixerWindow({
     const win = new BrowserWindow(options);
     attachUiZoomShortcuts(win);
     return win;
+  },
+  clampBounds: bounds => {
+    const probe = Number.isFinite(bounds?.x) && Number.isFinite(bounds?.y)
+      ? { x: bounds.x, y: bounds.y, width: bounds.width || 1420, height: bounds.height || 580 }
+      : (mainWin && !mainWin.isDestroyed() ? mainWin.getBounds() : null);
+    const display = probe ? screen.getDisplayMatching(probe) : screen.getPrimaryDisplay();
+    return clampMixerBounds(bounds, display?.workArea, { minWidth: 520, minHeight: 490 });
   },
   document: path.join(__dirname, 'mixer.html'),
   preload: path.join(__dirname, 'mixer-preload.js'),
@@ -3214,15 +3354,13 @@ ipcMain.on('sync-mixer-levels', (event, levels) => {
 });
 
 ipcMain.on('mixer:command', (event, command) => {
-  if (!mixerWindow.isSender(event?.sender) || !command || typeof command !== 'object') return;
+  if (!mixerWindow.isSender(event?.sender) || !command || typeof command !== 'object' || Array.isArray(command) || typeof command.type !== 'string') return;
   if (command.type === 'set-always-on-top') {
     mixerWindow.setAlwaysOnTop(!!command.value);
     return;
   }
   if ((command.type === 'open-project-settings' || command.type === 'open-source-routing' || command.type === 'toggle-mixer') && mainWin && !mainWin.isDestroyed()) {
-    if (mainWin.isMinimized?.()) mainWin.restore?.();
-    mainWin.show?.();
-    mainWin.focus?.();
+    showMainWindow();
   }
   safeWinSend(mainWin, 'mixer:command', command);
 });

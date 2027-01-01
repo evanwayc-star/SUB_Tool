@@ -11,7 +11,7 @@
    ============================================================================== */
 
 import { State } from './state.js';
-import { secToEncore } from './time.js';
+import { secToEncore, snapTimeToFrame, getExactFps } from './time.js';
 import { createSubtitleDictionaryMatcher } from './subtitle-text-check.js';
 
 const matchDefaultDictionary = createSubtitleDictionaryMatcher();
@@ -54,6 +54,52 @@ export const BRACKET_SPACE_PATTERNS = Object.freeze([
   '\u3000＂',
   '＂\u3000',
 ]);
+
+export function fixDoubleSpacesInText(text = '') {
+  if (!text) return '';
+  return String(text).replace(/([ \u3000])[ \u3000]+/g, '$1');
+}
+
+export function fixBracketSpacesInText(text = '') {
+  if (!text) return '';
+  let next = String(text);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const pat of BRACKET_SPACE_PATTERNS) {
+      if (next.includes(pat)) {
+        const replacement = pat.replace(/[ \u3000]/g, '');
+        next = next.split(pat).join(replacement);
+        changed = true;
+      }
+    }
+  }
+  return next;
+}
+
+export function planSafeOverlapTrims(cues = [], { fps = 30, dropFrame = false, eps = 0.001 } = {}) {
+  const safeFps = Math.max(1, Number(fps) || 30);
+  const minDuration = 0.5 / safeFps;
+  const timed = (Array.isArray(cues) ? cues : [])
+    .filter(c => c && c.timed !== false && Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start)
+    .slice()
+    .sort((a, b) => (a.start - b.start) || (a.end - b.end));
+
+  const trims = [];
+  let skippedCount = 0;
+  for (let i = 0; i < timed.length - 1; i++) {
+    const cur = timed[i];
+    const next = timed[i + 1];
+    if (next.start >= cur.end - eps) continue;
+    const snappedEnd = snapTimeToFrame(next.start, safeFps, dropFrame);
+    if (snappedEnd > cur.start + minDuration && snappedEnd < cur.end - 1e-6) {
+      trims.push({ cue: cur, id: cur.id, oldEnd: cur.end, newEnd: snappedEnd });
+    } else {
+      skippedCount++;
+    }
+  }
+  return { trims, skippedCount };
+}
 
 /**
  * 計算字幕可見閱讀字數（剝除 HTML/ASS 標籤、換行與半全形空格，並以 Unicode 字元碼點計數）。
@@ -140,6 +186,76 @@ function consecutiveIdenticalRanges(cues,groups){
   return ranges;
 }
 
+function hasCutFrameInInterval(startFrame, endFrame, sortedCutFrames) {
+  if (!sortedCutFrames.length || endFrame < startFrame) return false;
+  let lo = 0;
+  let hi = sortedCutFrames.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    const f = sortedCutFrames[mid];
+    if (f < startFrame) lo = mid + 1;
+    else if (f > endFrame) hi = mid - 1;
+    else return true;
+  }
+  return false;
+}
+
+/**
+ * 檢查並規劃同一字幕軌內相鄰字幕「極短閃格間隙（預設 1–2 格）」的延伸貼齊方案。
+ * - 嚴格於整數專案影格空間計算（FPS-SYNC I3）。
+ * - 若兩句之間恰有已偵測的鏡頭切換點（例如切鏡前收 2 格的標準保護間距），自動排除不誤判為閃格。
+ */
+export function planFlashGapBridges(cues = [], {
+  fps = State?.fps || 24,
+  dropFrame = State?.dropFrame || false,
+  maxFlashGapFrames = 2,
+  cutTimes = [],
+} = {}) {
+  if (!Array.isArray(cues) || cues.length < 2) return [];
+  const exactFps = getExactFps(fps || 24);
+  const maxFrames = Math.max(1, Math.min(6, Math.floor(Number(maxFlashGapFrames) || 2)));
+  const cutFrames = (Array.isArray(cutTimes) ? cutTimes : [])
+    .map(item => (typeof item === 'number' ? item : item?.time))
+    .filter(t => Number.isFinite(t) && t >= 0)
+    .map(t => Math.round(t * exactFps))
+    .sort((a, b) => a - b);
+
+  const timedEntries = [];
+  for (let i = 0; i < cues.length; i++) {
+    const cue = cues[i];
+    if (!cue || cue.timed === false) continue;
+    const s = Number(cue.start);
+    const e = Number(cue.end);
+    if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s) continue;
+    const sf = Math.round(s * exactFps);
+    const ef = Math.round(e * exactFps);
+    if (ef <= sf) continue;
+    timedEntries.push({ cue, num: i + 1, startFrame: sf, endFrame: ef });
+  }
+  if (timedEntries.length < 2) return [];
+  timedEntries.sort((a, b) => a.startFrame - b.startFrame || a.endFrame - b.endFrame);
+
+  const bridges = [];
+  for (let i = 0; i < timedEntries.length - 1; i++) {
+    const cur = timedEntries[i];
+    const next = timedEntries[i + 1];
+    const gapFrames = next.startFrame - cur.endFrame;
+    if (gapFrames < 1 || gapFrames > maxFrames) continue;
+    if (hasCutFrameInInterval(cur.endFrame, next.startFrame, cutFrames)) continue;
+    const newEnd = snapTimeToFrame(next.cue.start, fps, dropFrame);
+    if (!(newEnd > cur.cue.end + 1e-6)) continue;
+    bridges.push({
+      num: cur.num,
+      nextNum: next.num,
+      cue: cur.cue,
+      cueId: cur.cue.id || null,
+      gapFrames,
+      newEnd,
+    });
+  }
+  return bridges;
+}
+
 /**
  * 對字幕清單進行單次遍歷的完整品質診斷分析。
  * 
@@ -152,13 +268,24 @@ function consecutiveIdenticalRanges(cues,groups){
  */
 export function auditSubtitles(cues = [], options = {}) {
   if (!Array.isArray(cues)) cues = [];
+  const badgeOnly = !!options.badgeOnly;
   const checkLenLimit = options.checkLenLimit || 0;
   const checkContains = options.checkContains || [];
-  const matchDictionary = options.dictionaryMatcher ?? matchDefaultDictionary;
-  const identicalGroups=consecutiveIdenticalGroups(cues);
-  const identicalRanges=consecutiveIdenticalRanges(cues,identicalGroups);
+  const shortDurationSec = Number(options.shortDurationSec) > 0 ? Number(options.shortDurationSec) : 0.5;
+  const checkCpsLimit = !badgeOnly && Number(options.checkCpsLimit) > 0 ? Number(options.checkCpsLimit) : 0;
+  const matchDictionary = badgeOnly ? null : (options.dictionaryMatcher === null ? null : (options.dictionaryMatcher ?? matchDefaultDictionary));
+  const identicalGroups = badgeOnly ? [] : consecutiveIdenticalGroups(cues);
+  const identicalRanges = badgeOnly ? [] : consecutiveIdenticalRanges(cues, identicalGroups);
 
   const overlapSet = detectOverlaps(cues);
+  const flashGapIssues = badgeOnly
+    ? []
+    : planFlashGapBridges(cues, {
+        fps: options.fps || State?.fps || 24,
+        dropFrame: options.dropFrame ?? State?.dropFrame ?? false,
+        maxFlashGapFrames: options.maxFlashGapFrames || 2,
+        cutTimes: options.cutTimes || [],
+      });
   const result = {
     overlapNums: [],
     multiNums: [],
@@ -177,6 +304,12 @@ export function auditSubtitles(cues = [], options = {}) {
     containsNums: [],
     dictionaryIssues: [],
     noTimeNums: [],
+    shortDurNums: [],
+    shortDurIssues: [],
+    highCpsNums: [],
+    highCpsIssues: [],
+    flashGapNums: flashGapIssues.map(item => item.num),
+    flashGapIssues,
     consecutiveIdenticalNums: identicalGroups.flat(),
     consecutiveIdenticalJoinedNums: identicalRanges.filter(([start,end])=>end>start)
       .flatMap(([start,end])=>Array.from({length:end-start+1},(_,index)=>start+index)),
@@ -189,40 +322,63 @@ export function auditSubtitles(cues = [], options = {}) {
     const num = i + 1;
     const t = c.text || '';
     const trimmed = t.trim();
-    const lower = t.toLowerCase();
 
     if (c.timed === false) result.noTimeNums.push(num);
+    else if (!badgeOnly && Number.isFinite(c.start) && Number.isFinite(c.end) && c.end > c.start) {
+      const dur = c.end - c.start;
+      if (dur < shortDurationSec - 1e-6) {
+        result.shortDurNums.push(num);
+        result.shortDurIssues.push({ num, duration: dur });
+      }
+      if (checkCpsLimit > 0 && trimmed) {
+        const visibleChars = countSubtitleVisibleChars(t);
+        if (visibleChars >= 2) {
+          const cps = visibleChars / dur;
+          if (cps > checkCpsLimit + 1e-6) {
+            result.highCpsNums.push(num);
+            result.highCpsIssues.push({ num, cps, chars: visibleChars, duration: dur });
+          }
+        }
+      }
+    }
     if (overlapSet.has(c.id)) result.overlapNums.push(num);
 
     if (!trimmed) {
-      result.blankNums.push(num);
+      if (!badgeOnly) result.blankNums.push(num);
     } else {
       const lineCnt = (t.match(/\n/g) || []).length;
       if (lineCnt >= 2) result.multiNums.push(num);
-      else if (lineCnt === 1) result.twoNums.push(num);
+      else if (!badgeOnly && lineCnt === 1) result.twoNums.push(num);
     }
 
-    if (/<\/?b>/i.test(t)) result.bNums.push(num);
-    if (/<\/?i>/i.test(t)) result.iNums.push(num);
-    if (/<\/?u>/i.test(t)) result.uNums.push(num);
-    if (/<\/?font/i.test(t)) result.fontNums.push(num);
-    if (/\{\\an\d\}/i.test(t)) result.posNums.push(num);
+    if (!badgeOnly) {
+      if (/<\/?b>/i.test(t)) result.bNums.push(num);
+      if (/<\/?i>/i.test(t)) result.iNums.push(num);
+      if (/<\/?u>/i.test(t)) result.uNums.push(num);
+      if (/<\/?font/i.test(t)) result.fontNums.push(num);
+      if (/\{\\an\d\}/i.test(t)) result.posNums.push(num);
+      if (BRACKET_SYMBOL_PATTERNS.some(pat => t.includes(pat))) result.bracketSymbolNums.push(num);
+    }
 
     if (/^[ 　]+|[ 　]+$/m.test(t)) result.trimNums.push(num);
     if (DOUBLE_SPACE_PATTERNS.some(pat => t.includes(pat))) result.doubleSpaceNums.push(num);
-    if (BRACKET_SYMBOL_PATTERNS.some(pat => t.includes(pat))) result.bracketSymbolNums.push(num);
     if (BRACKET_SPACE_PATTERNS.some(pat => t.includes(pat))) result.bracketSpaceNums.push(num);
 
     if (checkLenLimit && trimmed && t.split(/\n/).some(ln => ln.length > checkLenLimit)) {
       result.overLenNums.push(num);
     }
 
-    if (checkContains.length && checkContains.some(kw => lower.includes(kw.toLowerCase()))) {
-      result.containsNums.push(num);
+    if (checkContains.length) {
+      const lower = t.toLowerCase();
+      if (checkContains.some(kw => lower.includes(kw.toLowerCase()))) {
+        result.containsNums.push(num);
+      }
     }
 
-    const matches = matchDictionary(t);
-    if (matches.length) result.dictionaryIssues.push({ num, matches });
+    if (matchDictionary) {
+      const matches = matchDictionary(t);
+      if (matches.length) result.dictionaryIssues.push({ num, matches });
+    }
   }
 
   return result;

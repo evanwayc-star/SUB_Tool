@@ -126,10 +126,6 @@ function openSettings(source, settings, failure = '') {
             <output id="ocrPreviewTimeLabel" for="ocrPreviewSlider"></output>
           </div>
           <div class="ocr-preview-scrubber-meta">
-            <div class="ocr-stage-tips">
-              <span class="ocr-stage-tip">拖曳取代選區 · Shift＋拖曳加入 · Alt＋拖曳扣除 · 雙擊回到整張</span>
-              <span class="ocr-stage-tip">方向鍵移動最近的框 · Shift＋方向鍵調整寬高 · Alt 微調一像素</span>
-            </div>
             <div class="ocr-preview-step-group" role="group" aria-label="預覽時間微調">
               <button type="button" class="asr-compact-button ocr-preview-step" data-step="-5">−5 秒</button>
               <button type="button" class="asr-compact-button ocr-preview-step" data-step="-1">−1 秒</button>
@@ -341,7 +337,8 @@ function openSettings(source, settings, failure = '') {
     const showList=selectedRegions.length>1;
     regionList.hidden=!showList;
     if(!showList){regionList.innerHTML='';return;}
-    regionList.innerHTML=selectedRegions.map((_,i)=>`<span class="ocr-region-chip${i===activeRegionIndex?' is-active':''}" data-index="${i}"><button type="button" class="ocr-region-chip-select" data-index="${i}" aria-pressed="${i===activeRegionIndex}">區域 ${i+1}</button><button type="button" class="ocr-region-chip-remove" data-remove="${i}" aria-label="移除區域 ${i+1}">×</button></span>`).join('');
+    const disabledAttr=loading||starting?' disabled':'';
+    regionList.innerHTML=selectedRegions.map((_,i)=>`<span class="ocr-region-chip${i===activeRegionIndex?' is-active':''}" data-index="${i}"><button type="button" class="ocr-region-chip-select" data-index="${i}" aria-pressed="${i===activeRegionIndex}"${disabledAttr}>區域 ${i+1}</button><button type="button" class="ocr-region-chip-remove" data-remove="${i}" aria-label="移除區域 ${i+1}"${disabledAttr}>×</button></span>`).join('');
   }
   function renderRegionHits(){
     if(!regionHits)return;
@@ -724,17 +721,34 @@ function openSettings(source, settings, failure = '') {
       return;
     }
     const target=currentPreviewTarget||(previewPlan?resolvePreviewTarget(previewPlan,previewSlider.valueAsNumber):null);
-    const useLocalPipeline=Boolean(window.subtool.testScreenTextFrame&&target?.path);
-    const useFallbackFrame=Boolean(!useLocalPipeline&&window.subtool.recognizeFrameText);
-    if(!useLocalPipeline&&!useFallbackFrame){
+    const isPureCloud=provider.value==='openai'||provider.value==='gemini';
+    const isHybrid=isHybridScreenTextProvider(provider.value);
+    const useCloudFramePipeline=Boolean(isPureCloud&&window.subtool.recognizeFrameText);
+    const useLocalPipeline=Boolean(!useCloudFramePipeline&&window.subtool.testScreenTextFrame&&target?.path);
+    const useFallbackFrame=Boolean(!useCloudFramePipeline&&!useLocalPipeline&&window.subtool.recognizeFrameText);
+    if(!useCloudFramePipeline&&!useLocalPipeline&&!useFallbackFrame){
       testResult.hidden=false;
       testResult.classList.remove('is-loading','is-empty');
       testResult.classList.add('is-error');
       testText.textContent='目前的桌面版本不支援單格文字測試。';
       return;
     }
-    const isHybridTarget=useLocalPipeline&&isHybridScreenTextProvider(provider.value);
-    if(isHybridTarget){
+    const chosenModel=provider.value==='local'
+      ? model.value
+      : (model.value===customModelOption?customModel.value.trim():model.value);
+    const needsCloudAuth=useCloudFramePipeline||(useLocalPipeline&&isHybrid);
+    if(needsCloudAuth&&model.value===customModelOption&&!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(chosenModel)){
+      const msg='請輸入有效的視覺模型名稱。';
+      error.textContent=msg;
+      error.hidden=false;
+      testResult.hidden=false;
+      testResult.classList.remove('is-loading','is-empty');
+      testResult.classList.add('is-error');
+      testText.textContent=msg;
+      customModel.focus();
+      return;
+    }
+    if(needsCloudAuth){
       const keyProv=cloudKeyProviderFor(provider.value);
       const rawKey=apiKey.value.trim();
       if(!rawKey&&!(keyProv&&hasApiKey[keyProv])){
@@ -764,49 +778,49 @@ function openSettings(source, settings, failure = '') {
       if(previous)await previous;
       if(testWork!==work||!session.isCurrent()||!ownsWorkspace())return;
       const startedAt=Date.now();
+      if(needsCloudAuth){
+        const rawKey=apiKey.value.trim();
+        const keyProv=cloudKeyProviderFor(provider.value);
+        const persistModel=chosenModel||defaultModels[provider.value];
+        if(rawKey){
+          if(!window.subtool.saveScreenTextSettings){
+            throw new Error('目前的桌面版本不支援儲存 API 金鑰。');
+          }
+          const saved=await window.subtool.saveScreenTextSettings({
+            provider:provider.value,
+            ...(keyProv?{keyProvider:keyProv}:{}),
+            model:persistModel,
+            sourceLang:language.value,
+            sampleFps:Number.isFinite(rate.valueAsNumber)?rate.valueAsNumber:defaults.sampleFps,
+            frameWidth:Number(width.value)||defaults.frameWidth,
+            smartAccuracy:smart.checked,
+            contentMode:$('ocrContentMode').value,
+            region:regionPayload.region??null,
+            ...(regionPayload.regions?.length?{regions:regionPayload.regions}:{}),
+            apiKey:rawKey,
+          });
+          clearKey();
+          if(testWork!==work||!session.isCurrent()||!ownsWorkspace())return;
+          hasApiKey=saved?.hasApiKey||(keyProv?{...hasApiKey,[keyProv]:true}:hasApiKey);
+          updateKeyStatus();
+        }else if(!(keyProv&&hasApiKey[keyProv])){
+          const msg='請填入此供應商的 API 金鑰。';
+          error.textContent=msg;
+          error.hidden=false;
+          testResult.classList.remove('is-loading','is-empty');
+          testResult.classList.add('is-error');
+          testText.textContent=msg;
+          apiKey.focus();
+          return;
+        }
+      }
       let response;
       if(useLocalPipeline){
-        const isHybrid = isHybridScreenTextProvider(provider.value);
         const testModel = provider.value === 'local'
           ? model.value
           : (isHybrid
-            ? (model.value === customModelOption ? (customModel.value.trim() || defaultModels[provider.value]) : model.value)
+            ? (chosenModel || defaultModels[provider.value])
             : defaultModels.local);
-        if(isHybrid){
-          const rawKey=apiKey.value.trim();
-          const keyProv=cloudKeyProviderFor(provider.value);
-          if(rawKey){
-            if(!window.subtool.saveScreenTextSettings){
-              throw new Error('目前的桌面版本不支援儲存 API 金鑰。');
-            }
-            const saved=await window.subtool.saveScreenTextSettings({
-              provider:provider.value,
-              ...(keyProv?{keyProvider:keyProv}:{}),
-              model:testModel,
-              sourceLang:language.value,
-              sampleFps:Number.isFinite(rate.valueAsNumber)?rate.valueAsNumber:defaults.sampleFps,
-              frameWidth:Number(width.value)||defaults.frameWidth,
-              smartAccuracy:smart.checked,
-              contentMode:$('ocrContentMode').value,
-              region:regionPayload.region??null,
-              ...(regionPayload.regions?.length?{regions:regionPayload.regions}:{}),
-              apiKey:rawKey,
-            });
-            clearKey();
-            if(testWork!==work||!session.isCurrent()||!ownsWorkspace())return;
-            hasApiKey=saved?.hasApiKey||(keyProv?{...hasApiKey,[keyProv]:true}:hasApiKey);
-            updateKeyStatus();
-          }else if(!(keyProv&&hasApiKey[keyProv])){
-            const msg='請填入此供應商的 API 金鑰。';
-            error.textContent=msg;
-            error.hidden=false;
-            testResult.classList.remove('is-loading','is-empty');
-            testResult.classList.add('is-error');
-            testText.textContent=msg;
-            apiKey.focus();
-            return;
-          }
-        }
         const req=window.subtool.testScreenTextFrame({
           requestId:work.id,
           path:target.path,
@@ -827,8 +841,10 @@ function openSettings(source, settings, failure = '') {
         const pngBase64=await cropPreviewImagePngBase64(regionPayload);
         if(testWork!==work||!session.isCurrent()||!ownsWorkspace())return;
         const languages=FRAME_TEST_LANG_MAP[language.value]||[];
-        const fallbackModel = provider.value === 'local' ? model.value : defaultModels.local;
-        const req=window.subtool.recognizeFrameText({pngBase64,requestId:work.id,languages,model:fallbackModel});
+        const frameReqPayload = useCloudFramePipeline
+          ? { pngBase64, requestId: work.id, languages, provider: provider.value, model: chosenModel || defaultModels[provider.value] }
+          : { pngBase64, requestId: work.id, languages, model: provider.value === 'local' ? model.value : defaultModels.local };
+        const req=window.subtool.recognizeFrameText(frameReqPayload);
         const exited=req.then(()=>{},()=>{});
         testPendingExit=exited;
         try{response=await req;}finally{if(testPendingExit===exited)testPendingExit=null;}
@@ -844,12 +860,13 @@ function openSettings(source, settings, failure = '') {
         testText.textContent='此畫格的掃描區域內未偵測到文字，請微調預覽位置或調整掃描區域。';
       }
       if(testMeta){
-        const isHybrid = isHybridScreenTextProvider(provider.value);
         const rawBackend = String(response?.backend || '').trim();
-        const engineTag = isHybrid
-          ? (rawBackend || '混合高精度')
-          : (rawBackend ? (/^PP-OCRv5\b/i.test(rawBackend) ? rawBackend : `PP-OCRv5 (${rawBackend})`) : '本機單格測試');
-        const cloudNote = provider.value !== 'local' && !isHybrid ? ' · 以本機預覽驗證框選' : '';
+        const engineTag = useCloudFramePipeline
+          ? `${provider.value === 'openai' ? 'OpenAI' : 'Google Gemini'} (${chosenModel || defaultModels[provider.value]})`
+          : (isHybrid
+            ? (rawBackend || '混合高精度')
+            : (rawBackend ? (/^PP-OCRv5\b/i.test(rawBackend) ? rawBackend : `PP-OCRv5 (${rawBackend})`) : '本機單格測試'));
+        const cloudNote = !useCloudFramePipeline && provider.value !== 'local' && !isHybrid ? ' · 以本機預覽驗證框選' : '';
         testMeta.textContent=`${engineTag} · ${elapsedMs} ms${cloudNote}`;
         testMeta.hidden=false;
       }
@@ -893,6 +910,7 @@ function openSettings(source, settings, failure = '') {
   });
   if(regionList){
     regionList.addEventListener('click',e=>{
+      if(loading||starting)return;
       const removeBtn=e.target?.closest?.('[data-remove]');
       if(removeBtn){
         const idx=Number(removeBtn.dataset.remove);
@@ -983,7 +1001,7 @@ function openSettings(source, settings, failure = '') {
     setRegions(next,focusIdx);
   };
   img.onpointerdown=e=>{
-    if(!drawOnImage||(e.button!=null&&e.button!==0)||e.isPrimary===false)return;
+    if(loading||starting||!drawOnImage||(e.button!=null&&e.button!==0)||e.isPrimary===false)return;
     startBrushDrag(e,img);
   };
   img.onpointermove=moveBrushDrag;
@@ -992,7 +1010,7 @@ function openSettings(source, settings, failure = '') {
   img.onlostpointercapture=e=>{if(!press||press.captureEl!==img||(e.pointerId!=null&&press.id!=null&&e.pointerId!==press.id))return;endPress(img,null);};
   if(regionHits){
     regionHits.onpointerdown=e=>{
-      if(!drawOnImage||(e.button!=null&&e.button!==0)||e.isPrimary===false)return;
+      if(loading||starting||!drawOnImage||(e.button!=null&&e.button!==0)||e.isPrimary===false)return;
       if(e.shiftKey||e.altKey){
         e.stopPropagation();
         startBrushDrag(e,regionHits);
@@ -1039,7 +1057,7 @@ function openSettings(source, settings, failure = '') {
     regionHits.onlostpointercapture=e=>{if(!press||press.captureEl!==regionHits||(e.pointerId!=null&&press.id!=null&&e.pointerId!==press.id))return;endPress(regionHits,null);};
   }
   rectEl.onpointerdown=e=>{
-    if(!drawOnImage||selectedRegions.length===0||(e.button!=null&&e.button!==0)||e.isPrimary===false)return;
+    if(loading||starting||!drawOnImage||selectedRegions.length===0||(e.button!=null&&e.button!==0)||e.isPrimary===false)return;
     // 在既有藍框上按住 Shift 或 Alt 拖曳時，直接進入增加／減少選區模式
     if(e.shiftKey||e.altKey){
       e.stopPropagation();
@@ -1098,13 +1116,13 @@ function openSettings(source, settings, failure = '') {
   rectEl.onpointercancel=e=>{if(!press||press.captureEl!==rectEl||(e.pointerId!=null&&press.id!=null&&e.pointerId!==press.id))return;endPress(rectEl,press.id);};
   rectEl.onlostpointercapture=e=>{if(!press||press.captureEl!==rectEl||(e.pointerId!=null&&press.id!=null&&e.pointerId!==press.id))return;endPress(rectEl,null);};
   previewFrame?.addEventListener('dblclick',e=>{
-    if(!drawOnImage||press||e.shiftKey||e.altKey)return;
+    if(loading||starting||!drawOnImage||press||e.shiftKey||e.altKey)return;
     e.preventDefault();
     clearEstimateAndTest();
     setRegions([],0);
   });
   previewFrame?.addEventListener('keydown',e=>{
-    if(!drawOnImage||press||e.isComposing||e.ctrlKey||e.metaKey)return;
+    if(loading||starting||!drawOnImage||press||e.isComposing||e.ctrlKey||e.metaKey)return;
     if(e.key==='Home'){
       e.preventDefault();e.stopPropagation();
       clearEstimateAndTest();
@@ -1423,18 +1441,36 @@ function openSettings(source, settings, failure = '') {
   customModel.addEventListener('input', () => customModel.setCustomValidity(''));
   updateScope();
   const controls = [provider, model, customModel, language, rate, width, smart, apiKey];
-  controls.forEach(control => { control.disabled = true; });
+  const extraControls = [
+    scope,
+    $('ocrBudget'),
+    $('ocrContentMode'),
+    $('ocrResultMode'),
+    $('ocrCropFrame'),
+    $('ocrPlan'),
+    previewSlider,
+    ...(previewScrubber ? previewScrubber.querySelectorAll('.ocr-preview-step') : []),
+  ].filter(Boolean);
+  function syncFormControlsLock() {
+    const busy = loading || starting;
+    controls.forEach(control => { if (control) control.disabled = busy; });
+    extraControls.forEach(control => { control.disabled = busy; });
+    regionList?.querySelectorAll('button').forEach(btn => { btn.disabled = busy; });
+    updateCustomModel();
+    updateKeyStatus();
+    updateSampleFpsTiers();
+    updateRegionMeta();
+    updateTestButtonState();
+  }
+  syncFormControlsLock();
   void (async () => {
     try {
       const stored = await window.subtool.getScreenTextSettings();
       if (!session.isCurrent()) return;
-      hasApiKey = stored.hasApiKey || {};
-      if (!failure) applySettings(stored);
+      hasApiKey = stored?.hasApiKey || {};
+      if (!failure && stored) applySettings(stored);
       loading = false;
-      controls.forEach(control => { control.disabled = false; });
-      updateCustomModel();
-      updateKeyStatus();
-      updateRegionMeta();
+      syncFormControlsLock();
       const scopeOk = updateScope();
       if (scopeOk && window.subtool.previewScreenTextFrame) {
         void preview(true, { silentHint: true });
@@ -1444,6 +1480,15 @@ function openSettings(source, settings, failure = '') {
       updateTestButtonState();
     } catch (err) {
       if (!session.isCurrent()) return;
+      loading = false;
+      syncFormControlsLock();
+      const scopeOk = updateScope();
+      if (scopeOk && window.subtool?.previewScreenTextFrame) {
+        void preview(true, { silentHint: true });
+      } else {
+        setPlaceholder(scopeOk ? '點選「重新擷取畫格」載入畫面預覽。' : ($('ocrScopeError')?.textContent || '這個範圍沒有可辨識的影片。'));
+      }
+      updateTestButtonState();
       error.textContent = err?.message || '無法讀取畫面文字辨識設定。';
       error.hidden = false;
     }
@@ -1520,14 +1565,11 @@ function openSettings(source, settings, failure = '') {
     let job;
     starting = true;
     $('ocrStart').disabled = true;
-    controls.forEach(control => { control.disabled = true; });
-    scope.disabled = true;
-    updateSampleFpsTiers();
-    updateRegionMeta();
-    updateTestButtonState();
+    syncFormControlsLock();
     try {
       if(previousPreview)await previousPreview;
-      if(!session.isCurrent()||!ownsWorkspace())return;
+      if(!session.isCurrent())return;
+      if(!ownsWorkspace()){session.close();showToast('專案已變更，請重新開啟辨識畫面文字。');return;}
       const persisted = { ...options };
       delete persisted.scope;delete persisted.resultMode;delete persisted.maxNewRequests;
       persisted.region=options.region??null;
@@ -1545,12 +1587,7 @@ function openSettings(source, settings, failure = '') {
       clearKey();
       if (!session.isCurrent()) return;
       starting = false;
-      controls.forEach(control => { control.disabled = false; });
-      updateCustomModel();
-      scope.disabled = false;
-      updateKeyStatus();
-      updateRegionMeta();
-      updateTestButtonState();
+      syncFormControlsLock();
       if (!updateScope()) { error.hidden = true; return; }
       error.textContent = err?.message || '畫面文字辨識失敗，請重試。';
       error.hidden = false;
@@ -1585,7 +1622,6 @@ function showMonitor(job) {
         <label id="ocrStatus" for="ocrProgressBar" role="status"></label><p id="ocrUsage" class="asr-helper"></p>
         <progress id="ocrProgressBar" max="1"></progress>
       </section>
-      <p id="ocrBackgroundHelp" class="asr-helper">縮小後於背景繼續執行，可由頂部工具列查看進度。</p>
     </div>`, [
     { label:'取消辨識', id:'ocrCancel', className:'asr-danger-button', act:() => {
       if (modal.isCurrent()) cancelScreenTextSession(id);
@@ -1630,7 +1666,8 @@ function showMonitor(job) {
     const usage=snapshot.metrics;
     $('ocrUsage').textContent=usage||!active?screenTextUsageLabel(usage):'';
     status.setAttribute('role', snapshot.status === 'failed' ? 'alert' : 'status');
-    $('ocrBackgroundHelp').hidden = !active;
+    const bgHelp = $('ocrBackgroundHelp');
+    if (bgHelp) bgHelp.hidden = !active;
     $('ocrCancel').hidden = !active;
     $('ocrCancel').disabled = snapshot.status === 'cancelling';
     $('ocrDiscardPartial').hidden = !partial;

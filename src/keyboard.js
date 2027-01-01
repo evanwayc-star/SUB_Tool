@@ -13,7 +13,7 @@ import { $, isTextEntry } from './dom.js';
 import { State, IS_DESKTOP, setSelection, deselect, focusTrackKind } from './state.js';
 import { visibleSubtitleTrackIndicesInTab } from './subtitle-groups.js';
 import { Media } from './media.js';
-import { selectCueSingle, deleteSelected, cancelSwapMode, refreshSelectionUI, filteredSubtitleCues } from './subtitles.js';
+import { selectCueSingle, deleteSelected, cancelSwapMode, refreshSelectionUI, filteredSubtitleCues, editSelectedCueText } from './subtitles.js';
 import { sortCues, copyCues, pasteCues, shiftCueTimes } from './subtitle-model.js';
 import { updatePlayhead, zoomFit, zoomFitVideo, setZoom, drawTimeline, alignTimelineToPlayhead } from './timeline-renderer.js';
 import { deleteSelectedClip, clearClipSelection, closeClipGapLeft } from './clip-model.js';
@@ -22,6 +22,7 @@ import { History, recordHistory } from './history.js';
 import { addNote } from './notes.js';
 import { emit } from './events.js';
 import { setStatus, openModal, closeModal, showToast } from './ui.js';
+import { showKeyFeedback } from './key-feedback.js';
 import { openProcessMonitorDialog } from './process-monitor-dialog.js';
 import {
   bindFromWheelEvent,
@@ -148,6 +149,7 @@ if (typeof window !== 'undefined') {
     if (menu && (modal ? modal.id && menu.dataset.ownerId === modal.id : !menu.dataset.ownerId)) return;
     if (key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
       if (target?.matches?.('#settingsModal .key-input')) return;
+      if (target?.closest?.('#sublist .txt[contenteditable="true"], #sublist input.tc-edit')) return;
       consumeKey(event);
       if (!modal && !document.querySelector('.menu.open') && !isTextEntry(target)) {
         const action = matchAction(State.keymap, event);
@@ -327,7 +329,19 @@ function handleWorkspaceKey(e) {
   }
 
   const action = matchAction(State.keymap, e);
+  if (action === 'edit_selected_cue' && e.target?.closest?.('.nt-time, .nt-text')) {
+    return;
+  }
   if (!action) {
+    // 舊測試或簡化 keymap 未設定 edit_selected_cue 欄位時保留 F2 預設後備
+    if (!Object.hasOwn(State.keymap || {}, 'edit_selected_cue')
+      && e.key === 'F2' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
+      && !e.target?.closest?.('.nt-time, .nt-text')
+      && (State.selectedId || (State.selectedIds && State.selectedIds.length > 0))) {
+      if (nonTextFocused) releaseControlFocus(nonTextFocused);
+      if (!e.repeat && editSelectedCueText()) e.preventDefault();
+      return;
+    }
     // MacBook 與精簡鍵盤的主 delete 鍵會送出 Backspace；在已選取字幕且非文字輸入狀態下同步支援刪除。
     if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
       && (State.selectedId || (State.selectedIds && State.selectedIds.length > 0))) {
@@ -341,6 +355,42 @@ function handleWorkspaceKey(e) {
   if (dispatchWorkspaceAction(action, e)) {
     e.preventDefault();
   }
+}
+
+function formatPressedKeyCap(ev) {
+  if (!ev || ev.rotary || ev.repeat || typeof ev.key !== 'string') return '';
+  const rawKey = ev.key;
+  if (['Control', 'Shift', 'Alt', 'Meta'].includes(rawKey)) return '';
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+  const parts = [];
+  if (ev.ctrlKey || ev.metaKey) parts.push(isMac && ev.metaKey ? '⌘' : 'Ctrl');
+  if (ev.altKey) parts.push(isMac ? '⌥' : 'Alt');
+  const keyMap = {
+    Tab: 'Tab',
+    Delete: 'Del',
+    Backspace: '⌫',
+    Escape: 'Esc',
+    Enter: 'Enter',
+    ' ': 'Space',
+    ArrowUp: '↑',
+    ArrowDown: '↓',
+    ArrowLeft: '←',
+    ArrowRight: '→',
+  };
+  let cap = keyMap[rawKey] || (rawKey.length === 1 ? rawKey.toUpperCase() : rawKey);
+  if (typeof ev.code === 'string' && ev.code.startsWith('Numpad') && !keyMap[rawKey]) {
+    cap = 'Num ' + ev.code.slice(6);
+  }
+  const showShift = ev.shiftKey && (rawKey.length > 1 || ev.ctrlKey || ev.metaKey || ev.altKey || /^[A-Za-z]$/.test(rawKey));
+  if (showShift) parts.push('Shift');
+  parts.push(cap);
+  return parts.join('+');
+}
+
+function feedbackKey(ev, label, targetSelector = '') {
+  const cap = formatPressedKeyCap(ev);
+  if (!cap || !label) return;
+  showKeyFeedback(cap, label, { targetSelector });
 }
 
 function dispatchWorkspaceAction(action, ev = {}) {
@@ -378,6 +428,7 @@ function dispatchWorkspaceAction(action, ev = {}) {
     case 'zoom_fit':
       if (window._lastZoomMode === 'fit') { zoomFitVideo(); window._lastZoomMode = 'video'; }
       else { zoomFit(); window._lastZoomMode = 'fit'; }
+      feedbackKey(ev, window._lastZoomMode === 'video' ? '縮放：全片' : '縮放：字幕範圍', '[data-act="zoom-fit"]');
       return true;
     case 'prev_cue_5f': jumpToCueInMinusFrames(-1, 5); return true;
     case 'next_cue_5f': jumpToCueInMinusFrames(1, 5); return true;
@@ -389,7 +440,10 @@ function dispatchWorkspaceAction(action, ev = {}) {
       if (sd) emit('action', sd.style.display === 'none' || !sd.style.display ? 'search-open' : 'search-close');
       return true;
     }
-    case 'toggle_sub_mode': emit('action', 'sub-mode'); return true;
+    case 'toggle_sub_mode':
+      emit('action', 'sub-mode');
+      feedbackKey(ev, State.subMode ? '上字幕：開' : '上字幕：關', '#subModeBtn');
+      return true;
     case 'toggle_safe_frame':
       if (!ev.repeat) emit('action', 'safe-frame');
       return true;
@@ -402,11 +456,20 @@ function dispatchWorkspaceAction(action, ev = {}) {
       if (!ev.repeat) emit('action', 'playhead-ocr');
       return true;
     case 'toggle_mixer': emit('action', 'mixer'); return true;
-    case 'scroll_playhead': alignTimelineToPlayhead(); return true;
+    case 'scroll_playhead':
+      alignTimelineToPlayhead();
+      feedbackKey(ev, '對齊播放點', '#scrollPlayheadBtn');
+      return true;
     case 'export_video': emit('action', 'exp-video'); return true;
     case 'open_queue_monitor': emit('action', 'queue-monitor'); return true;
-    case 'set_in': setIn(); return true;
-    case 'set_out': setOut(); return true;
+    case 'set_in':
+      setIn();
+      feedbackKey(ev, '字幕起點', '[data-act="set-in"]');
+      return true;
+    case 'set_out':
+      setOut();
+      feedbackKey(ev, '字幕終點', '[data-act="set-out"]');
+      return true;
     case 'nudge_left_1f':
       stepFrame(-1, !!ev.repeat, { rotary });
       return true;
@@ -446,13 +509,19 @@ function dispatchWorkspaceAction(action, ev = {}) {
     case 'prev_cue': jumpToAdjacentCue(-1); return true;
     case 'next_cue': jumpToAdjacentCue(1); return true;
     case 'jump_prev_untimed_or_overlap':
-      if (!ev.repeat) jumpToPrevOfNextUntimedOrOverlappingCue();
+      if (!ev.repeat && jumpToPrevOfNextUntimedOrOverlappingCue()) {
+        feedbackKey(ev, '定位待補／重疊');
+      }
       return true;
     case 'next_subtitle_track':
-      if (!ev.repeat) cycleSubtitleListTrack(1);
+      if (!ev.repeat && cycleSubtitleListTrack(1)) {
+        feedbackKey(ev, State.tracks?.[State.listTrack]?.name || `軌道 ${State.listTrack + 1}`, '#listTrackSel');
+      }
       return true;
     case 'prev_subtitle_track':
-      if (!ev.repeat) cycleSubtitleListTrack(-1);
+      if (!ev.repeat && cycleSubtitleListTrack(-1)) {
+        feedbackKey(ev, State.tracks?.[State.listTrack]?.name || `軌道 ${State.listTrack + 1}`, '#listTrackSel');
+      }
       return true;
     case 'jump_cue_start':
       if (State.selectedId) {
@@ -472,15 +541,34 @@ function dispatchWorkspaceAction(action, ev = {}) {
       if (tkCues.length) {
         setSelection({ kind: 'sub', ids: tkCues.map(c => c.id), primary: tkCues[0].id });
         refreshSelectionUI();
+        feedbackKey(ev, `全選 ${tkCues.length} 句`);
       }
       return true;
     }
-    case 'copy_style': emit('action', 'copy-style'); return true;
-    case 'paste_style': emit('action', 'paste-style'); return true;
-    case 'save_project': Project.save(); return true;
+    case 'copy_style':
+      emit('action', 'copy-style');
+      if (State.selectedIds.length || State.selectedId) feedbackKey(ev, '拷貝樣式');
+      return true;
+    case 'paste_style':
+      emit('action', 'paste-style');
+      if (State.selectedIds.length || State.selectedId) feedbackKey(ev, '貼上樣式');
+      return true;
+    case 'save_project':
+      Project.save();
+      feedbackKey(ev, '儲存專案', '[data-act="save-project"]');
+      return true;
     case 'save_as': Project.saveAs(); return true;
     case 'delete_selected':
-      if (State.selectedIds.length || State.selectedId) { deleteSelected(); return true; }
+      if (State.selectedIds.length || State.selectedId) {
+        deleteSelected();
+        feedbackKey(ev, '刪除字幕', '[data-act="del-cue"]');
+        return true;
+      }
+      return false;
+    case 'edit_selected_cue':
+      if (!ev.repeat && (State.selectedIds.length || State.selectedId)) {
+        return !!editSelectedCueText();
+      }
       return false;
     case 'cancel': {
       cancelSwapMode();
@@ -492,6 +580,18 @@ function dispatchWorkspaceAction(action, ev = {}) {
         const stSel = document.getElementById('stSel');
         if (stSel) stSel.textContent = '';
         handled = true;
+      }
+      if (!handled) {
+        const search = document.getElementById('searchDialog');
+        if (search && search.style.display === 'flex') {
+          emit('action', 'search-close');
+          return true;
+        }
+        const frontPanel = document.querySelector('.float-panel.show.panel-front') || document.querySelector('.float-panel.show');
+        if (frontPanel) {
+          frontPanel.querySelector('.fp-close')?.click();
+          return true;
+        }
       }
       return handled;
     }
@@ -507,22 +607,55 @@ function dispatchWorkspaceAction(action, ev = {}) {
       sortCues(); emit('render:all'); drawTimeline();
       recordHistory('時間碼位移 P');
       setStatus(`P 位移 ${delta >= 0 ? '+' : ''}${delta.toFixed(3)}s（${jCues.length} 條）`, 'ok');
+      feedbackKey(ev, `位移 ${jCues.length} 句`);
       return true;
     }
-    case 'undo': History.undo(); return true;
-    case 'redo': History.redo(); return true;
-    case 'toggle_auto_select': emit('action', 'toggle-auto-select'); return true;
-    case 'toggle_overwrite': emit('action', 'toggle-overwrite'); return true;
-    case 'toggle_overwrite_keep': emit('action', 'toggle-ow-keep'); return true;
-    case 'exp_in':
-      emit('action', (ev.key && exportBracketChord(ev)) ? 'exp-clear' : 'exp-in');
+    case 'undo':
+      History.undo();
+      feedbackKey(ev, '復原', '[data-act="undo"]');
       return true;
-    case 'exp_out':
-      emit('action', (ev.key && exportBracketChord(ev)) ? 'exp-clear' : 'exp-out');
+    case 'redo':
+      History.redo();
+      feedbackKey(ev, '重做', '[data-act="redo"]');
       return true;
-    case 'exp_clear': emit('action', 'exp-clear'); return true;
-    case 'copy_cues': copyCues(); return true;
-    case 'paste_cues': pasteCues(); return true;
+    case 'toggle_auto_select':
+      emit('action', 'toggle-auto-select');
+      feedbackKey(ev, State.autoSelect ? '自動選取' : '不自動選取', '#autoSelectToggleBtnStatus');
+      return true;
+    case 'toggle_overwrite':
+      emit('action', 'toggle-overwrite');
+      feedbackKey(ev, State.overwriteMode ? '可覆蓋' : '不覆蓋', '#overwriteToggleBtnStatus');
+      return true;
+    case 'toggle_overwrite_keep':
+      emit('action', 'toggle-ow-keep');
+      feedbackKey(ev, State.overwriteKeep ? '覆蓋：保留' : '覆蓋：刪除', '#overwriteKeepBtnStatus');
+      return true;
+    case 'exp_in': {
+      const isClear = !!(ev.key && exportBracketChord(ev));
+      emit('action', isClear ? 'exp-clear' : 'exp-in');
+      feedbackKey(ev, isClear ? '清除輸出範圍' : '輸出起點', isClear ? '[data-act="exp-clear"]' : '[data-act="exp-in"]');
+      return true;
+    }
+    case 'exp_out': {
+      const isClear = !!(ev.key && exportBracketChord(ev));
+      emit('action', isClear ? 'exp-clear' : 'exp-out');
+      feedbackKey(ev, isClear ? '清除輸出範圍' : '輸出終點', isClear ? '[data-act="exp-clear"]' : '[data-act="exp-out"]');
+      return true;
+    }
+    case 'exp_clear':
+      emit('action', 'exp-clear');
+      feedbackKey(ev, '清除輸出範圍', '[data-act="exp-clear"]');
+      return true;
+    case 'copy_cues':
+      copyCues();
+      if (State.selectedIds.length || State.selectedId) {
+        feedbackKey(ev, `複製 ${State.selectedIds.length || 1} 句`);
+      }
+      return true;
+    case 'paste_cues':
+      pasteCues();
+      feedbackKey(ev, '貼上字幕');
+      return true;
     case 'select_current': {
       const t = Media.displayTime();
       const tk = State.listTrack || 0;
@@ -531,12 +664,22 @@ function dispatchWorkspaceAction(action, ev = {}) {
       else { setStatus('目前時間點沒有字幕', ''); }
       return true;
     }
-    case 'add_note': addNote({ category: 'note' }); return true;
-    case 'add_note_card': addNote({ category: 'card' }); return true;
-    case 'add_note_translate': addNote({ category: 'translate' }); return true;
+    case 'add_note':
+      addNote({ category: 'note' });
+      feedbackKey(ev, '備註標記', '[data-act="add-note-general"]');
+      return true;
+    case 'add_note_card':
+      addNote({ category: 'card' });
+      feedbackKey(ev, '字卡標記', '[data-act="add-note-general"]');
+      return true;
+    case 'add_note_translate':
+      addNote({ category: 'translate' });
+      feedbackKey(ev, '翻譯標記', '[data-act="add-note-general"]');
+      return true;
     case 'split_clip':
       if (State.selectedAudioClipId && typeof Media.splitExternalAudio === 'function') void Media.splitExternalAudio(State.selectedAudioClipId, Media.displayTime());
       else Media.splitClipAt(Media.displayTime());
+      feedbackKey(ev, '切割片段', '[data-act="split-clip"]');
       return true;
     default:
       return false;

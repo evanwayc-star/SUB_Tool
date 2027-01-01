@@ -492,7 +492,7 @@ describe('Batch A 深度稽核修復回歸測試', () => {
   });
 
   describe('[H-3, L-7 & M-1] GitHub Actions release-mac.yml 與 ci.yml 契約驗證', () => {
-    it('release-mac.yml 先在 Ubuntu 檢查條件並排開進行中 CI macOS 驗證，再於 macos-15（可切換 runner）核對版號、共用 Cargo 快取並冪等上傳單一 DMG', () => {
+    it('release-mac.yml 先在 Ubuntu 檢查條件並排開進行中 CI macOS 驗證，再於預設即時可用的 macos-15-intel（可切換 runner）核對版號、共用 Cargo 快取並冪等上傳單一 DMG', () => {
       const raw = fs.readFileSync(path.join(ROOT, '.github/workflows/release-mac.yml'), 'utf8');
       const doc = yaml.load(raw);
       expect(doc.permissions).toEqual({ contents: 'write', actions: 'read' });
@@ -514,8 +514,8 @@ describe('Batch A 深度稽核修復回歸測試', () => {
       const buildJob = doc.jobs['build-and-upload-mac'];
       expect(buildJob.needs).toBe('prepare');
       expect(buildJob.if).toContain("needs.prepare.outputs.skip != 'true'");
-      expect(buildJob['runs-on']).toBe("${{ inputs.runner || 'macos-15' }}");
-      expect(doc.on.workflow_dispatch.inputs.runner.default).toBe('macos-15');
+      expect(buildJob['runs-on']).toBe("${{ inputs.runner || 'macos-15-intel' }}");
+      expect(doc.on.workflow_dispatch.inputs.runner.default).toBe('macos-15-intel');
       const steps = buildJob.steps;
 
       // 實證該正則同時命中空白與 GitHub 正規化句點，且絕不誤配舊版或其他附件
@@ -558,7 +558,7 @@ describe('Batch A 深度稽核修復回歸測試', () => {
 
       expect(doc.jobs.portable['timeout-minutes']).toBe(20);
       expect(doc.jobs['windows-desktop']['timeout-minutes']).toBe(45);
-      expect(doc.jobs['macos-arm64']['runs-on']).toBe('macos-15');
+      expect(doc.jobs['macos-arm64']['runs-on']).toBe('macos-15-intel');
       expect(doc.jobs['macos-arm64']['timeout-minutes']).toBe(35);
 
       for (const jobName of ['windows-desktop', 'macos-arm64']) {

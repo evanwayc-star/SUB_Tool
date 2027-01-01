@@ -333,6 +333,7 @@ function createWindowsTelemetrySampler({ idleMs = 6000 } = {}) {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
     proc.unref?.();
+    proc.stdin?.on?.('error', () => {});
     if (Number.isInteger(proc.pid) && proc.pid > 0) {
       try { os.setPriority(proc.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch (_) {}
     }
@@ -511,6 +512,7 @@ function createProcessMonitor({
   platform = process.platform,
 } = {}) {
   const winSampler = (!readExternalStats && platform === 'win32') ? createWindowsTelemetrySampler() : null;
+  let inflightSnapshot = null;
 
   function buildWindowRoleMap(mpvSnap) {
     const roles = new Map();
@@ -535,6 +537,8 @@ function createProcessMonitor({
         roles.set(pid, { suffix: 'GPU文字辨識引擎', detail: 'WebGPU 硬體加速 PP-OCRv5 與 OpenCV 字幕辨識', order: 7 });
       } else if (/compare\.html/i.test(url) || title.includes('比對')) {
         roles.set(pid, { suffix: '字幕比對視窗', detail: '雙欄字幕差異比對視窗', order: 7 });
+      } else if (/mixer\.html/i.test(url) || title.includes('音量表')) {
+        roles.set(pid, { suffix: '獨立音量表視窗', detail: '多聲道即時電平監看與混音推子視窗', order: 7 });
       } else if (title) {
         roles.set(pid, { suffix: cleanTag(title, '輔助視窗'), detail: `對話視窗（${title}）`, order: 8 });
       } else {
@@ -544,7 +548,7 @@ function createProcessMonitor({
     return roles;
   }
 
-  async function snapshot() {
+  async function runSnapshot() {
     const mpvSnap = getMpvSnapshot() || {};
     const ffmpegRuns = getFFmpegProcesses() || [];
     const windowRoles = buildWindowRoleMap(mpvSnap);
@@ -759,6 +763,14 @@ function createProcessMonitor({
       totalMemoryBytes,
       processes,
     };
+  }
+
+  function snapshot() {
+    if (inflightSnapshot) return inflightSnapshot;
+    inflightSnapshot = runSnapshot().finally(() => {
+      inflightSnapshot = null;
+    });
+    return inflightSnapshot;
   }
 
   return Object.freeze({

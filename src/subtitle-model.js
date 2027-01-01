@@ -11,7 +11,9 @@ import { Project } from './project.js';
 import { Seq } from './sequence.js';
 import { assetRange } from './external-audio.js';
 import { getActiveTimelineSceneCutTimes, hasDetectedSceneCuts, normalizeShotChangeQcRules, planShotChangeAlignments } from './scene-cuts.js';
+import { planFlashGapBridges } from './subtitle-audit.js';
 import { buildTimelineEnergyEnvelope, planSpeechEnergyAlignments, snapSinglePointToSpeech } from './speech-energy-align.js';
+import { fixDoubleSpacesInText, fixBracketSpacesInText, planSafeOverlapTrims } from './subtitle-audit.js';
 
 // FPS-SYNC：定時字幕的兩個端點以數值一起落格，至少保留一個可顯示的影格。
 export function snapCueToFrames(cue, {fps=State.fps,dropFrame=State.dropFrame}={}) {
@@ -164,6 +166,52 @@ export function mergeAdjacentCues(id, dir){
   sortCues();
   emit('render:all');
   recordHistory('合併字幕');
+}
+
+export function mergeSelectedCues() {
+  const rawIds = State.selectedIds.length ? State.selectedIds : [State.selectedId].filter(Boolean);
+  if (rawIds.length < 2) {
+    showToast('請先選取至少 2 條要合併的字幕');
+    return false;
+  }
+  const idSet = new Set(rawIds);
+  const selected = State.cues.filter(c => idSet.has(c.id));
+  if (selected.length < 2) {
+    showToast('請先選取至少 2 條要合併的字幕');
+    return false;
+  }
+  const tracks = new Set(selected.map(c => c.track || 0));
+  if (tracks.size > 1) {
+    showToast('跨軌道選取無法直接合併，請選取同一軌道的字幕');
+    return false;
+  }
+  if (cuesTrackLocked(selected, '合併字幕')) return false;
+  History.cancelPreviewsForTargets(selected);
+  const current = State.cues.filter(c => idSet.has(c.id));
+  if (current.length < 2 || new Set(current.map(c => c.track || 0)).size > 1 || cuesTrackLocked(current, '合併字幕')) {
+    return false;
+  }
+  const first = current[0];
+  const mergedText = current.map(c => (c.text || '').trim()).filter(Boolean).join(' ');
+  first.text = mergedText;
+  const timedMembers = current.filter(c => c.timed !== false);
+  if (timedMembers.length > 0) {
+    const minStart = Math.min(...timedMembers.map(c => c.start));
+    const maxEnd = Math.max(...timedMembers.map(c => c.end));
+    if (first.timed === false || minStart !== first.start || maxEnd !== first.end) delete first._tempEnd;
+    first.start = minStart;
+    first.end = maxEnd;
+    first.timed = true;
+  }
+  const removeSet = new Set(current.slice(1).map(c => c.id));
+  State.cues = State.cues.filter(c => !removeSet.has(c.id));
+  setSelection({ kind: 'sub', ids: [first.id] });
+  sortCues();
+  emit('render:all');
+  emit('render:selection');
+  recordHistory(`合併 ${current.length} 條字幕`);
+  showToast(`已合併 ${current.length} 條字幕`);
+  return true;
 }
 
 export { detectOverlaps } from './subtitle-audit.js';
@@ -496,12 +544,17 @@ export function finalizeProvisionalCueEnds(exceptId=null, {history=true}={}) {
 export function shiftCueTimes(cues, delta) {
   if(cuesTrackLocked(cues,'修改字幕時間')) return false;
   const frame=1/getExactFps(State.fps || 25);
+  let clampedZeroCount = 0;
   for(const c of cues) {
     if(c.timed===false) continue;
+    if(c.start + delta < -1e-6) clampedZeroCount++;
     const start=subtitleTimeOnFrame(Math.max(0,c.start+delta));
     const end=subtitleTimeOnFrame(c.end+delta,start+frame);
     if(start!==c.start || end!==c.end) delete c._tempEnd;
     c.start=start;c.end=end;
+  }
+  if(clampedZeroCount > 0) {
+    showToast(`有 ${clampedZeroCount} 條字幕已觸及 00:00:00:00 起點上限`);
   }
   return true;
 }
@@ -781,6 +834,7 @@ export function copyCues(){
 
 export function pasteCues(){
   if(!State.clipboard?.length){ showToast('剪貼簿是空的'); return; }
+  if(State.listTrack < 0 || !State.tracks[State.listTrack]){ showToast('請先建立或選擇字幕軌道'); return; }
   if(trackLocked(State.listTrack, '貼上字幕')) return;
   const timedClip=State.clipboard.filter(c=>c.timed!==false);
   const minStart=timedClip.length ? Math.min(...timedClip.map(c=>c.start)) : 0;
@@ -837,6 +891,150 @@ export function trimTrackSpaces() {
   } else {
     showToast('目前軌道沒有需要 Trim 的空白');
   }
+}
+
+export function fixTrackDoubleSpaces() {
+  if (trackLocked(State.listTrack, '修正雙重空白')) return 0;
+  let changed = 0;
+  for (const c of State.cues) {
+    if ((c.track || 0) !== State.listTrack) continue;
+    const orig = c.text || '';
+    const next = fixDoubleSpacesInText(orig);
+    if (next !== orig) {
+      c.text = next;
+      changed++;
+    }
+  }
+  if (changed) {
+    emit('render:all');
+    emit('render:videoSub');
+    recordHistory(`修正雙重空白 (${changed}條)`);
+    emit('render:checkPanel');
+    showToast(`已修正 ${changed} 句雙重空白`);
+  } else {
+    showToast('目前軌道沒有需要修正的雙重空白');
+  }
+  return changed;
+}
+
+export function fixTrackBracketSpaces() {
+  if (trackLocked(State.listTrack, '修正括號旁空白')) return 0;
+  let changed = 0;
+  for (const c of State.cues) {
+    if ((c.track || 0) !== State.listTrack) continue;
+    const orig = c.text || '';
+    const next = fixBracketSpacesInText(orig);
+    if (next !== orig) {
+      c.text = next;
+      changed++;
+    }
+  }
+  if (changed) {
+    emit('render:all');
+    emit('render:videoSub');
+    recordHistory(`修正括號旁空白 (${changed}條)`);
+    emit('render:checkPanel');
+    showToast(`已修正 ${changed} 句括號旁空白`);
+  } else {
+    showToast('目前軌道沒有需要修正的括號旁空白');
+  }
+  return changed;
+}
+
+export function fixTrackOverlaps() {
+  if (trackLocked(State.listTrack, '裁齊重疊時間碼')) return 0;
+  const trackCues = State.cues.filter(c => (c.track || 0) === State.listTrack);
+  const { trims, skippedCount } = planSafeOverlapTrims(trackCues, {
+    fps: State.fps,
+    dropFrame: State.dropFrame,
+  });
+  if (!trims.length) {
+    showToast(skippedCount ? `有 ${skippedCount} 處同起點重疊無法自動裁齊，請手動調整` : '目前軌道沒有可裁齊的時間碼重疊');
+    return 0;
+  }
+  for (const item of trims) {
+    item.cue.end = item.newEnd;
+  }
+  sortCues();
+  emit('render:all');
+  emit('render:videoSub');
+  recordHistory(`裁齊時間碼重疊 (${trims.length}條)`);
+  emit('render:checkPanel');
+  showToast(
+    skippedCount
+      ? `已裁齊 ${trims.length} 句重疊終點（另有 ${skippedCount} 處同起點重疊請手動確認）`
+      : `已自動裁齊 ${trims.length} 句重疊終點`,
+  );
+  return trims.length;
+}
+
+export function fixTrackFlashGaps() {
+  if (trackLocked(State.listTrack, '消除極短閃格間隙')) return 0;
+  const trackCues = State.cues.filter(c => (c.track || 0) === State.listTrack);
+  const cutTimes = hasDetectedSceneCuts() ? getActiveTimelineSceneCutTimes() : [];
+  const bridges = planFlashGapBridges(trackCues, {
+    fps: State.fps,
+    dropFrame: State.dropFrame,
+    cutTimes,
+  });
+  if (!bridges.length) {
+    showToast('目前軌道沒有需要消除的 1–2 格極短閃格間隙');
+    return 0;
+  }
+  for (const item of bridges) {
+    item.cue.end = item.newEnd;
+    delete item.cue._tempEnd;
+  }
+  sortCues();
+  emit('render:all');
+  emit('render:videoSub');
+  recordHistory(`消除極短閃格 (${bridges.length}處)`);
+  emit('render:checkPanel');
+  showToast(`已消除 ${bridges.length} 處極短閃格間隙（前句收尾貼齊下句起點）`);
+  return bridges.length;
+}
+
+export function applyCompareCueTime({ targetCueId, sourceCueId } = {}) {
+  const targetCue = State.cues.find(item => item.id === targetCueId);
+  const sourceCue = State.cues.find(item => item.id === sourceCueId);
+  if (!targetCue || !sourceCue || sourceCue.timed === false) return { ok: false, changed: false };
+  if (trackLocked(targetCue.track || 0, '套用另一側時間碼')) return { ok: false, changed: false };
+  const safeFps = Math.max(1, State.fps || 30);
+  const nextStart = snapTimeToFrame(sourceCue.start, safeFps, State.dropFrame);
+  const nextEnd = Math.max(
+    snapTimeToFrame(sourceCue.end, safeFps, State.dropFrame),
+    snapTimeToFrame(nextStart + 1 / safeFps, safeFps, State.dropFrame),
+  );
+  if (
+    targetCue.timed !== false
+    && Math.abs((targetCue.start || 0) - nextStart) < 1e-6
+    && Math.abs((targetCue.end || 0) - nextEnd) < 1e-6
+  ) {
+    return { ok: true, changed: false };
+  }
+  History.cancelPreviewsForTargets([targetCue]);
+  targetCue.start = nextStart;
+  targetCue.end = nextEnd;
+  targetCue.timed = true;
+  sortCues();
+  sweepContainedCues([targetCue]);
+  recordHistory('套用另一側時間碼');
+  return { ok: true, changed: true };
+}
+
+export function applyCompareCueText({ targetCueId, sourceCueId } = {}) {
+  const targetCue = State.cues.find(item => item.id === targetCueId);
+  const sourceCue = State.cues.find(item => item.id === sourceCueId);
+  if (!targetCue || !sourceCue) return { ok: false, changed: false };
+  if (trackLocked(targetCue.track || 0, '套用另一側字幕文字')) return { ok: false, changed: false };
+  const nextText = String(sourceCue.text || '');
+  if (String(targetCue.text || '') === nextText) {
+    return { ok: true, changed: false };
+  }
+  History.cancelPreviewsForTargets([targetCue]);
+  targetCue.text = nextText;
+  recordHistory('套用另一側字幕文字');
+  return { ok: true, changed: true };
 }
 
 export function alignTrackShotChanges() {
@@ -1044,12 +1242,23 @@ export function doCompareTrack() {
   }
 }
 
+function _uniqueCopiedTrackName(srcName, requestedName = '') {
+  const names = State.tracks.map(t => t.name);
+  const trimmed = String(requestedName || '').trim();
+  if (trimmed && !names.includes(trimmed)) return trimmed;
+  const base = (trimmed || (srcName + '_複製'));
+  let name = base, n = 1;
+  while (names.includes(name)) name = base + (n++);
+  return name;
+}
+
 export function doCopyTrack() {
   const srcIdx = State.listTrack;
   const srcTrack = State.tracks[srcIdx];
   if (!srcTrack) { showToast('請先選擇一個字幕軌道'); return; }
   const srcCues = State.cues.filter(c => (c.track || 0) === srcIdx);
   const ownsWorkspace=Project.captureWorkspaceOwnership();
+  const suggestedName = _uniqueCopiedTrackName(srcTrack.name);
   const copy=withText=>{
     if(!session.isCurrent() || !ownsWorkspace()) return;
     const index=State.tracks.indexOf(srcTrack);
@@ -1058,26 +1267,33 @@ export function doCopyTrack() {
     if(current.length!==srcCues.length || !srcCues.every(c=>current.includes(c))){
       showToast('軌道內容已變更，請重新確認複製'); return;
     }
+    const rawName = typeof document !== 'undefined' ? (document.getElementById('copyTrackNameInput')?.value || '') : '';
     session.close({committed:true});
-    _execCopyTrack(index,withText);
+    _execCopyTrack(index,withText,rawName);
   };
   const escapeHTML = s => String(s).replace(/[&<>"]/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
   const session=openModal('複製字幕軌道',
-    `<p>將 <b>${escapeHTML(srcTrack.name)}</b> 的 <b>${srcCues.length}</b> 條字幕複製到新軌道，請選擇複製方式：</p>`,
+    `<div class="dlg-stack">` +
+    `<div class="dlg-meta"><span>來源軌道</span><b>${escapeHTML(srcTrack.name)}（${srcCues.length} 條）</b></div>` +
+    `<div class="dlg-field"><label for="copyTrackNameInput">新軌道名稱</label><input id="copyTrackNameInput" type="text" maxlength="64" value="${escapeHTML(suggestedName)}"></div>` +
+    `</div>`,
     [
-      { label: '含文字內容', primary: true, act: () => copy(true) },
+      { label: '含文字內容', primary: true, enterDefault: true, act: () => copy(true) },
       { label: '僅複製時間點（文字清空）', act: () => copy(false) },
       { label: '取消', act: () => session.close() }
     ]
   );
+  setTimeout(() => {
+    if (!session.isCurrent() || typeof document === 'undefined') return;
+    const inp = document.getElementById('copyTrackNameInput');
+    inp?.focus?.();
+    inp?.select?.();
+  }, 0);
 }
 
-function _execCopyTrack(srcIdx, withText) {
+function _execCopyTrack(srcIdx, withText, requestedName = '') {
   const srcTrack = State.tracks[srcIdx]; if (!srcTrack) return;
-  const base = srcTrack.name + '_複製';
-  let name = base, n = 1;
-  const names = State.tracks.map(t => t.name);
-  while (names.includes(name)) name = base + (n++);
+  const name = _uniqueCopiedTrackName(srcTrack.name, requestedName);
   
   const heightPatch = typeof srcTrack.height === 'number' && Number.isFinite(srcTrack.height) && srcTrack.height > 0
     ? { height: Math.max(20, srcTrack.height) }
@@ -1111,7 +1327,36 @@ function _execCopyTrack(srcIdx, withText) {
   showToast(`已複製到「${name}」（${srcCues.length} 條）`);
 }
 
-export function removeSrtTags() {
+export function removeSrtTags(options = {}) {
+  const trackOnly = Boolean(options && typeof options === 'object' && options.trackOnly);
+  if (trackOnly) {
+    if (State.listTrack < 0 || !State.tracks[State.listTrack]) {
+      showToast('請先選擇一個字幕軌道');
+      return 0;
+    }
+    if (trackLocked(State.listTrack, '清除本軌 SRT 標籤')) return 0;
+    let changedCount = 0;
+    for (const c of State.cues) {
+      if ((c.track || 0) !== State.listTrack || !c.text) continue;
+      const nt = c.text.replace(/<[^>]+>|\{\\[^}]+\}/g, '');
+      if (nt !== c.text) {
+        c.text = nt;
+        changedCount++;
+      }
+    }
+    if (changedCount > 0) {
+      recordHistory(`清除本軌 SRT 標籤 (${changedCount}條)`);
+      emit('render:all');
+      emit('render:checkPanel');
+      setStatus(`已清除本軌 ${changedCount} 句 SRT 標籤`, 'ok');
+      showToast(`已清除本軌 ${changedCount} 句 SRT 標籤`);
+    } else {
+      setStatus('目前軌道未發現可清除的標籤', '');
+      showToast('目前軌道未發現可清除的標籤');
+    }
+    return changedCount;
+  }
+
   let changed = false;
   let skippedLocked = false;
   State.cues.forEach(c => {
@@ -1129,6 +1374,11 @@ export function removeSrtTags() {
   } else {
     setStatus(skippedLocked ? '未修改：已跳過鎖定軌字幕' : '未發現可清除的標籤', '');
   }
+  return changed ? 1 : 0;
+}
+
+export function removeTrackSrtTags() {
+  return removeSrtTags({ trackOnly: true });
 }
 
 export function exitSubModeForProjectSwitch() {

@@ -1821,17 +1821,16 @@ describe('輸出語言多選與拖曳排序、音量表 Ctrl 多選提示與無�
     UI.closeModal();
     vi.runAllTimers();
 
-    // 2. 音量表：顯示「按住 Ctrl 點選可增加監聽類別」並可按 Ctrl 點擊語言標籤將整個語言類別加入監聽
+    // 2. 音量表：監聽列維持簡潔（不額外塞常駐說明橫幅），語言標籤 tooltip 提示 Ctrl 疊聽並可按 Ctrl 點擊加入監聽
     document.getElementById('mixerPanel').classList.add('show');
     State.audioProject.monitor = { mode: 'group', groupIds: ['eng-20-b'], lfeEnabled: true, monoCheck: false, followSubtitleLanguage: false };
     Mixer.renderMixer();
-    const ctrlTip = document.querySelector('#mixerMonitorBar .mx-mon-ctrl-tip');
-    expect(ctrlTip?.textContent).toContain('Ctrl');
-    expect(ctrlTip?.textContent).toContain('監聽');
+    expect(document.querySelector('#mixerMonitorBar .mx-mon-ctrl-tip')).toBeNull();
 
     const meLangTag = [...document.querySelectorAll('#mixerMonitorBar .mx-mon-lang-tag')]
       .find(btn => btn.textContent.trim() === 'M&E');
     expect(meLangTag).not.toBeUndefined();
+    expect(meLangTag.title).toContain('Ctrl');
     meLangTag.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
     expect(State.audioProject.monitor.mode).toBe('group');
     expect(State.audioProject.monitor.groupIds).toEqual(['eng-20-b', 'me-20', 'me-51']);

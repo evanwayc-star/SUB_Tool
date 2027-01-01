@@ -18,7 +18,7 @@
       --text-faint: #8090a6;
       --accent: #f59e0b;
       --accent-hover: #fbbf24;
-      --mx-sans: "Segoe UI Variable Text","Segoe UI","Noto Sans TC","Microsoft JhengHei","PingFang TC",system-ui,sans-serif;
+      --mx-sans: "更紗黑體","Segoe UI Variable Text","Segoe UI","Noto Sans TC","Microsoft JhengHei","PingFang TC",system-ui,sans-serif;
       --mx-mono: "Cascadia Mono","Consolas","SFMono-Regular",ui-monospace,monospace;
       --mx-surface: #141822;
       --mx-bay: #0c0f15;
@@ -27,6 +27,8 @@
       --mx-thumb-h: 22px;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    button:focus, button:focus-visible, input:focus, input:focus-visible, select:focus, select:focus-visible, [tabindex]:focus, [tabindex]:focus-visible { outline: none; }
     html, body {
       margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
       background: var(--mx-surface); color: var(--text);
@@ -122,6 +124,7 @@
       color: #94a3b8; cursor: pointer;
     }
     .mx-mon-pill:hover { color: #f8fafc; background: rgba(255,255,255,0.07); }
+    .mx-mon-pill:focus-visible { border-color: rgba(245,158,11,0.58); color: #fff; outline: none; }
     .mx-mon-pill.active { background: rgba(245,158,11,0.18); border-color: rgba(245,158,11,0.48); color: #fef3c7; font-weight: 600; }
     .mx-mon-pill.is-all:not(.active) { color: #cbd5e1; }
     .mx-mon-pill.is-muted { opacity: .78; color: #fca5a5; text-decoration: line-through; }
@@ -132,17 +135,21 @@
       background: rgba(250,204,21,0.06); border-bottom: 1px solid rgba(255,255,255,0.06);
       white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.45;
     }
-    .mx-grp-source.is-empty { color: #64748b; background: rgba(15,23,42,0.28); font-weight: 500; }
+    .mx-grp-source.is-empty { color: #8090a6; background: rgba(15,23,42,0.28); font-weight: 500; }
     .mx-mon-solo-badge {
-      font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 4px;
-      background: rgba(234,179,8,0.16); border: 1px solid rgba(234,179,8,0.42); color: #fde047;
+      display: inline-flex; align-items: center; gap: 4px;
+      font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 4px;
+      background: rgba(234,179,8,0.18); border: 1px solid rgba(234,179,8,0.48); color: #fde047;
+      cursor: pointer;
     }
+    .mx-mon-solo-badge:hover { background: rgba(234,179,8,0.3); border-color: rgba(250,204,21,0.75); color: #fff; }
     .mx-mon-util {
       min-block-size: 24px; padding: 0 8px; font-family: var(--mx-sans); font-size: 11.5px; font-weight: 500;
       border-radius: 5px; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.1);
       color: #94a3b8; cursor: pointer;
     }
     .mx-mon-util:hover { color: #f8fafc; background: rgba(255,255,255,0.09); border-color: rgba(255,255,255,0.2); }
+    .mx-mon-util:focus-visible { border-color: rgba(56,189,248,0.58); color: #fff; outline: none; }
     .mx-mon-util.on, .mx-mon-util[aria-pressed="true"] {
       background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.48); color: #e0f2fe;
     }
@@ -168,6 +175,7 @@
       cursor: pointer; user-select: none;
     }
     .mx-tool-btn:hover { background: rgba(255,255,255,0.11); border-color: rgba(255,255,255,0.24); color: #fff; }
+    .mx-tool-btn:focus-visible { border-color: rgba(245,158,11,0.62); color: #fff; outline: none; }
     .mx-tool-btn.on, .mx-tool-btn[aria-pressed="true"] {
       background: #dc2626 !important; color: #fff !important; border-color: #f87171 !important;
     }
@@ -295,6 +303,8 @@
       background: rgba(0,0,0,0.16); border: 1px solid rgba(255,255,255,0.03);
     }
     .mx-btn:hover:not(:disabled) { color: #fff; background: #252d3e; border-color: rgba(255,255,255,0.24); }
+    .mx-btn:focus-visible { border-color: rgba(245,158,11,0.62); color: #fff; outline: none; }
+    .mx-btn:disabled, .mx-solo:disabled { opacity: 0.32; cursor: not-allowed; }
     .mx-mute.on { background: #dc2626 !important; color: #fff !important; border-color: #f87171 !important; }
     .mx-solo.on { background: #eab308 !important; color: #111318 !important; border-color: #fde047 !important; }
 
@@ -408,24 +418,38 @@
       cursor: pointer; user-select: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
     .mx-fader-val:hover { background: #151c29; border-color: rgba(245,158,11,0.55); color: #f8fafc; }
+    .mx-fader-val:focus-visible { border-color: rgba(245,158,11,0.65); color: #f8fafc; outline: none; }
     .mx-meter-val {
       order: 2; width: 100%; height: 14px; display: flex; align-items: center; justify-content: center;
       font-family: var(--mx-mono); font-size: 9.5px; font-weight: 500; color: #4ade80; font-variant-numeric: tabular-nums;
       background: transparent; border: 0; border-radius: 3px; user-select: none; white-space: nowrap;
     }
-    .mx-meter-val.is-silent { color: #64748b; }
+    .mx-meter-val.is-silent { color: #8090a6; }
     .mx-meter-val.is-over { color: #fecaca !important; background: rgba(239,68,68,0.24) !important; font-weight: 600; }
 
     .mx-strip-head {
       order: 4; width: calc(100% + 12px); margin: 2px -6px -6px; padding: 5px 6px;
-      display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 3px 4px;
-      background: rgba(8,10,16,0.45); border-top: 1px solid rgba(255,255,255,0.07); min-height: 24px;
+      display: flex; align-items: center; align-content: center; justify-content: center; flex-wrap: wrap; gap: 3px 4px;
+      background: rgba(8,10,16,0.45); border-top: 1px solid rgba(255,255,255,0.07); min-height: 24px; box-sizing: border-box;
+    }
+    .mixer-strips:has(.mx-bus-name:not(:empty)) .mx-strip-head {
+      min-height: 40px;
     }
     .mx-bus-label { font-size: 11px; font-weight: 600; color: #e2e8f0; font-variant-numeric: tabular-nums; }
     .mx-ch-tag {
       font-size: 9.5px; font-weight: 600; color: #cbd5e1;
       background: rgba(148,163,184,0.14); border: 1px solid rgba(148,163,184,0.24);
       padding: 1px 4px; border-radius: 3px; line-height: 1.2;
+    }
+    .mx-ch-tag.is-lfe {
+      color: #fde68a;
+      background: rgba(245,158,11,0.18);
+      border-color: rgba(245,158,11,0.45);
+    }
+    .mx-bus-name {
+      flex: 1 0 100%; max-width: 100%;
+      font-size: 10px; font-weight: 500; color: #94a3b8; text-align: center;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25;
     }
 
     .mixer-unrouted-bar {
@@ -507,6 +531,7 @@
         <span class="mx-tool-sep" role="separator" aria-orientation="vertical"></span>
         <div class="mx-tool-group" role="group" aria-label="全體靜音與重設">
           <button type="button" class="mx-tool-btn" id="btnMuteAll" aria-pressed="false" title="切換所有音訊軌靜音／取消靜音（同時套用至匯出）">全靜音</button>
+          <button type="button" class="mx-tool-btn" id="btnClearClips" title="清除所有音軌的削波紅燈與峰值指示">清除削波</button>
           <button type="button" class="mx-tool-btn" id="btnReset" title="完整重設所有軌道音量為 0 dB 並取消靜音">重設</button>
         </div>
       </div>
@@ -538,7 +563,9 @@
     const send = (cmd) => api?.sendCommand?.(cmd);
 
     let lastState = null;
+    let pendingState = null;
     let activeDragBusId = null;
+    let activeDragFinish = null;
     let stripMap = new Map();
     let dbDialogCallback = null;
 
@@ -622,8 +649,40 @@
       if (matchesToggleMixerKey(e)) {
         e.preventDefault();
         send({ type: 'toggle-mixer' });
+        return;
+      }
+      if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.key === ' ' || e.key === 'j' || e.key === 'J' || e.key === 'k' || e.key === 'K' || e.key === 'l' || e.key === 'L')) {
+        e.preventDefault();
+        send({ type: 'transport-key', key: e.key });
       }
     });
+
+    document.addEventListener('pointerup', () => {
+      if ($('dbDialogBg').classList.contains('show')) return;
+      const ae = document.activeElement;
+      if (ae?.matches?.('button')) ae.blur();
+    }, true);
+    document.addEventListener('click', (e) => {
+      if ($('dbDialogBg').classList.contains('show')) return;
+      const btn = e.target?.closest?.('button');
+      if (btn && document.activeElement === btn) btn.blur();
+    }, true);
+
+    const flushActiveDrag = () => {
+      if (typeof activeDragFinish === 'function') {
+        activeDragFinish();
+      } else if (activeDragBusId) {
+        activeDragBusId = null;
+        if (pendingState) {
+          const deferred = pendingState;
+          pendingState = null;
+          renderState(deferred);
+        }
+      }
+    };
+    window.addEventListener('pointerup', flushActiveDrag);
+    window.addEventListener('pointercancel', flushActiveDrag);
+    window.addEventListener('blur', flushActiveDrag);
 
     $('btnPinTop').onclick = () => {
       const next = !lastState?.alwaysOnTop;
@@ -635,6 +694,14 @@
     $('btnStepDown').onclick = () => send({ type: 'mixer-adjust-all-db', delta: -1 });
     $('btnStepUp').onclick = () => send({ type: 'mixer-adjust-all-db', delta: 1 });
     $('btnMuteAll').onclick = () => send({ type: 'mixer-mute-all' });
+    $('btnClearClips').onclick = () => {
+      for (const entry of stripMap.values()) {
+        entry.led?.classList.remove('clip');
+        entry.valEl?.classList.remove('is-over');
+        if (entry.peak) entry.peak.classList.remove('is-active');
+      }
+      send({ type: 'mixer-clear-clips' });
+    };
     $('btnReset').onclick = () => send({ type: 'mixer-reset' });
 
     const stripsWrap = $('mixerStrips');
@@ -665,21 +732,20 @@
       muteBtn.onclick = () => send({ type: 'bus-mute', busId });
       btnsRow.appendChild(muteBtn);
 
+      const soloBtn = document.createElement('button');
+      soloBtn.type = 'button';
+      soloBtn.className = `mx-btn mx-solo${stripData.allowSolo && stripData.solo ? ' on' : ''}`;
+      soloBtn.textContent = 'S';
       if (stripData.allowSolo) {
-        const soloBtn = document.createElement('button');
-        soloBtn.type = 'button';
-        soloBtn.className = `mx-btn mx-solo${stripData.solo ? ' on' : ''}`;
-        soloBtn.textContent = 'S';
         soloBtn.setAttribute('aria-pressed', String(!!stripData.solo));
         soloBtn.title = stripData.solo ? `取消獨奏 ${stripData.label}` : `獨奏 ${stripData.label}`;
         soloBtn.onclick = () => send({ type: 'bus-solo', busId });
-        btnsRow.appendChild(soloBtn);
       } else {
-        const slot = document.createElement('span');
-        slot.className = 'mx-btn-slot';
-        slot.setAttribute('aria-hidden', 'true');
-        btnsRow.appendChild(slot);
+        soloBtn.disabled = true;
+        soloBtn.setAttribute('aria-pressed', 'false');
+        soloBtn.title = '目前未監聽此音軌群組，切換上方監聽後即可單獨 Solo';
       }
+      btnsRow.appendChild(soloBtn);
       el.appendChild(btnsRow);
 
       // Fader + Meter
@@ -745,7 +811,7 @@
       mScale.setAttribute('aria-hidden', 'true');
       for (const tickDb of METER_TICKS_DB) {
         const sp = document.createElement('span');
-        sp.style.bottom = meterHeight(tickDb).toFixed(1) + '%';
+        sp.style.top = (100 - meterHeight(tickDb)).toFixed(1) + '%';
         if (tickDb === 0) sp.className = 'unity';
         sp.textContent = String(tickDb);
         mScale.appendChild(sp);
@@ -777,9 +843,19 @@
       foot.appendChild(lbl);
       if (stripData.channelTag) {
         const tag = document.createElement('span');
-        tag.className = 'mx-ch-tag';
+        const isLfe = Boolean(stripData.isLfe || String(stripData.channelTag).toUpperCase() === 'LFE');
+        tag.className = `mx-ch-tag${isLfe ? ' is-lfe' : ''}`;
         tag.textContent = stripData.channelTag;
+        if (isLfe) tag.title = 'LFE 低頻效果聲道（監聽常開 −6 dB 均分左右）';
         foot.appendChild(tag);
+      }
+      const customName = typeof stripData.customName === 'string' ? stripData.customName.trim() : '';
+      if (customName) {
+        const nameEl = document.createElement('span');
+        nameEl.className = 'mx-bus-name';
+        nameEl.textContent = customName;
+        nameEl.title = customName;
+        foot.appendChild(nameEl);
       }
       el.appendChild(foot);
 
@@ -791,25 +867,44 @@
         faderVal.textContent = volumeToDbText(clamped);
       };
 
-      fader.addEventListener('pointerdown', () => { activeDragBusId = busId; });
+      const finishDrag = () => {
+        if (activeDragBusId !== busId) return;
+        activeDragBusId = null;
+        if (activeDragFinish === finishDrag) activeDragFinish = null;
+        send({ type: 'bus-volume-commit', busId, volume: Number(fader.value) });
+        if (pendingState) {
+          const deferred = pendingState;
+          pendingState = null;
+          renderState(deferred);
+        }
+      };
+      fader.addEventListener('pointerdown', (e) => {
+        if (activeDragFinish && activeDragFinish !== finishDrag) activeDragFinish();
+        activeDragBusId = busId;
+        activeDragFinish = finishDrag;
+        try { fader.setPointerCapture(e.pointerId); } catch (_) {}
+      });
       fader.addEventListener('input', () => {
         const v = Number(fader.value);
         updateLocalFader(v);
         send({ type: 'bus-volume-preview', busId, volume: v });
       });
-      const finishDrag = () => {
-        if (activeDragBusId !== busId) return;
-        activeDragBusId = null;
-        send({ type: 'bus-volume-commit', busId, volume: Number(fader.value) });
-      };
       fader.addEventListener('change', finishDrag);
       fader.addEventListener('pointerup', finishDrag);
       fader.addEventListener('pointercancel', finishDrag);
+      fader.addEventListener('lostpointercapture', finishDrag);
+      fader.addEventListener('blur', finishDrag);
       fader.addEventListener('dblclick', (e) => {
         e.preventDefault();
         activeDragBusId = null;
+        if (activeDragFinish === finishDrag) activeDragFinish = null;
         updateLocalFader(1.0);
         send({ type: 'bus-volume-reset', busId });
+        if (pendingState) {
+          const deferred = pendingState;
+          pendingState = null;
+          renderState(deferred);
+        }
       });
 
       const onWheelDb = (e) => {
@@ -983,24 +1078,20 @@
         allBtn.onclick = () => send({ type: 'monitor-all' });
         seg.appendChild(allBtn);
         pillsWrap.appendChild(seg);
-
-        if (mon.groupCount > 1) {
-          const tip = document.createElement('span');
-          tip.className = 'mx-mon-ctrl-tip';
-          tip.innerHTML = `按住 <kbd>${state.isMac ? '⌘' : 'Ctrl'}</kbd> 點選可增加監聽類別`;
-          pillsWrap.appendChild(tip);
-        }
       } else {
         const hint = document.createElement('span');
         hint.className = 'mx-mon-hint';
-        hint.textContent = '全軌監聽（尚未設定音軌群組）';
+        hint.textContent = '全軌監聽';
         pillsWrap.appendChild(hint);
       }
 
       if (mon?.soloBadgeText) {
-        const badge = document.createElement('span');
+        const badge = document.createElement('button');
+        badge.type = 'button';
         badge.className = 'mx-mon-solo-badge';
-        badge.textContent = mon.soloBadgeText;
+        badge.textContent = `✕ ${mon.soloBadgeText}`;
+        badge.title = '點擊解除全部獨奏 (Solo)';
+        badge.onclick = () => send({ type: 'mixer-clear-solo' });
         pillsWrap.appendChild(badge);
       }
       bar.appendChild(pillsWrap);
@@ -1040,7 +1131,7 @@
       if (unrouted.length) {
         const head = document.createElement('div');
         head.className = 'mx-unrouted-head';
-        head.textContent = '尚有未配置至專案音軌的素材（不佔音量表推子，點「配置」即可加入）：';
+        head.textContent = '未配軌素材：';
         bar.appendChild(head);
         const list = document.createElement('div');
         list.className = 'mx-unrouted-list';
@@ -1061,7 +1152,7 @@
       if (stacked.length) {
         const head = document.createElement('div');
         head.className = 'mx-unrouted-head mx-stacked-head';
-        head.textContent = '偵測到獨立音檔與其他素材共用相同專案軌（音量表僅顯示同一組推子）：';
+        head.textContent = '共用同軌素材：';
         bar.appendChild(head);
         const list = document.createElement('div');
         list.className = 'mx-unrouted-list';
@@ -1101,7 +1192,11 @@
       muteBtn.classList.toggle('on', !!state.allMuted);
 
       // If actively dragging a fader, avoid tearing down the DOM mid-drag
-      if (activeDragBusId) return;
+      if (activeDragBusId) {
+        pendingState = state;
+        return;
+      }
+      pendingState = null;
 
       const prevScrollLeft = stripsWrap.scrollLeft;
       const prevScrollTop = stripsWrap.scrollTop;

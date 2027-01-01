@@ -199,11 +199,12 @@ export async function recognizeClipText(clip, {
   const release = Project.onWorkspaceInvalidated(() => stop('discard'));
   signal?.addEventListener('abort', onAbort, { once:true });
   const results = [];
-  const apply = groups => insertAsrSubtitles(groups, {
+  const apply = (groups, applyOpts) => insertAsrSubtitles(groups, {
     trackNameForSegment:segment => segment.kind === 'dialogue' ? '畫面對白' : '畫面字卡',
     historyLabel:'辨識畫面文字', requireValidTimes:true, allowPartialValidTimes:true, allowOverlap:true,
     preserveSelection:preserveSelection(), boundToPlacement:plan.scope !== 'clip' || plan.trial || stopMode === 'keep',
     timelineFps:plan.fps, timelineDropFrame:plan.dropFrame,
+    ...applyOpts,
   });
   let staged=false;
   function rebase(groups) {

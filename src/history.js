@@ -123,10 +123,61 @@ function snapshotCues(cues,previous){
   });
 }
 
+function sameSceneCutEntryList(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i], y = b[i];
+    if (x === y) continue;
+    if (!x || !y || x.t !== y.t || x.s !== y.s) return false;
+  }
+  return true;
+}
+
+function sameSceneCutRecord(a, b) {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  return a.path === b.path && a.name === b.name && a.size === b.size && sameSceneCutEntryList(a.cuts, b.cuts);
+}
+
+function snapshotSceneCuts(list, previous) {
+  const cur = Array.isArray(list) ? list : [];
+  if (!Array.isArray(previous)) return structuredClone(cur);
+  if (cur.length === 0 && previous.length === 0) return previous;
+  let allSame = cur.length === previous.length;
+  const out = cur.map((rec, i) => {
+    const saved = previous[i];
+    if (saved && sameSceneCutRecord(rec, saved)) return saved;
+    allSame = false;
+    return structuredClone(rec);
+  });
+  return allSame ? previous : out;
+}
+
+function snapshotRecognitionTerms(terms, previous) {
+  const cur = Array.isArray(terms) ? terms : [];
+  if (Array.isArray(previous) && sameCueData(cur, previous)) return previous;
+  return structuredClone(cur);
+}
+
+function snapshotAudioProject(normalized, previous) {
+  if (previous && sameCueData(normalized, previous)) return previous;
+  return normalized;
+}
+
+function sameHistoryField(x, y) {
+  return x === y || JSON.stringify(x) === JSON.stringify(y);
+}
+
 function sameHistorySnapshot(a,b){
-  const {cues:first,...otherFirst}=a, {cues:second,...otherSecond}=b;
-  // 未設定與 undefined 沿用既有 JSON 判準，拖曳回原點等操作不留下空步驟。
-  return first.length===second.length && first.every((cue,i)=>cue===second[i]||JSON.stringify(cue)===JSON.stringify(second[i]))
+  const {cues:first, sceneCuts:scA, audioProject:apA, recognitionTerms:rtA, ...otherFirst}=a;
+  const {cues:second, sceneCuts:scB, audioProject:apB, recognitionTerms:rtB, ...otherSecond}=b;
+  // 未設定與 undefined 沿用既有 JSON 判準，拖曳回原點等操作不留下空步驟；結構共享欄位優先以參考相等快速短路。
+  return first.length===second.length
+    && first.every((cue,i)=>cue===second[i]||JSON.stringify(cue)===JSON.stringify(second[i]))
+    && sameHistoryField(scA, scB)
+    && sameHistoryField(apA, apB)
+    && sameHistoryField(rtA, rtB)
     && JSON.stringify(otherFirst)===JSON.stringify(otherSecond);
 }
 
@@ -754,8 +805,9 @@ function describeHistoryDetails(prevSnap, nextSnap) {
   }
 
   // 9. 專案音訊軌與外部音訊
-  const prevBuses = Array.isArray(prevSnap.audioProject?.buses) ? prevSnap.audioProject.buses : [];
-  const nextBuses = Array.isArray(nextSnap.audioProject?.buses) ? nextSnap.audioProject.buses : [];
+  const audioChanged = prevSnap.audioProject !== nextSnap.audioProject;
+  const prevBuses = audioChanged && Array.isArray(prevSnap.audioProject?.buses) ? prevSnap.audioProject.buses : [];
+  const nextBuses = audioChanged && Array.isArray(nextSnap.audioProject?.buses) ? nextSnap.audioProject.buses : [];
   const prevBusesById = new Map(prevBuses.map(b => [b.id, b]));
   const nextBusesById = new Map(nextBuses.map(b => [b.id, b]));
   for (const b of nextBuses) {
@@ -847,20 +899,52 @@ const History = {
       if(preview.entries.some(entry=>removed.has(entry.resolveTarget ? entry.resolveTarget() : entry.target))) preview.cancel?.();
     }
   },
+  cancelAllPreviews(){
+    cancelPreviews();
+  },
   // clipGeo：影片幾何；externalAudioState：外部音訊的可編輯純資料。
   // AudioElement、波形與快取檔都不入 undo，Media 會依這份純資料重用或重建 runtime asset。
   // Project 可補入尚未重新連結的持久資料；預覽排除規則仍只有這一個 owner。
-  committedSnapshot({clips=Seq.snapshot(), externalAudioState=State.externalAudioState||[]}={},previousCues=null){
-    // 手勢投影會覆寫暫時欄位。只有無預覽的歷史步驟能共用先前的字幕。
-    const reuse=previousCues && !editPreviews.size;
-    const snapshot=structuredClone({cues:reuse?null:State.cues,tracks:State.tracks,notes:State.notes,trackCount:State.trackCount,videoTracks:State.videoTracks,
-      audioProject:normalizeAudioProject(audioProjectForSnapshot()),externalAudioState,recognitionTerms:State.recognitionTerms || [],sceneCuts:State.sceneCuts || [],
-      fps:State.fps,dropFrame:State.dropFrame,projectCanvas:State.projectCanvas??null,exportIn:State.exportIn??null,exportOut:State.exportOut??null,clips});
-    if(reuse) snapshot.cues=snapshotCues(State.cues,previousCues);
+  committedSnapshot({clips=Seq.snapshot(), externalAudioState=State.externalAudioState||[]}={},previousSnapOrCues=null){
+    const prevSnap = previousSnapOrCues && !Array.isArray(previousSnapOrCues) && typeof previousSnapOrCues === 'object'
+      ? previousSnapOrCues
+      : null;
+    const previousCues = Array.isArray(previousSnapOrCues) ? previousSnapOrCues : (prevSnap?.cues || null);
+    // 手勢投影會覆寫暫時欄位。只有無預覽的歷史步驟能共用先前的字幕與未變動的大型陣列。
+    const canShare = !editPreviews.size;
+    const reuseCues = previousCues && canShare;
+    const normalizedAudio = normalizeAudioProject(audioProjectForSnapshot());
+    const snapshot = structuredClone({
+      cues: reuseCues ? null : State.cues,
+      tracks: State.tracks,
+      notes: State.notes,
+      trackCount: State.trackCount,
+      videoTracks: State.videoTracks,
+      audioProject: null,
+      externalAudioState,
+      recognitionTerms: null,
+      sceneCuts: null,
+      fps: State.fps,
+      dropFrame: State.dropFrame,
+      projectCanvas: State.projectCanvas ?? null,
+      exportIn: State.exportIn ?? null,
+      exportOut: State.exportOut ?? null,
+      clips,
+    });
+    if (reuseCues) snapshot.cues = snapshotCues(State.cues, previousCues);
+    snapshot.audioProject = (canShare && !audioPreview && prevSnap?.audioProject)
+      ? snapshotAudioProject(normalizedAudio, prevSnap.audioProject)
+      : normalizedAudio;
+    snapshot.recognitionTerms = (canShare && prevSnap?.recognitionTerms)
+      ? snapshotRecognitionTerms(State.recognitionTerms || [], prevSnap.recognitionTerms)
+      : structuredClone(State.recognitionTerms || []);
+    snapshot.sceneCuts = (canShare && prevSnap?.sceneCuts)
+      ? snapshotSceneCuts(State.sceneCuts || [], prevSnap.sceneCuts)
+      : structuredClone(State.sceneCuts || []);
     return projectEditPreviews(snapshot,{clipGeo:'clips'});
   },
-  snap(previousCues=null){
-    const {clips,...snapshot}=this.committedSnapshot({externalAudioState:externalAudioSnapshot()},previousCues);
+  snap(previousSnapOrCues=null){
+    const {clips,...snapshot}=this.committedSnapshot({externalAudioState:externalAudioSnapshot()},previousSnapOrCues);
     const saved={...snapshot,clipGeo:clips};
     // 純資料仍留在 History；Media 以此快照身分持有網頁 File 的 runtime 資格。
     emit('audio:externalSnapshot',{snapshot:saved});
@@ -873,7 +957,20 @@ const History = {
     // 切換基準前先讓原 owner 取消自己的欄位及 runtime；媒體 completion 不呼叫 reset。
     cancelPreviews();
     historyEpoch++; projectRestore=null; inspectedHistoryIndex=-1;
-    this.stack=[{label:'初始',snap:this.snap(),focus:null,details:[]}]; this.hi=0; renderHistory(); syncCompareSnapshot();
+    this.stack=[{label:'初始',snap:this.snap(),focus:null,details:[]}]; this.hi=0; renderHistoryIfVisible(); syncCompareSnapshot();
+  },
+  activateSequenceStack(record){
+    cancelPreviews();
+    historyEpoch++; projectRestore=null; inspectedHistoryIndex=-1;
+    if (record && Array.isArray(record.stack) && record.stack.length) {
+      this.stack = record.stack;
+      this.hi = Math.min(Math.max(0, Number(record.hi) || 0), this.stack.length - 1);
+    } else {
+      this.stack = [{label:'初始',snap:this.snap(),focus:null,details:[]}];
+      this.hi = 0;
+    }
+    renderHistoryIfVisible();
+    syncCompareSnapshot();
   },
   // 文件顯示後即提供 Undo；completion 清理未提交預覽，但不清除已提交歷史。
   beginProjectRestore({sourceIds=[]}={}){
@@ -921,7 +1018,7 @@ const History = {
         entry.snap.dropFrame=State.dropFrame;
       }
     }
-    renderHistory();
+    renderHistoryIfVisible();
   },
   rebaseAutoFps({prevFps,prevDropFrame,fps,dropFrame}={}){
     if(projectRestore||!fps) return;
@@ -944,14 +1041,14 @@ const History = {
   },
   record(label){
     const old=this.stack[this.hi]?.snap;
-    const newSnap=this.snap(old?.cues);
+    const newSnap=this.snap(old);
     if(old && sameHistorySnapshot(newSnap,old)) return;
     if(this.hi<this.stack.length-1)this.stack=this.stack.slice(0,this.hi+1);
     const focus=resolveHistoryFocusTarget(old, newSnap, State.selectedId);
     const details=describeHistoryDetails(old, newSnap);
     this.stack.push({label,snap:newSnap,focus,details});
     if(this.stack.length>this.max){ this.stack.shift(); }
-    this.hi=this.stack.length-1; inspectedHistoryIndex=-1; renderHistory();
+    this.hi=this.stack.length-1; inspectedHistoryIndex=-1; renderHistoryIfVisible();
   },
   // 每次輸入立即留下 Undo；連續輸入只能改寫自己仍位於 head 的那一筆。
   // 其他編輯介入或 reset/restore 後，舊 token 不得把後來的工作合併掉。
@@ -959,15 +1056,15 @@ const History = {
     if(owner?.epoch===historyEpoch && owner.entry===this.stack[this.hi]
       && owner.cues===State.cues && owner.tracks===State.tracks
       && owner.entry.label===label && this.hi===this.stack.length-1){
-      const snapshot=this.snap(owner.entry.snap.cues);
+      const snapshot=this.snap(owner.entry.snap);
       if(owner.baseline && this.stack[this.hi-1]===owner.baseline
         && sameHistorySnapshot(snapshot,owner.baseline.snap)){
-        this.stack.pop(); this.hi--; inspectedHistoryIndex=-1; renderHistory(); return null;
+        this.stack.pop(); this.hi--; inspectedHistoryIndex=-1; renderHistoryIfVisible(); return null;
       }
       owner.entry.snap=snapshot;
       owner.entry.focus=resolveHistoryFocusTarget(owner.baseline?.snap, snapshot, State.selectedId);
       owner.entry.details=describeHistoryDetails(owner.baseline?.snap, snapshot);
-      renderHistory(); return owner;
+      renderHistoryIfVisible(); return owner;
     }
     const previous=this.stack[this.hi];
     this.record(label);
@@ -1012,18 +1109,28 @@ const History = {
     State.exportOut=d.exportOut??null;
     emit('media:sequenceRestored');
     pruneSelection(); // 還原後選取只留仍存在的字幕（三處各自寫過一次，現在同一條規則）
-    this.hi=i; inspectedHistoryIndex=-1; emit('render:listTrackSel'); emit('render:all'); drawTimeline(); renderNotes(); renderHistory();
+    this.hi=i; inspectedHistoryIndex=-1; emit('render:listTrackSel'); emit('render:all'); drawTimeline(); renderNotes(); renderHistoryIfVisible();
     emit('project:canvasChanged');
     syncCompareSnapshot();
   },
   undo(){ if(this.hi>0){ this.restore(this.hi-1); setStatus('已復原','ok'); } else setStatus('沒有可復原的動作',''); },
   redo(){ if(this.hi<this.stack.length-1){ this.restore(this.hi+1); setStatus('已重做','ok'); } else setStatus('沒有可重做的動作',''); },
 };
+let _historyDomDirty = false;
+function renderHistoryIfVisible(){
+  const panel = $('historyPanel');
+  if (typeof panel?.classList?.contains === 'function' && !panel.classList.contains('show')) {
+    _historyDomDirty = true;
+    return;
+  }
+  renderHistory();
+}
 function recordHistory(label, { sync = true } = {}){
   History.record(label); 
   if(sync) syncCompareSnapshot();
 }
 function renderHistory(){
+  _historyDomDirty = false;
   const el=$('historyList'); if(!el)return;
   const focused=document.activeElement?.closest?.('.hist-inspect, .hist-restore');
   const focusedItem=focused?.closest?.('.hist-item');
@@ -1087,5 +1194,8 @@ on('media:projectClipRestored',detail=>{
   }
 });
 on('audio:sourceRegistered',rebaseRestoredAudio);
+on('panel:shown', ({ id } = {}) => {
+  if (id === 'historyPanel' && _historyDomDirty) renderHistory();
+});
 
 export { History, recordHistory, renderHistory, describeHistoryDetails };

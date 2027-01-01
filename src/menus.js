@@ -6,7 +6,7 @@ import { escapeHTML } from './util.js';
 import { State, isSel, setSelection, deselect, IS_DESKTOP } from './state.js';
 import { Media, Wave } from './media.js';
 import { selectCue, refreshSelectionUI, filteredSubtitleCues, enterSwapMode, deleteSelected } from './subtitles.js';
-import { addCue, addCueRelative, clearSelectedCuesTime, shiftTextsDown, shiftTextsUp, swapAdjacentCues, mergeAdjacentCues, copyCues, pasteCues } from './subtitle-model.js';
+import { addCue, addCueRelative, clearSelectedCuesTime, shiftTextsDown, shiftTextsUp, swapAdjacentCues, mergeAdjacentCues, mergeSelectedCues, copyCues, pasteCues } from './subtitle-model.js';
 import {
   moveSelectedToTrack,
   moveSelectedToNewTrack,
@@ -360,36 +360,61 @@ function showPlayerMenu(x,y){
   items.push({sep:true},{label:menuLabel('settings','自訂速度'),act:setCustomPlayerSpeed});
   showCtx(x,y,items);
 }
-async function setCustomSubtitleBaseline(){
+function setCustomSubtitleBaseline(){
   const current = normalizePreviewGuides(State.previewGuides).subtitleBaselineY;
-  const raw = await promptModal(
-    '字幕基準線位置',
-    '垂直位置 Y（0～100%：10%=白框上緣、20%=黃框上緣、50%=中間線、80%=黃框下緣、90%=白框下緣）',
-    String(current),
-    { placeholder: '如 20、50、80、90', okLabel: '套用' }
+  const presets = [10, 20, 50, 80, 90];
+  const presetBtns = presets.map(v =>
+    `<button type="button" class="ts-preset${Math.abs(current - v) < 0.05 ? ' active' : ''}" data-baseline-preset="${v}">${v}%</button>`
+  ).join('');
+  const session = openModal('字幕基準線位置',
+    `<div class="dlg-stack">` +
+    `<div class="dlg-field"><label for="baselineYInput">垂直位置 Y（0–100%）</label><input id="baselineYInput" type="number" min="0" max="100" step="0.1" value="${current}"></div>` +
+    `<div class="dlg-row" style="gap:5px;flex-wrap:wrap">${presetBtns}</div>` +
+    `</div>`,
+    [
+      { label: '取消', act: () => session.close() },
+      { label: '套用', primary: true, enterDefault: true, act: () => {
+        if (!session.isCurrent()) return;
+        const raw = $('baselineYInput')?.value ?? '';
+        const value = Number(String(raw).replace(/[%\s]/g, ''));
+        if (!Number.isFinite(value) || value < 0 || value > 100) {
+          showToast('基準線位置需介於 0% 和 100% 之間');
+          return;
+        }
+        session.close({ committed: true });
+        emit('previewGuides:apply', { subtitleBaseline: true, subtitleBaselineY: Math.round(value * 10) / 10 });
+      } },
+    ],
+    { width: '360px' },
   );
-  if (raw == null) return;
-  const value = Number(String(raw).replace(/[%\s]/g, ''));
-  if (!Number.isFinite(value) || value < 0 || value > 100) {
-    showToast('基準線位置需介於 0% 和 100% 之間');
-    return;
-  }
-  emit('previewGuides:apply', { subtitleBaseline: true, subtitleBaselineY: Math.round(value * 10) / 10 });
+  setTimeout(() => {
+    if (!session.isCurrent()) return;
+    const inp = $('baselineYInput');
+    inp?.focus?.();
+    inp?.select?.();
+    document.querySelectorAll('[data-baseline-preset]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (!inp) return;
+        inp.value = btn.dataset.baselinePreset;
+        document.querySelectorAll('[data-baseline-preset]').forEach(b => b.classList.toggle('active', b === btn));
+        inp.focus?.();
+      });
+    });
+  }, 0);
 }
 function showSafeFrameMenu(x, y){
   const g = normalizePreviewGuides(State.previewGuides);
   const items = [
-    { heading: true, label: menuLabel('safe-frame', '畫面參考線（僅預覽，不燒入匯出）') },
+    { heading: true, label: menuLabel('safe-frame', '畫面參考線') },
     { label: '顯示畫面參考線（Ctrl+H）', checked: !!State.safeFrame, act: () => emit('action', 'safe-frame') },
     { sep: true },
     { heading: true, section: true, label: '安全區與構圖' },
-    { label: '100% 畫布邊界（常駐）', checked: true },
-    { label: '90% 動作安全框（Action Safe）', checked: g.actionSafe90, act: () => emit('previewGuides:apply', { actionSafe90: !g.actionSafe90 }) },
-    { label: '80% 字幕安全框（Title Safe）', checked: g.titleSafe80, act: () => emit('previewGuides:apply', { titleSafe80: !g.titleSafe80 }) },
+    { label: '90% 動作安全框', checked: g.actionSafe90, act: () => emit('previewGuides:apply', { actionSafe90: !g.actionSafe90 }) },
+    { label: '80% 字幕安全框', checked: g.titleSafe80, act: () => emit('previewGuides:apply', { titleSafe80: !g.titleSafe80 }) },
     { label: '中心十字線', checked: g.centerCross, act: () => emit('previewGuides:apply', { centerCross: !g.centerCross }) },
-    { label: '三分構圖線（九宮格）', checked: g.thirdsGrid, act: () => emit('previewGuides:apply', { thirdsGrid: !g.thirdsGrid }) },
+    { label: '三分構圖線', checked: g.thirdsGrid, act: () => emit('previewGuides:apply', { thirdsGrid: !g.thirdsGrid }) },
     { sep: true },
-    { heading: true, section: true, label: '遮幅比例（Aspect Guide）' },
+    { heading: true, section: true, label: '遮幅比例' },
     ...ASPECT_GUIDE_PRESETS.map(preset => ({
       label: preset.label,
       checked: g.aspectRatio === preset.id,
@@ -470,20 +495,37 @@ function showCueMenu(x,y,contextCue=null){
   if(State.clipboard?.length) items.push({label:menuLabel('paste',`貼上 ${State.clipboard.length} 條字幕`),act:()=>pasteCues()});
 
   // 2. 合併與調序
-  if(State.selectedId){
-    const selCue=State.cues.find(c=>c.id===State.selectedId);
+  const selectedCuesForMerge = n >= 2 ? targets.map(t => t.cue).filter(Boolean) : [];
+  const canBatchMerge = selectedCuesForMerge.length >= 2 && new Set(selectedCuesForMerge.map(c => c.track || 0)).size === 1;
+  const selCue = State.selectedId ? State.cues.find(c => c.id === State.selectedId) : null;
+  if(canBatchMerge || selCue){
+    items.push({sep:true},{heading:true,section:true,label:'合併與調序'});
+    if(canBatchMerge){
+      const orderedSelected = State.cues.filter(c => selectedIds.includes(c.id));
+      items.push({
+        label:menuLabel('merge-down',`合併已選的 ${orderedSelected.length} 條字幕`),
+        act:()=>requestSubtitleRemoval({
+          targets:orderedSelected.slice(1),
+          title:`合併 ${orderedSelected.length} 條字幕`,
+          detail:`將已選取的 ${orderedSelected.length} 條字幕合併為一句，並移除其餘 ${orderedSelected.length - 1} 句。`,
+          confirmLabel:'確認合併',
+          commit:()=>{ if(!ownsSelection()) return false; return mergeSelectedCues(); },
+        }),
+      });
+    }
     if(selCue){
       const tk=selCue.track||0;
       const list=State.cues.filter(c=>(c.track||0)===tk);
       const i=list.findIndex(c=>c.id===State.selectedId);
       const hasPrev = i > 0;
       const hasNext = i >= 0 && i < list.length - 1;
-      items.push({sep:true},{heading:true,section:true,label:'合併與調序'});
       if (hasPrev) items.push({label:menuLabel('merge-up','與上句合併'),act:()=>confirmMerge(selCue, -1)});
       if (hasNext) items.push({label:menuLabel('merge-down','與下句合併'),act:()=>confirmMerge(selCue, 1)});
-      if (hasPrev) items.push({label:menuLabel('swap-up','與上一句相鄰換位'),act:()=>swapAdjacentCues(selCue.id, -1)});
-      if (hasNext) items.push({label:menuLabel('swap-down','與下一句相鄰換位'),act:()=>swapAdjacentCues(selCue.id, 1)});
-      items.push({label:menuLabel('swap-text','文字交換'),act:()=>enterSwapMode(State.selectedId)});
+      if (n < 2) {
+        if (hasPrev) items.push({label:menuLabel('swap-up','與上一句相鄰換位'),act:()=>swapAdjacentCues(selCue.id, -1)});
+        if (hasNext) items.push({label:menuLabel('swap-down','與下一句相鄰換位'),act:()=>swapAdjacentCues(selCue.id, 1)});
+        items.push({label:menuLabel('swap-text','文字交換'),act:()=>enterSwapMode(State.selectedId)});
+      }
     }
   }
 
@@ -1130,7 +1172,6 @@ export function showClipFade(c){
     `<div class="dlg-stack">`+
     `<div class="dlg-control-row"><label for="cfInV">淡入</label><input type="range" id="cfIn" aria-label="淡入時間（秒）" min="0" max="${maxF}" step="0.001" value="${fi}"><input type="text" id="cfInV" class="dlg-tc-input" aria-label="淡入時間（時:分:秒:格）" value="${secToEncore(fi, State.fps, State.dropFrame)}"></div>`+
     `<div class="dlg-control-row"><label for="cfOutV">淡出</label><input type="range" id="cfOut" aria-label="淡出時間（秒）" min="0" max="${maxF}" step="0.001" value="${fo}"><input type="text" id="cfOutV" class="dlg-tc-input" aria-label="淡出時間（時:分:秒:格）" value="${secToEncore(fo, State.fps, State.dropFrame)}"></div>`+
-    `<p class="dlg-hint">影音同步淡變（匯出時生效，上下軌重疊即為溶接）</p>`+
     `</div>`,
     [{label:'清除',act:()=>{ if(current() && setClipFade(c,0,0)) session.close({committed:true}); }},
      {label:'套用',primary:true,enterDefault:true,act:()=>{
@@ -1170,8 +1211,12 @@ export function showClipSpeed(c){
   let syncedDurationValue=secToEncore(Seq.len(c),State.fps,State.dropFrame);
   let lastHandledDuration=syncedDurationValue;
   let durationDirty=false;
+  const speedPresetsHtml = [50, 75, 100, 150, 200].map(pct =>
+    `<button type="button" class="ts-preset${Math.abs(currentRate * 100 - pct) < 0.05 ? ' active' : ''}" data-speed-preset="${pct}">${pct}%</button>`
+  ).join('');
   const session=openModal(`速度與反轉 — ${escapeHTML(c.name||'')}`,
     `<div class="dlg-stack">`+
+    `<div class="dlg-row" style="gap:5px;flex-wrap:wrap">${speedPresetsHtml}</div>`+
     `<div class="dlg-grid">`+
     `<div class="dlg-field"><label for="clipSpeedPercent">速度（25–400%）</label><input id="clipSpeedPercent" type="number" min="25" max="400" step="0.01" value="${+(currentRate*100).toFixed(3)}"></div>`+
     `<div class="dlg-field"><label for="clipSpeedDuration">持續時間</label><input id="clipSpeedDuration" class="dlg-tc-input" type="text" value="${syncedDurationValue}"></div>`+
@@ -1216,7 +1261,11 @@ export function showClipSpeed(c){
   const speed=$('clipSpeedPercent'),duration=$('clipSpeedDuration');
   setupTimecodeInput(duration,{allowSeconds:true});
   speed?.addEventListener('input',()=>{
-    const rate=Number(speed.value)/100;
+    const pctNum=Number(speed.value);
+    document.querySelectorAll('[data-speed-preset]').forEach(btn=>{
+      btn.classList.toggle('active',Math.abs(pctNum-Number(btn.dataset.speedPreset))<0.05);
+    });
+    const rate=pctNum/100;
     if(Number.isFinite(rate)&&rate>0&&duration){
       syncedDurationValue=secToEncore(sourceLength/rate,State.fps,State.dropFrame);
       lastHandledDuration=syncedDurationValue;
@@ -1224,6 +1273,14 @@ export function showClipSpeed(c){
       duration.value=syncedDurationValue;
       duration.dispatchEvent(new Event('tc-revalidate'));
     }
+  });
+  document.querySelectorAll('[data-speed-preset]').forEach(btn=>{
+    btn.addEventListener('click',()=>{
+      if(!speed) return;
+      speed.value=btn.dataset.speedPreset;
+      speed.dispatchEvent(new Event('input',{bubbles:true}));
+      speed.focus?.();
+    });
   });
   duration?.addEventListener('input',()=>{
     durationDirty=true;
@@ -1249,7 +1306,7 @@ export function showClipFreeze(c){
   let preparing=false;
   const session=openModal(`固定畫面 — ${escapeHTML(c.name||'')}`,
     `<div class="dlg-stack">`+
-    `<div class="dlg-field"><label for="clipFreezeFrame">來源影格（1 – ${maximum}）</label><input id="clipFreezeFrame" type="number" min="1" max="${maximum}" step="1" value="${Math.round(initial*fps)+1}"></div>`+
+    `<div class="dlg-field"><label for="clipFreezeFrame">來源影格（1 – ${maximum}）</label><div class="dlg-row" style="gap:6px"><input id="clipFreezeFrame" type="number" min="1" max="${maximum}" step="1" value="${Math.round(initial*fps)+1}" style="flex:1"><button type="button" id="clipFreezeAtPlayhead" title="取目前播放點對應的來源影格">取播放點影格</button></div></div>`+
     `<div id="clipFreezeTime" class="dlg-meta"></div>`+
     `</div>`,
     [{label:'取消',act:()=>session.close()},
@@ -1268,8 +1325,20 @@ export function showClipFreeze(c){
        finally{preparing=false;}
      }}]);
   const input=$('clipFreezeFrame');
-  const update=()=>{$('clipFreezeTime').textContent=`來源時間：${Math.max(0,(Number(input.value)-1)/fps).toFixed(6)} 秒`;};
-  input.addEventListener('input',update);update();
+  const nominalFps=c.fps||State.fps||25;
+  const update=()=>{
+    const sec=Math.max(0,(Number(input.value)-1)/fps);
+    $('clipFreezeTime').innerHTML=`<span>來源時碼</span><b>${secToEncore(sec,nominalFps,State.dropFrame)}（${sec.toFixed(3)}s）</b>`;
+  };
+  input.addEventListener('input',update);
+  $('clipFreezeAtPlayhead')?.addEventListener('click',()=>{
+    const targetSec=clipFreezeTarget(c,Media.displayTime());
+    const idx=Math.max(1,Math.min(maximum,Math.round(targetSec*fps)+1));
+    input.value=String(idx);
+    update();
+    input.focus?.();
+  });
+  update();
 }
 
 export function showClipDuration(c){
@@ -1318,7 +1387,6 @@ export function showCrossfade(c){
   const session=openModal(`交叉溶接 — ${escapeHTML(prev.name||'')} → ${escapeHTML(c.name||'')}`,
     `<div class="dlg-stack">`+
     `<div class="dlg-control-row"><label for="xfTV">溶接時間</label><input type="range" id="xfT" aria-label="影音溶接時間（秒）" min="${minT}" max="${maxT}" step="0.001" value="${defT}"><input type="text" id="xfTV" class="dlg-tc-input" aria-label="影音溶接時間（時:分:秒:格）" value="${secToEncore(defT, State.fps, State.dropFrame)}"></div>`+
-    `<p class="dlg-hint">移至上層視訊軌與前段重疊淡變（匯出時合成）</p>`+
     `</div>`,
     [{label:'取消',act:()=>session.close()},
      {label:'建立溶接',primary:true,enterDefault:true,act:()=>{

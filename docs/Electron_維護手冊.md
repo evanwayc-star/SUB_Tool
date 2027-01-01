@@ -18,7 +18,7 @@ Renderer 經 `contextBridge` 呼叫 `electron/main.js`（以下模組皆位於 `
 | 授權、檔案與設定 | `file-authority.js`、`ipc-guards.js`、`project-file-authority-engine.js`、`file-commit-coordinator.js`、`file-content-evidence.js`、`native-file-dialog.js`、`directory-output.js`、`style-directory-import.js`、`screenshot-output.js`、`settings-file.js`、`project-draft-store.js`、`local-resource.js` |
 | 探測、intake 與波形 | `mother-source-evidence.js`、`media-probe.js`、`media-source-clock.js`、`media-intake-runtime.js`、`source-waveform-{task,worker}.js`、`continuous-source-waveform.js`、`continuous-waveform-cache.js`、`waveform-display-peaks.js`、`clip-{frame,audio}-cache.js` |
 | 音訊、語音與辨識 | `native-audio-meter.js`、`audio-normalization-runtime.js`、`audio-effect-cache.js`、`vocal-waveform-runtime.js`、`speech-audio-{reader,compressor}.js`、`scene-cut-runtime.js`、`{frame,screen}-text-runtime.js`、`frame-text-paddle.js`、`screen-text-settings.js`、`local-{screen-text-engine,vision-gpu}.js`、`vision-opencv-ops.js`、`hybrid-cloud-ocr.js`、`paddle-server-models.js`、`card-vision/` |
-| 視窗、mpv 與交付 | `mpv-{host,window-region,audio-mix}.js`、`mixer-window.js`、`compare-window.js`、`ui-zoom.js`、`macos-menu.js`、`delivery-{consent,preparation,runner,verification,space}.js`、`export-{plan,queue,watchdog,lease,artifact}.js`、`ffmpeg-execution-engine.js`、`queue-store.js`、`owned-output-handle.js`、`process-monitor.js`、`diagnostic-log.js` |
+| 視窗、mpv 與交付 | `mpv-{host,window-region,audio-mix}.js`、`mixer-window.js`、`compare-window.js`、`ui-zoom.js`、`macos-menu.js`、`delivery-{consent,preparation,runner,verification,space}.js`、`export-{plan,queue,watchdog,lease,artifact}.js`、`ffmpeg-execution-engine.js`、`queue-store.js`、`owned-output-handle.js`、`process-monitor.js`、`power-save-guard.js`、`diagnostic-log.js` |
 
 ## 2. 安全與檔案能力
 
@@ -26,7 +26,7 @@ Renderer 經 `contextBridge` 呼叫 `electron/main.js`（以下模組皆位於 `
 
 - **拖放與本機 URL**：經 `webUtils.getPathForFile()` 取路徑；媒體走 `fs:authorizeDroppedFile`，專案走 `project:openDroppedFile` 由 main 讀取可信 bytes；樣式目錄拒絕 symlink／junction。`subtool-local:` 隨機 token 每次核對 `canExposeFileURL()`，內部暫存文件於視窗關閉時呼叫 `revokeInternalDocument()` 撤銷。
 - **原子提交與不分大小寫卷宗互斥**：`export-lease.js` 探測目標目錄是否為不分大小寫卷宗（Windows NTFS、macOS 預設 APFS），並與 `export-queue.js`、`file-commit-coordinator.js`、`directory-output.js` 共用正規化摺疊鍵，阻擋大小寫別名並行寫入或覆寫（Linux 區分大小寫卷宗維持精確區分）。寫檔皆以 `wx`/`wx+` 建暫存、`fsync/close` 驗 SHA-256 後同目錄 rename。
-- **白名單與密文**：`ipc-guards.js` 對 `keys:save`（鍵數、長度與觸發欄位）與 `config:save`（含 `subPresets` 筆數與樣式欄位）執行白名單淨化；`screen-text-settings.json` 與 `speech-credentials.json` 以 `safeStorage` 加密儲存，明文不進 argv、快取或 renderer。
+- **白名單與密文**：`ipc-guards.js` 對 `keys:save`（鍵數、長度與觸發欄位）與 `config:save`（含布林偏好、`waveGain`、`subPresets` 筆數／樣式欄位與 `subtitleDictionary` 字詞上限／去重）執行白名單淨化；`screen-text-settings.json` 與 `speech-credentials.json` 以 `safeStorage` 加密儲存，明文不進 argv、快取或 renderer。
 
 ## 3. Preload／IPC 介面
 
@@ -37,7 +37,7 @@ Renderer 經 `contextBridge` 呼叫 `electron/main.js`（以下模組皆位於 `
 | 媒體與波形 | `probe`、`mediaSourceKey`、`ingest`／`streamIngest`、`prepareSourceWaveform`、`releaseStream`、`cacheInfo`／`cacheClearAll` |
 | 聲道與效果 | `audioSourceFingerprint`、`vocalWaveFingerprint`、`normalizeAudio`／`analyzeAudioLoudness`、`audioEffectPeaks`、`releaseAudioEffect` |
 | 語音與畫面辨識 | `speechAudioRead`／`Cancel`、`speech:cloud-request`；`planScreenText`、`recognizeScreenText`、`recognizeFrameText`／`cancelFrameText` |
-| 交付與視窗 | `beginDeliveryTargetRequest` → `prepareDeliveryTargets` → `exportVideo` → `finishDeliveryTargetRequest`、`stopExport(jobId)`、`cancelCloseApp` |
+| 交付與視窗 | `beginDeliveryTargetRequest` → `prepareDeliveryTargets` → `exportVideo` → `finishDeliveryTargetRequest`、`stopExport(jobId)`、`openJobOutput(jobId)`、`project:{save,list,read,discard}Draft*`、`recent:{setPinned,pruneMissing}`、`cancelCloseApp` |
 
 ## 4. ffmpeg／ffprobe 整合
 
@@ -80,7 +80,7 @@ Renderer 經 `contextBridge` 呼叫 `electron/main.js`（以下模組皆位於 `
 
 ## 6. 匯出佇列
 
-`export-queue.js` 狀態機為 `queued → running → done/failed`（停止先經 `stopping`），由記憶體 `activeRunnerOutputs` 與磁碟 lease 雙重保證同路徑（含不分大小寫別名）互斥，並通過有界窮舉 BFS 8 項不變量形式驗證。`queue-store.js` 分離 live state、終態 journal 與 `history.json`（損毀自動備份 `.corrupt-<uuid>`）。
+`export-queue.js` 狀態機為 `queued → running → done/failed`（停止先經 `stopping`），由記憶體 `activeRunnerOutputs` 與磁碟 lease 雙重保證同路徑（含不分大小寫別名）互斥，並通過有界窮舉 BFS 8 項不變量形式驗證。`queue-store.js` 分離 live state、終態 journal 與 `history.json`（損毀自動備份 `.corrupt-<uuid>`）。`power-save-guard.js` 以引用計數統一管理佇列、成長串流完整背景轉檔、切鏡與辨識期間的 `powerSaveBlocker('prevent-app-suspension')`，同步更新主視窗與佇列視窗工作列／Dock 進度條並於批次結束發送系統通知。
 
 ## 7. 打包與發布
 

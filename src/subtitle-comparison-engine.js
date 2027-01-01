@@ -240,6 +240,8 @@ export function createSubtitleCompareSession({
   buildPlan = buildSubtitleComparisonPlan,
   onSeek = () => true,
   onMatchStyle = () => true,
+  onMatchTime = () => true,
+  onMatchText = () => true,
 } = {}) {
   const bridge = usablePort(port);
   let isOpen = false;
@@ -349,6 +351,30 @@ export function createSubtitleCompareSession({
         return failed('stale-pair');
       return onMatchStyle({ targetCueId: command.targetCueId, sourceCueId: command.sourceCueId, revision }) === false
         ? failed('match-style-rejected')
+        : { accepted: true, revision };
+    }
+
+    if (command.type === 'match-time') {
+      if (!cueExists(command.targetCueId) || !cueExists(command.sourceCueId)) return failed('unknown-cue');
+      const matchedRow = currentPlan?.rows.find(row =>
+        (row.left?.id === command.targetCueId && row.right?.id === command.sourceCueId)
+        || (row.right?.id === command.targetCueId && row.left?.id === command.sourceCueId));
+      if (!matchedRow) return failed('stale-pair');
+      const sourceCue = matchedRow.left?.id === command.sourceCueId ? matchedRow.left : matchedRow.right;
+      if (!sourceCue || sourceCue.timed === false) return failed('untimed-source');
+      return onMatchTime({ targetCueId: command.targetCueId, sourceCueId: command.sourceCueId, revision }) === false
+        ? failed('match-time-rejected')
+        : { accepted: true, revision };
+    }
+
+    if (command.type === 'match-text') {
+      if (!cueExists(command.targetCueId) || !cueExists(command.sourceCueId)) return failed('unknown-cue');
+      if (!currentPlan?.rows.some(row =>
+        (row.left?.id === command.targetCueId && row.right?.id === command.sourceCueId)
+        || (row.right?.id === command.targetCueId && row.left?.id === command.sourceCueId)))
+        return failed('stale-pair');
+      return onMatchText({ targetCueId: command.targetCueId, sourceCueId: command.sourceCueId, revision }) === false
+        ? failed('match-text-rejected')
         : { accepted: true, revision };
     }
 

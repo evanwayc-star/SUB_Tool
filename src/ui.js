@@ -11,6 +11,7 @@ import { getNativePreviewRuntime } from './media-player-adapter.js';
 import { secToEncore } from './time.js';
 import { recordStatusError } from './status-error-report.js';
 import { cancelConfirmation } from './confirmation-dialog.js';
+import { showKeyFeedback } from './key-feedback.js';
 
 /* 狀態列 / toast / modal */
 export function renderProjectIdentity({name}={}) {
@@ -270,7 +271,10 @@ function openModal(title, html, buttons, opts = {}) {
       if (b.enterDefault) setEnterDefault(btn, true);
       if (b.id) btn.id = b.id;
       if (b.className) btn.className = (btn.className ? btn.className + ' ' : '') + b.className;
-      if (b.hidden) btn.style.display = 'none';
+      if (b.hidden) {
+        btn.hidden = true;
+        btn.style.display = 'none';
+      }
       if (b.style && typeof b.style === 'object') Object.assign(btn.style, b.style);
       btn.onclick = b.act;
       foot.appendChild(btn);
@@ -727,7 +731,10 @@ function _ensurePanelInRightArea(panel) {
 const panelOrigins = new WeakMap();
 const panelOpenTokens = new WeakMap();
 function syncPanelTriggers(panel, open) {
-  document.querySelectorAll(`[aria-controls="${panel.id}"]`).forEach(button => button.setAttribute('aria-expanded', String(open)));
+  document.querySelectorAll(`[aria-controls="${panel.id}"]`).forEach(button => {
+    button.setAttribute('aria-expanded', String(open));
+    button.classList.toggle('sub-active', open);
+  });
   if (panel.id === 'checkPanel') $('checkPanelBtn')?.classList.toggle('sub-active', open);
 }
 
@@ -742,7 +749,9 @@ export function openSearchPanel() {
   raiseFloatingPanel(panel);
   keepPanelInViewport(panel);
   emit('render:searchCount');
-  $('searchInput')?.focus({preventScroll:true});
+  const input = $('searchInput');
+  input?.focus({preventScroll:true});
+  if (input?.value) input.select?.();
   emit('mpv:sync');
 }
 
@@ -787,6 +796,7 @@ function togglePanel(id) {
     raiseFloatingPanel(p);
     syncPanelTriggers(p, true);
     p.tabIndex = -1;
+    emit('panel:shown', { id });
     emit('mpv:sync');
     setTimeout(() => {
       if (panelOpenTokens.get(p) !== token || !p.classList.contains('show')) return;
@@ -838,7 +848,11 @@ async function openCacheDialog() {
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const locations=info?.source?.path===displayedSource?(info.source.locations||[]).filter(location=>location.kind==='sidecar'||location.kind==='waveform-recovery'):[];
   const nasNote=info?.source?.path===displayedSource&&info.source.nas?'<p class="cache-note">已辨識 NAS 共享素材，其他工作站可共用同資料夾快取。</p>':'';
-  const sourceSummary=!displayedSource?'<section class="cache-source-summary"><h3>目前素材</h3><p class="cache-note">請先開啟素材，再查看或清除快取。</p></section>':`<section class="cache-source-summary"><h3>目前素材</h3><p class="cache-path">${esc(displayedSource)}</p>`+nasNote+
+  const canRevealSource = Boolean(displayedSource && typeof DESK.showSourceInFolder === 'function');
+  const sourceHeadHtml = canRevealSource
+    ? `<div class="dlg-row" style="justify-content:space-between;align-items:center;gap:8px"><h3 style="margin:0">目前素材</h3><button type="button" id="cacheRevealSourceBtn" style="min-height:24px;padding:2px 8px;font-size:11.5px">在檔案總管中顯示</button></div>`
+    : '<h3>目前素材</h3>';
+  const sourceSummary=!displayedSource?'<section class="cache-source-summary"><h3>目前素材</h3><p class="cache-note">請先開啟素材，再查看或清除快取。</p></section>':`<section class="cache-source-summary">${sourceHeadHtml}<p class="cache-path">${esc(displayedSource)}</p>`+nasNote+
     (!info?.source||info.source.path!==displayedSource||info.source.unavailable?'<p class="cache-unavailable">無法確認目前素材的快取紀錄，請檢查來源權限後重新整理。</p>':locations.length?locations.map(location=>{
       const wave=location.waveform||{};
       const progress=Number.isSafeInteger(wave.completedSamples)&&Number.isSafeInteger(wave.totalSamples)
@@ -858,7 +872,6 @@ async function openCacheDialog() {
   const html =
     `<div class="cache-dialog-content">` +
     sourceSummary+
-    `<details class="cache-help"><summary>快取位置與清除範圍</summary><p>預設存於素材同資料夾 <code>.subtool_Cache</code>（失效時於本機重建波形）。清除範圍包含${clearScope}。</p></details>` +
     '<p id="cacheActionStatus" role="status" hidden></p>'+
     '<p id="cacheActionError" class="cache-unavailable" role="alert" hidden></p>'+
     `</div>`;
@@ -920,6 +933,9 @@ async function openCacheDialog() {
   ];
   const session = openModal('轉檔快取', html, buttons, {width:'600px'});
   document.getElementById('cacheClear').disabled=!displayedSource;
+  document.getElementById('cacheRevealSourceBtn')?.addEventListener('click', () => {
+    if (displayedSource) void DESK.showSourceInFolder?.(displayedSource);
+  });
   if(running)void observeClear(session,running,'cacheClear');
 }
 
@@ -1014,6 +1030,7 @@ export {
   setStatus,
   showToast,
   showOsd,
+  showKeyFeedback,
   openModal,
   closeModal,
   promptModal,

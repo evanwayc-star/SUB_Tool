@@ -203,7 +203,7 @@ export function openFontCombobox({ filter = '' } = {}) {
 }
 
 function chooseOptionElement(optionEl) {
-  const { select, input } = getElements();
+  const { select, root, input } = getElements();
   if (!optionEl || !select) return;
   const val = optionEl.dataset.value;
   if (!val) return;
@@ -224,9 +224,10 @@ function chooseOptionElement(optionEl) {
     select.appendChild(o);
   }
   const changed = select.value !== val;
+  const isMixed = Boolean(root?.classList?.contains('is-mixed') || select.classList?.contains('is-mixed'));
   select.value = val;
   if (input) input.value = selectedDisplayLabel(select);
-  if (changed) {
+  if (changed || isMixed) {
     select.dispatchEvent(new Event('change', { bubbles: true }));
   }
 }

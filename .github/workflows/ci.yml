@@ -97,8 +97,8 @@ jobs:
 
   macos-arm64:
     name: macOS Apple Silicon 驗證
-    # 固定使用獨立 Apple Silicon arm64 機池 macos-15，避開 macos-latest（macos-26-arm64）尖峰排隊逾時並確保 Sequoia/Tahoe 相容性。
-    runs-on: macos-15
+    # 預設使用即時可用的 macos-15-intel 機池執行 macOS 原生測試並交叉編譯驗證 darwin-arm64 二進位，徹底避開 GitHub 免費層 macos-15 arm64 機池尖峰排隊未配發失敗。
+    runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
@@ -107,14 +107,11 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Prepare and verify arm64 FFmpeg/FFprobe
-        run: |
-          npm run native:prepare:mac
-          node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
       - name: Prepare pinned Rust for screen text
         run: |
           rustup toolchain install 1.100.0 --profile minimal
           rustup override set 1.100.0
+          rustup target add aarch64-apple-darwin
       - name: Cache Rust Cargo artifacts
         uses: actions/cache@v5
         with:
@@ -123,12 +120,61 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             electron/card-vision/target
-          key: ${{ runner.os }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-1.100.0-${{ hashFiles('electron/card-vision/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-1.100.0-
             ${{ runner.os }}-cargo-1.100.0-
+      - name: Prepare host FFmpeg/FFprobe for offline native test
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            npm run native:prepare:mac
+          else
+            mkdir -p electron/ffmpeg/darwin-arm64
+            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
+            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
+          fi
       - name: Test screen text native engine offline
         run: npm run test:card-vision
-      - name: Build screen text release engine
-        run: npm run native:prepare:card-vision
+      - name: Prepare and verify arm64 FFmpeg/FFprobe and screen text release engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$(uname -m)" == "arm64" ]]; then
+            npm run native:prepare:mac
+            npm run native:prepare:card-vision
+          else
+            rm -rf electron/ffmpeg/darwin-arm64
+            rm -f node_modules/ffmpeg-static/ffmpeg* node_modules/@derhuerst/ffprobe-static/ffprobe*
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/ffmpeg-static/install.js
+            npm_config_platform=darwin npm_config_arch=arm64 node node_modules/@derhuerst/ffprobe-static/install.js
+            mkdir -p electron/ffmpeg/darwin-arm64
+            cp node_modules/ffmpeg-static/ffmpeg electron/ffmpeg/darwin-arm64/ffmpeg
+            cp node_modules/ffmpeg-static/ffmpeg.LICENSE electron/ffmpeg/darwin-arm64/ffmpeg.LICENSE
+            cp node_modules/ffmpeg-static/ffmpeg.README electron/ffmpeg/darwin-arm64/ffmpeg.README
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe electron/ffmpeg/darwin-arm64/ffprobe
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.LICENSE electron/ffmpeg/darwin-arm64/ffprobe.LICENSE
+            cp node_modules/@derhuerst/ffprobe-static/ffprobe.README electron/ffmpeg/darwin-arm64/ffprobe.README
+            chmod 0755 electron/ffmpeg/darwin-arm64/ffmpeg electron/ffmpeg/darwin-arm64/ffprobe
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffmpeg | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+            /usr/bin/file -b electron/ffmpeg/darwin-arm64/ffprobe | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+            cargo fetch --locked --target aarch64-apple-darwin --manifest-path electron/card-vision/Cargo.toml
+            cargo build --release --locked --target aarch64-apple-darwin --manifest-path electron/card-vision/Cargo.toml
+            node -e "
+              const fs = require('node:fs');
+              const path = require('node:path');
+              const { generateCardVisionNotices } = require('./scripts/release/card-vision-notices');
+              const root = path.resolve('electron/card-vision');
+              const output = path.join(root, 'bin', 'darwin-arm64');
+              generateCardVisionNotices({ root, output, target: 'aarch64-apple-darwin' });
+              const dst = path.join(output, 'subtool-card-vision');
+              fs.copyFileSync(path.join(root, 'target', 'aarch64-apple-darwin', 'release', 'subtool-card-vision'), dst);
+              fs.chmodSync(dst, 0o755);
+            "
+            /usr/bin/file -b electron/card-vision/bin/darwin-arm64/subtool-card-vision | grep -Eq '(^|[^[:alnum:]_])arm64([^[:alnum:]_]|$)'
+          fi
+          node scripts/release/verify-native-binaries.js --platform darwin --arch arm64
       - run: npm run test:ci:portable
       - run: npm run build

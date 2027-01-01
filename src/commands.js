@@ -16,13 +16,18 @@ import { openProcessMonitorDialog } from './process-monitor-dialog.js';
 import { openSpeechRecognitionDialog } from './speech-recognition.js';
 import { openScreenTextMonitorDialog } from './screen-text-recognition-dialog.js';
 import { openPlayheadOcr } from './playhead-ocr-dialog.js';
-import { importSub, showExportDialog, showExportVideoDialog, showFpsConvertDialog, applyTcShift, applyDurAdjTc, applyDurAdjPct } from './subio.js';
+import { importSub, showExportDialog, showExportVideoDialog, showFpsConvertDialog, applyTcShift, applyDurAdjTc, applyDurAdjPct, prepareShiftPanelUI } from './subio.js';
 import { renderCheckPanel, deleteSelected } from './subtitles.js';
 import { openSubtitleDictionaryDialog } from './subtitle-dictionary-dialog.js';
 import {
   addCueRelative,
   trimTrackSpaces,
-  removeSrtTags,
+  fixTrackDoubleSpaces,
+  fixTrackBracketSpaces,
+  fixTrackOverlaps,
+  fixTrackFlashGaps,
+  alignTrackShotChanges,
+  removeTrackSrtTags,
   toggleSubMode,
   toggleAutoSelect,
   toggleOverwriteMode,
@@ -35,6 +40,10 @@ import {
   searchPrev,
   searchClear,
   doSearchSelectAll,
+  toggleSearchAllTracks,
+  toggleSearchCaseSensitive,
+  toggleSearchRegex,
+  toggleSearchSelectionOnly,
   replaceOne,
   replaceAll,
 } from './subtitle-search.js';
@@ -85,6 +94,7 @@ import {
   mixerReset,
   mixerMuteAll,
   mixerZeroFaders,
+  mixerClearClips,
   mixerAdjustAllDb,
 } from './mixer.js';
 import { toggleSafeFrame, toggleTimecodeWatermark } from './video-renderer.js';
@@ -171,7 +181,12 @@ function createCommands() {
 
     // Timecode
     'fps-convert': showFpsConvertDialog,
-    'shift-tc': () => togglePanel('shiftPanel'),
+    'shift-tc': () => {
+      const panel = document.getElementById('shiftPanel');
+      const willOpen = !panel?.classList.contains('show');
+      if (willOpen) prepareShiftPanelUI();
+      togglePanel('shiftPanel');
+    },
     'shift-back': () => applyTcShift(-1),
     'shift-fwd': () => applyTcShift(1),
     'dur-adj-sub': () => applyDurAdjTc(-1),
@@ -200,9 +215,14 @@ function createCommands() {
     'add-cue-below': () => addCueRelative(1),
     'del-cue': () => deleteSelected(),
     'trim-track': () => trimTrackSpaces(),
+    'fix-double-spaces': () => fixTrackDoubleSpaces(),
+    'fix-bracket-spaces': () => fixTrackBracketSpaces(),
+    'fix-overlaps': () => fixTrackOverlaps(),
+    'fix-flash-gaps': () => fixTrackFlashGaps(),
+    'align-shot-changes': () => alignTrackShotChanges(),
     'copy-style': copySelectedStyle,
     'paste-style': pasteStyleToSelected,
-    'remove-srt-tags': removeSrtTags,
+    'remove-track-srt-tags': removeTrackSrtTags,
 
     // Timeline & Tracks
     'add-track': doAddTrack,
@@ -254,6 +274,7 @@ function createCommands() {
     'mixer-reset': mixerReset,
     'mixer-muteall': mixerMuteAll,
     'mixer-zero-faders': mixerZeroFaders,
+    'mixer-clear-clips': mixerClearClips,
     'mixer-step-down': () => mixerAdjustAllDb(-1),
     'mixer-step-up': () => mixerAdjustAllDb(1),
 
@@ -276,11 +297,18 @@ function createCommands() {
     },
     'edit-subtitle-dictionary': openSubtitleDictionaryDialog,
     'search-open': openSearchPanel,
-    'search-close': () => closePanel('searchDialog'),
+    'search-close': () => {
+      searchClear();
+      closePanel('searchDialog');
+    },
     'search-next': searchNext,
     'search-prev': searchPrev,
     'search-clear': searchClear,
     'search-select-all': doSearchSelectAll,
+    'search-toggle-all-tracks': () => toggleSearchAllTracks(),
+    'search-toggle-case-sensitive': () => toggleSearchCaseSensitive(),
+    'search-toggle-regex': () => toggleSearchRegex(),
+    'search-toggle-selection-only': () => toggleSearchSelectionOnly(),
     'replace-one': replaceOne,
     'replace-all': replaceAll,
 

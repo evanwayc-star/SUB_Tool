@@ -29,6 +29,7 @@ import { ASS_PLAY_RES, assPlayResX, CUE_STYLE_KEYS, fontsReady, getAllPresets, l
 import { planCueStyleAssignment } from './subtitle-style-engine.js';
 import { buildSubtitleImportPlan } from './project-intake-engine.js';
 import { Project } from './project.js';
+import { ensureTimelineSequencesInitialized, switchTimelineSequence } from './timeline-sequences.js';
 import { projectCanvasSize } from './project-canvas.js';
 import { requestSubtitleRemoval } from './subtitle-removal-guard.js';
 import {
@@ -56,7 +57,7 @@ function showFpsConvertDialog() {
     && targets.every(c=>State.cues.includes(c) && State.tracks[c.track||0]===tk);
   const session=openModal('FPS 時間碼轉換',
     `<div class="dlg-stack">` +
-    `<div class="dlg-meta"><span>目標軌道</span><b>${escapeHTML(tk.name)}</b></div>` +
+    `<div class="dlg-meta"><span>目標軌道</span><b>${escapeHTML(tk.name)}（${targets.length} 條）</b></div>` +
     `<div style="display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:10px">` +
     `<div class="dlg-field"><label for="fpsFrom">來源 FPS</label><select id="fpsFrom">${opts}</select></div>` +
     `<button id="fpsSwap" type="button" style="min-height:34px" title="交換來源與目標">⇄ 交換</button>` +
@@ -69,6 +70,11 @@ function showFpsConvertDialog() {
         if(!current()) return;
         const from = +$('fpsFrom').value, to = +$('fpsTo').value;
         if (from === to) { session.close(); return; }
+        if (!targets.length) {
+          session.close();
+          showToast('目前軌道沒有可轉換的定時字幕');
+          return;
+        }
         const ratio = getExactFps(from) / getExactFps(to);
         const fr = 1 / getExactFps(State.fps || 25);
         const cues = targets;
@@ -184,7 +190,20 @@ function showExportDialog() {
     html += sec(`備註（${State.notes.length} 條）`,
       cb('id="expNotesEdius"', 'Edius 格式') + cb(`id="expNotesGeneral"${hasSubtitles ? '' : ' checked'}`, '一般格式'));
 
-  html = `<div class="subtitle-export-dialog"><div class="subtitle-export-sections">${html}</div><p id="subtitleExportSummary" class="subtitle-export-summary" role="status" aria-live="polite"></p></div>`;
+  ensureTimelineSequencesInitialized();
+  const allSequences = Array.isArray(State.timelineSequences) ? State.timelineSequences : [];
+  const subSeqBarHtml = allSequences.length > 1
+    ? `<div class="delivery-seq-bar"><label class="delivery-seq-switcher" title="切換要匯出字幕與備註的序列"><span class="delivery-seq-lbl">目標序列</span><select id="subExpSequenceSel" class="delivery-select" aria-label="匯出目標序列">${allSequences.map(seq => {
+        const isCur = seq.id === State.activeSequenceId;
+        const cueLen = isCur ? State.cues.length : (seq.snapshot?.cues?.length || 0);
+        const noteLen = isCur ? State.notes.length : (seq.snapshot?.notes?.length || 0);
+        const empty = cueLen === 0 && noteLen === 0;
+        const meta = empty ? '（無字幕）' : `（${cueLen} 句${noteLen ? ` · ${noteLen} 備註` : ''}）`;
+        return `<option value="${escapeHTML(seq.id)}"${isCur ? ' selected' : ''}${empty && !isCur ? ' disabled' : ''}>${escapeHTML(seq.name || seq.id)} ${escapeHTML(meta)}</option>`;
+      }).join('')}</select></label></div>`
+    : '';
+
+  html = `<div class="subtitle-export-dialog">${subSeqBarHtml}<div class="subtitle-export-sections">${html}</div><p id="subtitleExportSummary" class="subtitle-export-summary" role="status" aria-live="polite"></p></div>`;
   const syncGroupParentCheckboxes = () => {
     document.querySelectorAll('.subtitle-export-dialog input[data-subgrp]').forEach(grpInput => {
       const gName = grpInput.dataset.subgrp;
@@ -347,6 +366,17 @@ function showExportDialog() {
     }
   }
   document.querySelectorAll('.subtitle-export-dialog input:not([data-subgrp])').forEach(input => input.addEventListener('change', updateSummary));
+  const subSeqSel = $('subExpSequenceSel');
+  if (subSeqSel) {
+    subSeqSel.addEventListener('change', () => {
+      if (!session.isCurrent()) return;
+      const nextId = subSeqSel.value;
+      if (!nextId || nextId === State.activeSequenceId) return;
+      session.close({ committed: true });
+      switchTimelineSequence(nextId, { announce: false });
+      showExportDialog();
+    });
+  }
   updateSummary();
 }
 
@@ -508,6 +538,8 @@ function formatTotalBytesLabel(totalBytes) {
 
 import { collectSubtitleExportIssues } from './subtitle-audit.js';
 
+const _sessionExportDirs = new WeakMap();
+
 async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
   const ownsWorkspace = initialDraft?.ownsWorkspace || Project.captureWorkspaceOwnership();
   if (!ownsWorkspace()) return;
@@ -609,17 +641,36 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     splitMode: initialSplitMode,
     segmentCount: initialSplitMode === 'full' ? 1 : segmentsForMode(initialSplitMode).length,
   });
+  if (IS_DESKTOP && !initialDraft?.deliverables && State.audioProject && typeof State.audioProject === 'object') {
+    const rememberedDir = _sessionExportDirs.get(State.audioProject);
+    if (rememberedDir && list.rows().every(row => !row.outDir)) {
+      list.applyOutDirToAll(rememberedDir);
+    }
+  }
 
   const allSubGroups = buildSubtitleGroups(data.tracks || []);
   const canBatchBySubGroups = !audioOnly && allSubGroups.groups.length >= 2;
   const customRangeStartTc = secToEncore(data.timelineStart || 0, data.fps, data.dropFrame);
   const customRangeEndTc = secToEncore((data.timelineStart || 0) + data.duration, data.fps, data.dropFrame);
 
+  ensureTimelineSequencesInitialized();
+  const exportSequences = Array.isArray(State.timelineSequences) ? State.timelineSequences : [];
+  const evSeqSelectHtml = exportSequences.length > 1
+    ? `<label class="delivery-seq-switcher" title="切換要匯出的序列"><span class="delivery-seq-lbl">序列</span><select id="evSequenceSel" class="delivery-select" aria-label="匯出目標序列">${exportSequences.map(seq => {
+        const isCur = seq.id === State.activeSequenceId;
+        const hasMedia = isCur
+          ? true
+          : ((seq.snapshot?.clips?.length || 0) > 0 || (seq.snapshot?.externalAudioState?.length || 0) > 0);
+        return `<option value="${escapeHTML(seq.id)}"${isCur ? ' selected' : ''}${!hasMedia ? ' disabled' : ''}>${escapeHTML(seq.name || seq.id)}${!hasMedia ? '（無影音）' : ''}</option>`;
+      }).join('')}</select></label>`
+    : '';
+
   let hasAttemptedSubmit = false;
   let html = `
     <div class="delivery-dialog">
       <div class="delivery-header">
         <div class="delivery-meta-bar">
+          ${evSeqSelectHtml}
           <span class="delivery-source" title="來源：${escapeHTML(data.mediaName || '未命名專案')}">${escapeHTML(data.mediaName || '未命名專案')}</span>
           <span id="evOutputDuration" class="delivery-duration-pill" data-seconds="${data.duration}" title="${data.hasCustomRange ? `自訂 In/Out 範圍：${customRangeStartTc} → ${customRangeEndTc}` : '輸出時長'}">
             <b>${secToEncore(data.duration, data.fps, data.dropFrame)}</b>${data.hasCustomRange ? ' <span class="delivery-tag-custom">自訂範圍</span>' : ''}
@@ -762,7 +813,7 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
         else runs.push({ label: lbl, count: 1 });
       }
       const compactCounts = runs
-        .map(({ label, count }) => (count >= 3 || (count >= 2 && label.startsWith('1.0'))) ? `${label} × ${count}` : Array(count).fill(label).join(' + '))
+        .map(({ label, count }) => (count >= 2) ? `${label} × ${count}` : label)
         .join(' + ');
       audioDesc = gCounts.length ? `${compactCounts} (${tCount} 軌)` : '無';
       if (proresDiscrete || xdcamDiscrete) audioDesc += ' · 離散單聲道';
@@ -893,12 +944,38 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       </select>
     </label>${editMultiSubBtnHtml}${pairBtnHtml}${mismatchHtml}`;
 
+    let aspectBadgeHtml = '';
+    if (!audioDelivery && data.canvasW > 0 && data.canvasH > 0) {
+      const srcAspect = data.canvasW / data.canvasH;
+      let dstAspect = srcAspect;
+      let dstLabel = '';
+      if (preset) {
+        if (preset.displayAspect === '4:3') {
+          dstAspect = 4 / 3;
+          dstLabel = '4:3';
+        } else if (preset.displayAspect === '16:9' || preset.kind === 'disc' || preset.kind === 'mxf' || r.format === 'mod-fhd') {
+          dstAspect = 16 / 9;
+          dstLabel = '16:9';
+        } else if (displayMode?.width > 0 && displayMode?.height > 0) {
+          dstAspect = displayMode.width / displayMode.height;
+          dstLabel = `${displayMode.width}×${displayMode.height}`;
+        }
+      } else if (customSize && Number(r.targetW) > 0 && Number(r.targetH) > 0) {
+        dstAspect = Number(r.targetW) / Number(r.targetH);
+        dstLabel = `${r.targetW}×${r.targetH}`;
+      }
+      if (dstAspect > 0 && Math.abs(Math.log(srcAspect / dstAspect)) > 0.04) {
+        const padSide = srcAspect < dstAspect ? '左右補黑邊' : '上下補黑邊';
+        aspectBadgeHtml = `<span class="delivery-aspect-badge" title="專案畫布 ${data.canvasW}×${data.canvasH} 與輸出比例（${dstLabel || '目標尺寸'}）不同，將維持原比例並於${padSide}">等比縮放 · ${padSide}</span>`;
+      }
+    }
+
     return `
       <section class="delivery-card" data-row-idx="${i}" aria-label="輸出項目 ${i + 1}">
         <div class="delivery-card-head">
           <span class="delivery-item-title">項目 ${i + 1}</span>
           <span class="delivery-size" title="依輸出時長、編碼與聲道估算。實際大小會隨畫面內容與封裝而異。">${estimatedSize(r)}</span>
-          ${preset ? '<span class="delivery-fixed-badge">固定規格</span>' : ''}
+          ${preset ? '<span class="delivery-fixed-badge">固定規格</span>' : ''}${aspectBadgeHtml}
           <button type="button" class="ev-dup delivery-btn-dup" data-idx="${i}" aria-label="複製輸出項目 ${i + 1}" title="複製此輸出項目的格式、儲存位置與音軌設定">複製</button>
           <button type="button" class="ev-del delivery-btn-del" data-idx="${i}" aria-label="刪除輸出項目 ${i + 1}" title="刪除此輸出項目">刪除</button>
         </div>
@@ -1179,7 +1256,6 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       };
       const pickSession = openModal(`選擇要燒錄的字幕軌 — 輸出項目 ${rowIdx + 1}`,
         `<div class="dlg-stack" style="max-height:58vh;overflow:auto">
-          <p class="dlg-hint" style="margin:0 0 6px">可一次勾選整個語言分組（如 <code>CH_國語</code> 全 6 軌）或任意多條字幕軌；全部取消勾選即為不燒字幕。</p>
           ${groupHtml}${ungroupedHtml}
         </div>`,
         [
@@ -1258,9 +1334,20 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
       const previousDir = list.get(idx)?.outDir;
       const p = await DESK.exportDirectory([]);
       if (!session.isCurrent() || !button.isConnected || list.get(idx)?.outDir !== previousDir) return;
-      if (p) { list.setOutDir(idx, p); after(); }
+      if (p) {
+        if (State.audioProject && typeof State.audioProject === 'object') {
+          _sessionExportDirs.set(State.audioProject, p);
+        }
+        list.setOutDir(idx, p);
+        after();
+      }
     };
     $$('.ev-dir-btn').forEach(el => el.onclick = pickDir);
+    $$('.ev-outdir').forEach(el => {
+      el.ondblclick = e => {
+        if (!e.currentTarget.value.trim()) void pickDir(e);
+      };
+    });
     $$('.ev-dir-all-btn').forEach(el => el.onclick = e => {
       const dir = list.get(idxOf(e))?.outDir;
       if (!dir) return;
@@ -1410,6 +1497,25 @@ async function showExportVideoDialog(initialDraft=null, skipValidation=false) {
     const newest = $('evRowsContainer')?.lastElementChild;
     if (typeof newest?.scrollIntoView === 'function') newest.scrollIntoView({ block: 'nearest' });
   };
+
+  const evSeqSel = $('evSequenceSel');
+  if (evSeqSel) {
+    evSeqSel.onchange = async () => {
+      if (!session.isCurrent()) return;
+      const nextId = evSeqSel.value;
+      if (!nextId || nextId === State.activeSequenceId) return;
+      const prevDir = list.rows().find(row => row.outDir)?.outDir || '';
+      session.close({ committed: true });
+      switchTimelineSequence(nextId, { announce: false });
+      if (prevDir && State.audioProject && typeof State.audioProject === 'object') {
+        _sessionExportDirs.set(State.audioProject, prevDir);
+      }
+      if (typeof Media.waitForHistorySequenceRestore === 'function') {
+        await Media.waitForHistorySequenceRestore();
+      }
+      void showExportVideoDialog();
+    };
+  }
 
   const batchLangBtn = $('evBatchLangBtn');
   if (batchLangBtn) {
@@ -1627,8 +1733,8 @@ function _askHigherFpsConvertModal(overflow, targetGrid, owns = () => true) {
 
     const session = openModal('偵測到較高影格率字幕',
       `<div class="dlg-stack">` +
-      `<p class="dlg-hint">匯入的字幕包含超出目前專案（<b>${escapeHTML(targetLabel)}</b>）的影格編號（最大 <b>:${maxFrameStr}</b>，共 <b>${overflow.overflowCount}</b> 句）。請選擇此字幕原本的 FPS，系統將自動轉換至目前專案的 ${escapeHTML(targetLabel)}：</p>` +
-      `<div class="dlg-field"><label for="importSourceFpsSel">匯入字幕原始 FPS</label><select id="importSourceFpsSel">${opts}</select></div>` +
+      `<p class="dlg-hint">有 <b>${overflow.overflowCount}</b> 句格號超出目前專案 <b>${escapeHTML(targetLabel)}</b>（最大 <b>:${maxFrameStr}</b>），請選擇原始 FPS 轉換：</p>` +
+      `<div class="dlg-field"><label for="importSourceFpsSel">原始 FPS</label><select id="importSourceFpsSel">${opts}</select></div>` +
       `<div id="importSourceFpsPreview" class="dlg-meta"></div>` +
       `</div>`,
       [
@@ -1759,6 +1865,7 @@ export function _openImportModal(title, parsed, kind, owns=Project.captureWorksp
         const sourceCues = importPlan?.cues || parsed;
         let targetTk;
         if (selVal === 'new') {
+          const activeLangTab = normalizeAudioLanguage(State.timelineLangTab || '');
           const trk = newTrack(tkName);
           if (importPlan?.trackPatch) { Object.assign(trk, importPlan.trackPatch); trk.name = tkName; }
           else if (selectedPresetStyle) Object.assign(trk, selectedPresetStyle);
@@ -1774,6 +1881,9 @@ export function _openImportModal(title, parsed, kind, owns=Project.captureWorksp
             if (Object.keys(sharedStyle).length === CUE_STYLE_KEYS.length || kind === 'ass') {
               Object.assign(trk, sharedStyle);
             }
+          }
+          if (activeLangTab && !trk.audioLanguage && !resolveSubtitleTrackMeta(trk).effectiveAudioLanguage) {
+            trk.audioLanguage = activeLangTab;
           }
           State.tracks.push(trk); syncTrackCount();
           targetTk = State.tracks.length - 1;
@@ -1878,7 +1988,7 @@ export async function importSub() {
   const ext = (fileName.split('.').pop() || '').toLowerCase();
   const kind = detectSubFormat(text, ext);
   const parsed = await _prepareSubtitleImport(text, kind,owns); if (!parsed || !owns()) return;
-  _openImportModal(`匯入字幕到哪個軌道？（已辨識為 ${kind.toUpperCase()}，${_parsedSubtitleCount(parsed)} 條）`, parsed, kind,owns);
+  _openImportModal(`匯入字幕（${kind.toUpperCase()}，${_parsedSubtitleCount(parsed)} 條）`, parsed, kind,owns);
 }
 
 export async function importDropped(f) {
@@ -1901,7 +2011,28 @@ export function _durAdjCues(scope) {
   } else if (scope === 'track') {
     return State.cues.filter(c => c.timed !== false && (c.track || 0) === State.listTrack);
   } else {
-    return State.cues.filter(c => c.timed !== false);
+    return State.cues.filter(c => c.timed !== false && !State.tracks[c.track || 0]?.locked);
+  }
+}
+
+export function prepareShiftPanelUI() {
+  const sel = $('tcShiftSel');
+  if (!sel) return;
+  const trackCount = _durAdjCues('track').length;
+  const selCount = _durAdjCues('sel').length;
+  const allCount = _durAdjCues('all').length;
+  const labels = {
+    track: `當前軌道（全部 ${trackCount} 條）`,
+    sel: `當前軌道（已選取 ${selCount} 條）`,
+    all: `所有未鎖定軌道（共 ${allCount} 條）`,
+  };
+  for (const opt of sel.options) {
+    if (labels[opt.value]) opt.textContent = labels[opt.value];
+  }
+  if (State.selectedIds.length > 1) {
+    sel.value = 'sel';
+  } else if (sel.value === 'sel' && selCount === 0 && trackCount > 0) {
+    sel.value = 'track';
   }
 }
 
@@ -1933,8 +2064,16 @@ export function applyTcShift(sign) {
     return;
   }
   const delta = sign * t;
-  const cues = _durAdjCues($('tcShiftSel').value);
-  if (!cues.length) { showToast('沒有字幕可以位移'); return; }
+  const scope = $('tcShiftSel')?.value || 'track';
+  const cues = _durAdjCues(scope);
+  if (!cues.length) {
+    if (scope === 'all' && State.cues.some(c => c.timed !== false && State.tracks[c.track || 0]?.locked)) {
+      showToast('所有含時間碼的字幕軌皆已鎖定，請先解鎖要位移的軌道');
+    } else {
+      showToast('沒有字幕可以位移');
+    }
+    return;
+  }
   if(!shiftCueTimes(cues,delta)) return;
   sortCues(); emit('render:all'); drawTimeline();
   recordHistory('時間碼位移');

@@ -12,13 +12,13 @@ on:
         required: true
         type: string
       runner:
-        description: 'macOS 建置機池（預設 macos-15；若 arm64 機池滿載可自動或手動改用 macos-15-intel 交叉封裝 arm64）'
+        description: 'macOS 建置機池（預設 macos-15-intel 即時取得機台並交叉封裝驗證 arm64；亦可手動指定 macos-15）'
         required: false
-        default: 'macos-15'
+        default: 'macos-15-intel'
         type: choice
         options:
-          - macos-15
           - macos-15-intel
+          - macos-15
           - macos-26-intel
           - xcode-27
           - macos-26
@@ -128,7 +128,7 @@ jobs:
     name: 建置並發布 macOS Apple Silicon (.dmg)
     needs: prepare
     if: ${{ needs.prepare.outputs.skip != 'true' }}
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 45
     continue-on-error: true
     outputs:
@@ -310,7 +310,7 @@ jobs:
     name: 備援機池補跑 macOS Apple Silicon (.dmg)
     needs: [prepare, build-and-upload-mac]
     if: ${{ always() && needs.prepare.outputs.skip != 'true' && needs['build-and-upload-mac'].outputs.done != 'true' && needs['build-and-upload-mac'].outputs.started != 'true' }}
-    runs-on: ${{ inputs.runner == 'macos-15-intel' && 'macos-26-intel' || 'macos-15-intel' }}
+    runs-on: ${{ (inputs.runner || 'macos-15-intel') == 'macos-15-intel' && 'macos-26-intel' || 'macos-15-intel' }}
     timeout-minutes: 45
     continue-on-error: true
     outputs:

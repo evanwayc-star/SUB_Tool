@@ -38,6 +38,7 @@ import {
   isSubtitleTrackPreviewVisible,
   parseSubtitleTrackName,
   resolveSubtitleTrackMeta,
+  visibleSubtitleTrackIndicesInTab,
 } from './subtitle-groups.js';
 import audioGroups from '../shared/audio-groups.cjs';
 
@@ -113,6 +114,16 @@ import {
 } from './scene-cut-preview.js';
 
 import { on as _onEvent } from './events.js';
+import {
+  primaryProjectAudioGroups,
+  busIndexInProject,
+  formatTrackRangeFromNumbers,
+  busRangeLabel,
+  describeSourceChannelMatch,
+  sourceGroupRangeInfo,
+  groupLayoutShortTag,
+  inferFlatSourceLaneLanguage,
+} from './timeline-audio-lane-model.js';
 import { selectClip, selectClips, clearClipSelection } from './clip-model.js';
 function syncAudioClipSelectionClasses(){
   if(!tlAtracks) return;
@@ -137,93 +148,6 @@ let _lastLangTabsSignature='';
 let _langTabsKeyboardBound=false;
 let _lastSeqTabsSignature='';
 let _seqTabsEventsBound=false;
-
-function primaryProjectAudioGroups(){
-  const streams=State.audioProject?.exportLayout?.streams;
-  if(!Array.isArray(streams)||!streams.length) return [];
-  const primaryBusKeys=new Set(
-    streams
-      .filter(s=>s && Array.isArray(s.busIds) && s.busIds.length>0 && !isDownmixLayout(s.layout))
-      .map(s=>s.busIds.map(String).join(','))
-  );
-  return streams.filter(stream=>{
-    if(!stream || !Array.isArray(stream.busIds) || !stream.busIds.length) return false;
-    if(isDownmixLayout(stream.layout)){
-      if(stream.derivedFrom) return false;
-      if(primaryBusKeys.has(stream.busIds.map(String).join(','))) return false;
-    }
-    return true;
-  });
-}
-
-function busIndexInProject(buses, busId){
-  const idx=buses.findIndex(b=>String(b?.id)===String(busId));
-  if(idx>=0) return idx;
-  const m=/^a(\d+)$/i.exec(String(busId||''));
-  return m ? Math.max(0, parseInt(m[1],10)-1) : -1;
-}
-
-function formatTrackRangeFromNumbers(prefix, nums){
-  if(!nums.length) return '';
-  const unique=[...new Set(nums)].sort((a,b)=>a-b);
-  if(unique.length===1) return `${prefix}${unique[0]}`;
-  let contiguous=true;
-  for(let i=1;i<unique.length;i++){
-    if(unique[i]!==unique[i-1]+1){ contiguous=false; break; }
-  }
-  if(contiguous) return `${prefix}${unique[0]}–${prefix}${unique.at(-1)}`;
-  if(unique.length<=3) return unique.map(n=>`${prefix}${n}`).join(',');
-  return `${prefix}${unique[0]},${prefix}${unique[1]}…(${unique.length})`;
-}
-
-function busRangeLabel(buses, busIds){
-  const nums=(Array.isArray(busIds)?busIds:[])
-    .map(id=>busIndexInProject(buses, id))
-    .filter(idx=>idx>=0)
-    .map(idx=>idx+1);
-  return formatTrackRangeFromNumbers('A', nums);
-}
-
-function describeSourceChannelMatch(sourceId, match){
-  if(!match) return null;
-  const routes=State.audioProject?.sourceMaps?.[sourceId]?.channels;
-  const idx=Array.isArray(routes)
-    ? routes.findIndex(r=>Number(r.sourceStream)===match.sourceStream && Number(r.sourceChannel)===match.sourceChannel)
-    : -1;
-  const flatNum=idx>=0
-    ? idx+1
-    : (match.sourceStream>0 && match.sourceChannel===0 ? match.sourceStream+1 : match.sourceChannel+1);
-  return {
-    flatNum,
-    badge:`來源 Ch ${flatNum}`,
-    tooltip:`對應影片母素材第 ${flatNum} 聲道（Stream ${match.sourceStream+1} · Ch ${match.sourceChannel+1}），點擊開啟素材音訊配線`,
-  };
-}
-
-function sourceGroupRangeInfo(sg, sourceMap, buses){
-  const routes=Array.isArray(sourceMap?.channels)?sourceMap.channels:[];
-  const chNums=[];
-  const mappedBusIds=[];
-  const seenBus=new Set();
-  for(const ch of (sg.channels||[])){
-    const idx=routes.findIndex(r=>Number(r.sourceStream)===ch.sourceStream && Number(r.sourceChannel)===ch.sourceChannel);
-    if(idx>=0){
-      chNums.push(idx+1);
-      const r=routes[idx];
-      if(r.enabled!==false && Array.isArray(r.busIds)){
-        for(const bid of r.busIds){
-          const key=String(bid);
-          if(!seenBus.has(key)){ seenBus.add(key); mappedBusIds.push(key); }
-        }
-      }
-    }
-  }
-  const chRange=chNums.length
-    ? formatSourceChannelRangeLabel(chNums)
-    : `${(sg.channels||[]).length}ch`;
-  const busRange=busRangeLabel(buses, mappedBusIds);
-  return { chRange, busRange, mappedBusIds };
-}
 
 function entryChannelsForBusSet(entry, busIdSet){
   const sourceId=clipAudioSourceId(entry?.source);
@@ -263,65 +187,6 @@ function hasOverlappingDistinctSources(groupEntries){
     }
   }
   return false;
-}
-
-function groupLayoutShortTag(layout, count){
-  if(layout==='5.1'||layout==='stereoFrom51') return '5.1';
-  if(layout==='7.1'||layout==='stereoFrom71'||layout==='surround51From71') return '7.1';
-  if(layout==='2.1'||layout==='stereoFrom21') return '2.1';
-  if(layout==='stereo'||layout==='stereoLtRt') return '2.0';
-  if(layout==='mono') return '1.0';
-  return `${count}ch`;
-}
-
-function inferFlatSourceLaneLanguage(lane, sourceMap){
-  const hasExplicitGroups = Array.isArray(sourceMap?.groups) && sourceMap.groups.length > 0;
-  if(hasExplicitGroups){
-    const savedGroups = inferSourceGroupsFromMap(sourceMap, { allowFilename: false });
-    const enabledGroups = savedGroups.filter(sg => sg.enabled !== false);
-    const voiceGroup = enabledGroups.find(sg => {
-      const m = audioLanguageGroupMeta(sg.language, sg.role);
-      return Boolean(m.language && !m.isMe);
-    });
-    if(voiceGroup) return voiceGroup.language;
-    if(enabledGroups.length && enabledGroups.every(sg => audioLanguageGroupMeta(sg.language, sg.role).isMe)){
-      return 'zxx';
-    }
-    return '';
-  }
-  const routedBusIds = new Set(
-    (sourceMap?.channels || [])
-      .filter(r => r && r.enabled !== false && Array.isArray(r.busIds))
-      .flatMap(r => r.busIds.map(String))
-  );
-  if(routedBusIds.size){
-    const otherUsedBusIds = new Set();
-    const ownSourceId = lane?.sourceId ? String(lane.sourceId) : '';
-    for(const [otherId, otherMap] of Object.entries(State.audioProject?.sourceMaps || {})){
-      if(ownSourceId && String(otherId) === ownSourceId) continue;
-      if(!ownSourceId && otherMap === sourceMap) continue;
-      for(const r of otherMap?.channels || []){
-        if(r?.enabled === false) continue;
-        for(const bid of r?.busIds || []) otherUsedBusIds.add(String(bid));
-      }
-    }
-    const streams = State.audioProject?.exportLayout?.streams || [];
-    const ownerStreams = streams.filter(s =>
-      !s?.derivedFrom
-      && Array.isArray(s?.busIds) && s.busIds.length > 0
-      && s.busIds.some(bid => routedBusIds.has(String(bid)))
-      && !s.busIds.some(bid => otherUsedBusIds.has(String(bid)))
-    );
-    const voiceStream = ownerStreams.find(s => {
-      const m = audioLanguageGroupMeta(s.language, s.role);
-      return Boolean(m.language && !m.isMe);
-    });
-    if(voiceStream) return normalizeAudioLanguage(voiceStream.language);
-    if(ownerStreams.length && ownerStreams.every(s => audioLanguageGroupMeta(s.language, s.role).isMe)){
-      return 'zxx';
-    }
-  }
-  return '';
 }
 
 function summarizeSourceLaneRouting(lane, sourceMap, buses){
@@ -739,7 +604,6 @@ function openSubtitleTrackLanguagePicker(meta){
         <label for="subTrackAudLangCustom">其他發音語言（自行標注）</label>
         <input id="subTrackAudLangCustom" type="text" value="${escapeHTML(curAudioLang&&!isPresetAudioLang?(audioLanguageLabel(curAudioLang)||curAudioLang):'')}" placeholder="例：日語、韓語、臺語、法語">
       </div>
-      <p class="dlg-hint">命名如 <code>CH_國語_對白01</code>、<code>CH_英語_字卡01</code>、<code>EN_英語_歌詞01</code> 會自動歸組並辨識發音語言；亦可於此手動指定。</p>
     </div>`,
     [
       {label:'儲存',primary:true,enterDefault:true,act:()=>{
@@ -1362,12 +1226,10 @@ function syncTimelineLanguageTabsBar(precomputedTopItems = null){
 
   if(hint){
     if(!currentTab){
-      hint.textContent = seqs.length > 1
-        ? `${activeSeqName} · 全部語言（右鍵序列或語言可複製抽出為獨立序列）`
-        : '點選語言可同步篩選軌道與監聽；右鍵序列可複製或依語言抽出獨立序列';
+      hint.textContent = seqs.length > 1 ? `${activeSeqName} · 全部語言` : '';
     }else{
       const activeLang = languages.find(l => l.code === currentTab);
-      hint.textContent = `${activeSeqName} · ${activeLang?.label || currentTab}序列`;
+      hint.textContent = `${activeSeqName} · ${activeLang?.label || currentTab}`;
     }
   }
 }
@@ -4001,6 +3863,23 @@ function renderCueBlocks(opts){
     }
     return hasOverride ? `✱ ${base}` : base;
   };
+  const hasOwnStyleProps = style => {
+    if (!style || typeof style !== 'object') return false;
+    for (const k in style) {
+      if (Object.hasOwn(style, k)) return true;
+    }
+    return false;
+  };
+  const trackEffCache = new Map();
+  const trackBaseLabelCache = new Map();
+  const getTrackEff = tk => {
+    let eff = trackEffCache.get(tk);
+    if (!eff) {
+      eff = effStyle(null, State.tracks[tk] || null);
+      trackEffCache.set(tk, eff);
+    }
+    return eff;
+  };
 
   for(const c of State.cues){
     const tk = c.track || 0;
@@ -4008,12 +3887,22 @@ function renderCueBlocks(opts){
     trackIndices.set(tk, idx + 1);
     const cueIndex = idx + 1;
 
-    const hasStyle = !!(c.style && Object.keys(c.style).length > 0);
-    const eff = effStyle(c, State.tracks[tk] || null);
-    const styleLabel = resolveCueStyleLabel(eff, hasStyle);
-
-    if(c.timed === false) continue;
-    if(c.end < t0 || c.start > t1) continue;
+    const hasStyle = hasOwnStyleProps(c.style);
+    let eff;
+    let styleLabel;
+    if (!hasStyle) {
+      styleLabel = trackBaseLabelCache.get(tk);
+      if (styleLabel === undefined) {
+        styleLabel = resolveCueStyleLabel(getTrackEff(tk), false);
+        trackBaseLabelCache.set(tk, styleLabel);
+      }
+      if (c.timed === false || c.end < t0 || c.start > t1) continue;
+      eff = getTrackEff(tk);
+    } else {
+      eff = effStyle(c, State.tracks[tk] || null);
+      styleLabel = resolveCueStyleLabel(eff, true);
+      if (c.timed === false || c.end < t0 || c.start > t1) continue;
+    }
 
     const rawColor = typeof eff.color === 'string' ? eff.color.trim() : '';
     const styleColor = rawColor && rawColor.toLowerCase() !== '#ffffff' && rawColor.toLowerCase() !== '#fff' ? rawColor : '';
@@ -5287,18 +5176,39 @@ window.addEventListener('keydown', _syncClipRippleShift);
 window.addEventListener('keyup', _syncClipRippleShift);
 }
 
-/* 滾輪縮放（Ctrl）/ 平移 / 逐格 */
+/* 滾輪縮放（Ctrl，以游標所在時間點為錨點）/ 平移 / 軌道溢出垂直捲動 / 逐格 */
 tlScroll?.addEventListener?.('wheel',e=>{
   if(e.ctrlKey||e.metaKey){
     e.preventDefault();
     const factor = Math.pow(2, -e.deltaY / 500);
-    setZoom(State.pxPerSec * factor);
+    const rect = tlScroll.getBoundingClientRect?.();
+    const hasCursorAnchor = Boolean(rect && rect.width > 0 && Number.isFinite(e.clientX) && e.clientX >= rect.left && e.clientX <= rect.right);
+    if(hasCursorAnchor){
+      const mouseOffsetX = e.clientX - rect.left;
+      const anchorTime = Math.max(0, (tlScroll.scrollLeft + mouseOffsetX) / Math.max(0.1, State.pxPerSec));
+      const nextPx = clamp(State.pxPerSec * factor, 0.1, 4000);
+      setFirstLoad(false);
+      State.pxPerSec = nextPx;
+      const zb = $('zoomBar'); if (zb) zb.value = nextPx;
+      layoutTimeline();
+      tlScroll.scrollLeft = clamp(anchorTime * State.pxPerSec - mouseOffsetX, 0, Math.max(0, tlTotal() * State.pxPerSec - viewportW()));
+      State.viewStart = tlScroll.scrollLeft / State.pxPerSec;
+      drawTimeline();
+    } else {
+      setZoom(State.pxPerSec * factor);
+    }
   } else if(e.shiftKey) {
     e.preventDefault();
     tlScroll.scrollLeft += (e.deltaY || e.deltaX);
   } else if(Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
     // 原生觸控板水平滑動，讓瀏覽器自然處理平移
   } else {
+    const scrollLane = e.target?.closest?.('#tlAtracks, #tlTracks');
+    if (scrollLane && scrollLane.scrollHeight > scrollLane.clientHeight + 1) {
+      const canScrollUp = e.deltaY < 0 && scrollLane.scrollTop > 0;
+      const canScrollDown = e.deltaY > 0 && scrollLane.scrollTop + scrollLane.clientHeight < scrollLane.scrollHeight - 1;
+      if (canScrollUp || canScrollDown) return;
+    }
     e.preventDefault();
     const frames = e.deltaY > 0 ? 1 : -1;
     nudge(frames / (State.fps || 30));
@@ -5358,7 +5268,14 @@ export function removeTrack(i,expectedTrack=State.tracks[i]){
     State.cues=State.cues.filter(c=>(c.track||0)!==i);
     State.cues.forEach(c=>{ if((c.track||0)>i)c.track=(c.track||0)-1; });
     State.tracks.splice(i,1); syncTrackCount();
-    if(State.listTrack===i)State.listTrack=-1; else if(State.listTrack>i)State.listTrack--;
+    if(State.tracks.length===0){
+      State.listTrack=-1;
+    }else if(State.listTrack===i){
+      const tabVisible=State.timelineLangTab ? visibleSubtitleTrackIndicesInTab(State.tracks, State.timelineLangTab) : [];
+      State.listTrack=tabVisible.length ? tabVisible[0] : Math.min(i, State.tracks.length-1);
+    }else if(State.listTrack>i){
+      State.listTrack--;
+    }
     if(!State.cues.some(c=>c.id===State.selectedId)) State.activeEdge='start';
     pruneSelection();
     emit('render:listTrackSel'); emit('render:all'); drawTimeline(); recordHistory('刪除軌道');
@@ -5392,7 +5309,7 @@ export function moveSelectedToNewTrack(name, explicitCues=null){
   const inheritedOpts=(!parsedName.audioLanguage && !parsedName.subtitleLanguage && activeTabLang)
     ? { audioLanguage: activeTabLang }
     : {};
-  const created=newTrack(trackName, inheritedOpts);
+  const created=newTrack(trackName, '', inheritedOpts);
   State.tracks.push(created);
   syncTrackCount();
   const targetTk=State.tracks.length-1;

@@ -91,7 +91,8 @@ const dictionaries = new Map();
 
 function getSession(model) {
   if (!ort) {
-    ort = require('onnxruntime-web');
+    ort = require(workerData.ortNodePath || 'onnxruntime-web');
+    if (workerData.wasmDirUrl) ort.env.wasm.wasmPaths = workerData.wasmDirUrl;
     ort.env.wasm.numThreads = 1;
     ort.env.logLevel = 'error';
   }
@@ -726,7 +727,8 @@ function createLocalVisionGpuEngine({
 
   function ensureCpuWorker() {
     if (cpuWorker) return cpuWorker;
-    const unpackedElectronDir = resolveUnpackedPath(__dirname);
+    const ortNodePath = resolveUnpackedPath(require.resolve('onnxruntime-web', { paths: [__dirname] }));
+    const wasmDirUrl = pathToFileURL(path.dirname(ortNodePath) + path.sep).href;
     const worker = new Worker(CPU_WORKER_SOURCE, {
       eval: true,
       workerData: {
@@ -734,6 +736,8 @@ function createLocalVisionGpuEngine({
         serverPaddleDir: resolveServerPaddleDir(serverPaddleDir),
         paddleJsPath: resolveUnpackedPath(require.resolve('./frame-text-paddle.js')),
         opencvJsPath: resolveUnpackedPath(require.resolve('./vision-opencv-ops.js')),
+        ortNodePath,
+        wasmDirUrl,
       },
     });
     worker.on('message', payload => {

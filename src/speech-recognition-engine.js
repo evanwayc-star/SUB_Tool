@@ -2057,22 +2057,46 @@ async function transcribeAudioSegments({
         throw new Error(`雲端語音辨識分段仍超過安全上傳大小（${wavBlob.size} bytes）`);
       }
       const chunkBlob = isEditorSpeechTask(taskMode) ? wavBlob : await compressWhisperUploadForDesktop(wavBlob, signal);
-      const localTimes = provider === 'openai' && openaiTiming === 'local';
-      const timing = localTimes ? await transcribeWithBuiltinModel({ taskMode:'align',
+      let localTimes = provider === 'openai' && openaiTiming === 'local';
+      let timing = localTimes ? await transcribeWithBuiltinModel({ taskMode:'align',
         audioFloat32:extractClipFloat32Mono16k(audioBuffer, chunk.start, chunk.end), language, signal, onProgress }) : null;
       throwIfRecognitionAborted(signal);
-      const result = await callWhisperApi({
-        audioBlob: chunkBlob,
-        provider,
-        apiKey,
-        taskMode,
-        audioDuration: chunk.end - chunk.start,
-        projectTerms, openaiTiming,
-        language,
-        prompt,
-        temperature,
-        signal
-      });
+      let result;
+      try {
+        result = await callWhisperApi({
+          audioBlob: chunkBlob,
+          provider,
+          apiKey,
+          taskMode,
+          audioDuration: chunk.end - chunk.start,
+          projectTerms, openaiTiming: localTimes ? 'local' : openaiTiming,
+          language,
+          prompt,
+          temperature,
+          signal
+        });
+      } catch (err) {
+        const msg = String(err?.message || '');
+        const canFallbackLocal = provider === 'openai' && !localTimes && /model_not_found|does not exist|deprecated|not supported|invalid model/i.test(msg);
+        if (!canFallbackLocal) throw err;
+        localTimes = true;
+        onProgress?.({ status: 'transcribing', indeterminate: true, message: '供應商時間模型不可用，自動改用 GPT 原文＋本機 Whisper 對時…' });
+        timing = await transcribeWithBuiltinModel({ taskMode:'align',
+          audioFloat32:extractClipFloat32Mono16k(audioBuffer, chunk.start, chunk.end), language, signal, onProgress });
+        throwIfRecognitionAborted(signal);
+        result = await callWhisperApi({
+          audioBlob: chunkBlob,
+          provider,
+          apiKey,
+          taskMode,
+          audioDuration: chunk.end - chunk.start,
+          projectTerms, openaiTiming: 'local',
+          language,
+          prompt,
+          temperature,
+          signal
+        });
+      }
       throwIfRecognitionAborted(signal);
       if (localTimes) {
         result.segments = await timeCloudTranscript(result.text, timing?.segments || [], signal);

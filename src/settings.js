@@ -74,7 +74,8 @@ const actionCategories = [
   {
     name: '文字編輯',
     actions: {
-      // 編輯中的 Enter（確認離開）為 contenteditable 內建行為，不在 keymap；開啟編輯＝雙擊列表列
+      // 編輯中的 Enter（確認離開）為 contenteditable 內建行為，不在 keymap；開啟編輯亦可雙擊列表列
+      'edit_selected_cue': '進入選取字幕文字編輯',
       'newline': '換行',
       'split_cue': '切分字幕',
     }
@@ -359,7 +360,6 @@ export function showSettingsModal() {
           `</label>`
         )).join('')}
       </div>
-      <p id="settingsKeyboardHelp" class="settings-keyboard-help">點擊欄位後按下按鍵、轉動旋鈕／滾輪（含水平滾輪、滑鼠中／側鍵、MIDI 旋鈕）即可錄製 · Delete／Backspace 清除 · Esc 結束 · 「固定」不可修改</p>
       <div id="settingsMidiStatus" class="settings-midi-status" role="status" aria-live="polite" hidden></div>
       <div id="settingsRestoreNotice" class="settings-restore-notice" role="status" aria-live="polite" hidden>
         <span>已將草稿重設為預設快捷鍵（按「儲存」才生效）。</span>

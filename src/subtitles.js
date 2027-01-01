@@ -18,8 +18,9 @@ import { getSubtitleDictionaryMatcher } from './subtitle-dictionary-dialog.js';
 import { secToEncore, snapTimeToFrame } from './time.js';
 import { Media } from './media.js';
 import { requestPointerSeek } from './timeline-interaction-engine.js';
-import { renderCueBlocks, drawTimeline, updatePlayhead, refreshTrackGutterActive } from './timeline-renderer.js';
+import { renderCueBlocks, drawTimeline, updatePlayhead, refreshTrackGutterActive, selectTimelineLanguageTab } from './timeline-renderer.js';
 import { emit } from './events.js';
+import { getActiveTimelineSceneCutTimes, hasDetectedSceneCuts } from './scene-cuts.js';
 import { parseTimecodeInput, setupTimecodeInput } from './tcparse.js';
 import { Project, ensureProjectSaved } from './project.js';
 import { showToast, openModal, closeModal, setStatus } from './ui.js';
@@ -52,7 +53,11 @@ import {
 } from './subtitle-model.js';
 
 // Search imports
-import { searchSelectAll, searchMatchRanges, txtHTML, isSearchHit, getSearchCountText, searchUpdate as _searchUpdate, searchNav as _searchNav, searchReplace as _searchReplace } from './subtitle-search.js';
+import {
+  searchSelectAll, searchMatchRanges, txtHTML, isSearchHit, getSearchCountText, getSearchStats,
+  getSearchOptions, setSearchOptions, toggleSearchAllTracks, toggleSearchCaseSensitive,
+  searchUpdate as _searchUpdate, searchNav as _searchNav, searchReplace as _searchReplace,
+} from './subtitle-search.js';
 
 const _presetNameCache = new Map();
 const _customCodeMap = new Map();
@@ -239,7 +244,7 @@ function cancelSwapMode(){
 }
 
 const inlineTimeEditors=new Map();
-function openInlineTimeEdit(el, curSec, onCommit, {isCurrent=()=>true,onStale=()=>{},cue=null}={}){
+function openInlineTimeEdit(el, curSec, onCommit, {isCurrent=()=>true,onStale=()=>{},cue=null,onTab=null}={}){
   if(el.querySelector('input')) return;
   const origText = el.textContent;
   const inp = document.createElement('input');
@@ -294,6 +299,11 @@ function openInlineTimeEdit(el, curSec, onCommit, {isCurrent=()=>true,onStale=()
   inp.addEventListener('keydown', e=>{ e.stopPropagation();
     if(e.key==='Enter'){ e.preventDefault(); fin(true); }
     else if(e.key==='Escape'){ e.preventDefault(); fin(false); }
+    else if(e.key==='Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && typeof onTab==='function'){
+      e.preventDefault();
+      fin(true);
+      onTab(e.shiftKey ? -1 : 1);
+    }
   });
   inp.addEventListener('blur', ()=>fin(true));
   inp.addEventListener('mousedown', e=>e.stopPropagation());
@@ -424,16 +434,27 @@ function renderCheckPanel(){
   const containsRaw=($('cpContainsInput')||{}).value||'';
   const previousContains=_checkContains;
   _checkContains=containsRaw.split('||').filter(s=>s.length>0);
+  const cpsEl=$('cpCpsInput');
+  const checkCpsLimit=cpsEl ? (parseFloat(cpsEl.value)||0) : 15;
 
+  const activeCutTimes = panelOpen && hasDetectedSceneCuts() ? getActiveTimelineSceneCutTimes() : [];
   const report = analyzeSubtitles(list, {
     checkLenLimit: _checkLenLimit,
     checkContains: _checkContains,
-    dictionaryMatcher: getSubtitleDictionaryMatcher(),
+    checkCpsLimit: panelOpen ? checkCpsLimit : 0,
+    dictionaryMatcher: panelOpen ? getSubtitleDictionaryMatcher() : null,
+    badgeOnly: !panelOpen,
+    fps: State.fps,
+    dropFrame: State.dropFrame,
+    cutTimes: activeCutTimes,
   });
   const {
     overlapNums, multiNums, twoNums, blankNums, bNums, iNums, uNums, fontNums, posNums, trimNums,
     doubleSpaceNums = [], bracketSymbolNums = [], bracketSpaceNums = [],
-    overLenNums, containsNums, dictionaryIssues, noTimeNums, consecutiveIdenticalRanges=[],
+    overLenNums, containsNums, dictionaryIssues, noTimeNums,
+    shortDurNums = [], shortDurIssues = [], highCpsNums = [], highCpsIssues = [],
+    flashGapNums = [], flashGapIssues = [],
+    consecutiveIdenticalRanges=[],
   } = report;
   if(checkBadge){
     const issueSet=new Set([
@@ -477,6 +498,17 @@ function renderCheckPanel(){
     const detail=escapeHTML(matches.join('、').replace(/[\p{Cf}\p{Cc}]/gu,ch=>`U+${ch.codePointAt(0).toString(16).toUpperCase().padStart(4,'0')}`));
     return `<button type="button" class="cp-num" data-idx="${num}" aria-label="前往第 ${num} 句字幕，含 ${detail}" title="${detail}">${num}</button>`;
   }).join(' ');
+  const shortDurMarkup=shortDurIssues.length
+    ? shortDurIssues.map(({num,duration})=>`<button type="button" class="cp-num" data-idx="${num}" title="顯示時長：${duration.toFixed(2)} 秒" aria-label="前往第 ${num} 句字幕（時長 ${duration.toFixed(2)} 秒）">${num}</button>`).join(' ')
+    : '無';
+  const highCpsMarkup=!checkCpsLimit
+    ? '未設定'
+    : highCpsIssues.length
+      ? highCpsIssues.map(({num,cps,chars,duration})=>`<button type="button" class="cp-num" data-idx="${num}" title="語速：${cps.toFixed(1)} 字/秒（${chars} 字 / ${duration.toFixed(2)} 秒）" aria-label="前往第 ${num} 句字幕（${cps.toFixed(1)} 字/秒）">${num}</button>`).join(' ')
+      : '無';
+  const flashGapMarkup = flashGapIssues.length
+    ? flashGapIssues.map(({num,nextNum,gapFrames})=>`<button type="button" class="cp-num" data-idx="${num}" title="與第 ${nextNum} 句僅隔 ${gapFrames} 格（易產生畫面閃爍）" aria-label="前往第 ${num} 句字幕（與第 ${nextNum} 句僅隔 ${gapFrames} 格）">${num}</button>`).join(' ')
+    : '無';
   setCheckResult('cpNoTime',mkNums(noTimeNums));
   setCheckResult('cpOverlap',mkNums(overlapNums));
   setCheckResult('cpMulti',mkNums(multiNums));
@@ -486,6 +518,9 @@ function renderCheckPanel(){
   setCheckResult('cpBracketSpace',mkPatternNums(bracketSpaceNums,BRACKET_SPACE_PATTERNS));
   setCheckResult('cpTwo',mkNums(twoNums));
   setCheckResult('cpBlank',mkNums(blankNums));
+  setCheckResult('cpShortDur',shortDurMarkup);
+  setCheckResult('cpHighCps',highCpsMarkup);
+  setCheckResult('cpFlashGap',flashGapMarkup);
   setCheckResult('cpConsecutiveIdentical',mkConsecutiveIdenticalNums(consecutiveIdenticalRanges));
   setCheckResult('cpSrtB',mkNums(bNums));
   setCheckResult('cpSrtI',mkNums(iNums));
@@ -516,6 +551,14 @@ function renderCheckPanel(){
   const locked=!!State.tracks[State.listTrack]?.locked;
   const trimButton=panel.querySelector('[data-act="trim-track"]');
   if(trimButton)trimButton.disabled=locked||!trimNums.length;
+  const fixOverlapsBtn=panel.querySelector('[data-act="fix-overlaps"]');
+  if(fixOverlapsBtn)fixOverlapsBtn.disabled=locked||!overlapNums.length;
+  const fixDoubleSpacesBtn=panel.querySelector('[data-act="fix-double-spaces"]');
+  if(fixDoubleSpacesBtn)fixDoubleSpacesBtn.disabled=locked||!doubleSpaceNums.length;
+  const fixBracketSpacesBtn=panel.querySelector('[data-act="fix-bracket-spaces"]');
+  if(fixBracketSpacesBtn)fixBracketSpacesBtn.disabled=locked||!bracketSpaceNums.length;
+  const fixFlashGapsBtn=panel.querySelector('[data-act="fix-flash-gaps"]');
+  if(fixFlashGapsBtn)fixFlashGapsBtn.disabled=locked||!flashGapNums.length;
   const dictionaryNums=dictionaryIssues.map(item=>item.num);
   const consecutiveIdenticalAllNums=[...new Set(report.consecutiveIdenticalNums||[])];
   const selectAllGroups={
@@ -530,6 +573,9 @@ function renderCheckPanel(){
     cpDictionary:{label:'含字庫文字',nums:dictionaryNums},
     cpBlank:{label:'空白字幕',nums:blankNums},
     cpTwo:{label:'字幕 2 行',nums:twoNums},
+    cpShortDur:{label:'過短字幕',nums:shortDurNums},
+    cpHighCps:{label:'語速過快',nums:checkCpsLimit?highCpsNums:[]},
+    cpFlashGap:{label:'極短間隙',nums:flashGapNums},
     cpConsecutiveIdentical:{label:'連續相同',nums:consecutiveIdenticalAllNums},
     cpSrtB:{label:'粗體 <b>',nums:bNums},
     cpSrtI:{label:'斜體 <i>',nums:iNums},
@@ -892,6 +938,9 @@ function selectCue(id,opts){
   const c=State.cues.find(x=>x.id===id);
   if(c && !opts.additive && !opts.range){
     const tk=c.track||0;
+    if(State.timelineLangTab && !visibleSubtitleTrackIndicesInTab(State.tracks, State.timelineLangTab).includes(tk)){
+      selectTimelineLanguageTab('', { announce: false });
+    }
     if(tk!==State.listTrack){ State.listTrack=tk; emit('render:listTrackSel'); renderSubList(); refreshTrackGutterActive(); }
   }
   refreshSelectionUI(opts);
@@ -979,6 +1028,21 @@ function bindSubtitleJumpInput(input = $('subJumpInput')){
   input.addEventListener('blur',()=>{
     input.classList.remove('out-of-range');
   });
+  input.addEventListener('wheel',e=>{
+    if(!(e.deltaY || e.deltaX)) return;
+    e.preventDefault();
+    const allList=State.cues.filter(c=>(c.track||0)===State.listTrack);
+    if(!allList.length) return;
+    const step=e.shiftKey ? 5 : 1;
+    const delta=(e.deltaY || e.deltaX) < 0 ? step : -step;
+    const curParsed=Number.parseInt(String(input.value||'').trim(),10);
+    const activeIdx=State.selectedId ? allList.findIndex(c=>c.id===State.selectedId)+1 : 0;
+    const base=Number.isInteger(curParsed) && curParsed>=1 ? curParsed : (activeIdx || 1);
+    const nextIdx=Math.max(1,Math.min(allList.length,base+delta));
+    input.value=String(nextIdx);
+    input.classList.remove('out-of-range');
+    jumpToSubtitleNumber(nextIdx, { clampOutOfRange:true });
+  },{ passive:false });
 }
 
 function requestTimeEdit(cue,operation,value){
@@ -1264,6 +1328,7 @@ sublist?.addEventListener?.('mousedown', e => {
   }
   const txtEl = row.querySelector('.txt');
   if (txtEl && txtEl.contentEditable === 'true' && (e.target === txtEl || txtEl.contains(e.target))) return;
+  if (e.shiftKey) e.preventDefault();
   if (document.activeElement === txtEl) txtEl.blur();
   const _noMod = !(e.ctrlKey || e.metaKey || e.shiftKey);
   const _alreadySel = _noMod && State.selectedId === c.id && State.selectedIds.length === 1;
@@ -1271,6 +1336,103 @@ sublist?.addEventListener?.('mousedown', e => {
   const _ptInside = _alreadySel && c.timed !== false && _pt >= c.start && _pt <= c.end;
   selectCue(c.id, { additive: e.ctrlKey || e.metaKey, range: e.shiftKey, seek: _noMod && !_ptInside, pointer: true, alignPlayhead: _noMod });
 });
+
+async function openInlineCueTextEditor(c) {
+  if (!c) return false;
+  const track = State.tracks[c.track || 0];
+  if (cueTrackLocked(c, '編輯字幕')) return false;
+  await ensureProjectSaved();
+  if (State.cues.find(item => item.id === c.id) !== c || State.tracks[c.track || 0] !== track || cueTrackLocked(c, '編輯字幕')) return false;
+  let row = subtitleRow(c.id);
+  if (!row || !row.isConnected) {
+    selectCue(c.id, { seek: false, alignPlayhead: false });
+    row = subtitleRow(c.id);
+  }
+  if (!row || !row.isConnected) return false;
+  const t = row.querySelector('.txt');
+  if (!t) return false;
+  endTextEditor(t, true);
+  t.dataset.orig = c.text || '';
+  t.innerHTML = escapeHTML(c.text || '').replace(/\n/g, '<br>');
+  t.contentEditable = 'true';
+  t.focus();
+  if (!beginTextEditor(t, c)) return false;
+  try {
+    const r = document.createRange(), s = window.getSelection();
+    r.selectNodeContents(t);
+    r.collapse(false);
+    s.removeAllRanges();
+    s.addRange(r);
+  } catch (_) {}
+  return true;
+}
+
+function editSelectedCueText() {
+  const id = State.selectedId || (State.selectedIds && State.selectedIds[0]) || null;
+  if (!id) return false;
+  const c = State.cues.find(x => x.id === id);
+  if (!c) return false;
+  if (cueTrackLocked(c, '編輯字幕')) return true;
+  selectCue(c.id, { seek: false, alignPlayhead: false });
+  void openInlineCueTextEditor(c);
+  return true;
+}
+
+async function startCueInlineTimeEdit(c, field) {
+  if (!c) return false;
+  const track = State.tracks[c.track || 0];
+  if (cueTrackLocked(c, '編輯字幕時間')) return false;
+  const row = subtitleRow(c.id);
+  if (!row) return false;
+  const el = row.querySelector(field === 'tin' ? '.tin' : '.tout');
+  if (!el) return false;
+  const isCurrent = captureInlineTimeEdit(c, track, row);
+  await ensureProjectSaved();
+  if (!isCurrent()) return false;
+  const options = {
+    cue: c,
+    isCurrent,
+    onStale: commit => {
+      if (row.isConnected && State.cues.find(item => item.id === c.id) === c) {
+        if (commit && State.tracks[c.track || 0] === track) {
+          cueTrackLocked(c, field === 'tin' ? '修改字幕起點' : '修改字幕終點');
+        }
+        renderSubRow(c.id);
+      }
+    },
+    onTab: dir => {
+      if ($('modalBg')?.classList.contains('show') || document.querySelector('dialog[open]')) return;
+      if (State.cues.find(item => item.id === c.id) !== c || State.tracks[c.track || 0] !== track || track?.locked) return;
+      if (field === 'tin' && dir > 0) {
+        void startCueInlineTimeEdit(c, 'tout');
+        return;
+      }
+      if (field === 'tout' && dir < 0) {
+        void startCueInlineTimeEdit(c, 'tin');
+        return;
+      }
+      const list = State.cues.filter(item => (item.track || 0) === (c.track || 0));
+      const idx = list.indexOf(c);
+      if (idx < 0) return;
+      const neighbor = list[idx + dir];
+      if (!neighbor) return;
+      selectCue(neighbor.id, { seek: false, alignPlayhead: false });
+      const nextRow = subtitleRow(neighbor.id);
+      nextRow?.scrollIntoView?.({ block: 'nearest' });
+      void startCueInlineTimeEdit(neighbor, dir > 0 ? 'tin' : 'tout');
+    },
+  };
+  if (field === 'tin') {
+    openInlineTimeEdit(el, c.start || 0, t => {
+      if (State.cues.find(item => item.id === c.id) === c && State.tracks[c.track || 0] === track) requestTimeEdit(c, 'start', t);
+    }, options);
+  } else {
+    openInlineTimeEdit(el, c.end || 0, t => {
+      if (State.cues.find(item => item.id === c.id) === c && State.tracks[c.track || 0] === track) requestTimeEdit(c, 'end', t);
+    }, options);
+  }
+  return true;
+}
 
 sublist?.addEventListener?.('dblclick', async e => {
   if (e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -1282,26 +1444,7 @@ sublist?.addEventListener?.('dblclick', async e => {
     if (!row) return;
     const c = State.cues.find(x => x.id === row.dataset.id);
     if (!c) return;
-    const track=State.tracks[c.track||0];
-    if(cueTrackLocked(c,'編輯字幕時間')) return;
-    const isCurrent=captureInlineTimeEdit(c,track,row);
-    await ensureProjectSaved();
-    if(!isCurrent()) return;
-    const options={cue:c,isCurrent,onStale:commit=>{
-      if(row.isConnected && State.cues.find(item=>item.id===c.id)===c){
-        if(commit && State.tracks[c.track||0]===track) cueTrackLocked(c,tin?'修改字幕起點':'修改字幕終點');
-        renderSubRow(c.id);
-      }
-    }};
-    if (tin) {
-      openInlineTimeEdit(tin, c.start || 0, t => {
-        if(State.cues.find(item=>item.id===c.id)===c && State.tracks[c.track||0]===track) requestTimeEdit(c,'start',t);
-      },options);
-    } else {
-      openInlineTimeEdit(tout, c.end || 0, t => {
-        if(State.cues.find(item=>item.id===c.id)===c && State.tracks[c.track||0]===track) requestTimeEdit(c,'end',t);
-      },options);
-    }
+    await startCueInlineTimeEdit(c, tin ? 'tin' : 'tout');
     return;
   }
   const row = e.target.closest('.sub-row');
@@ -1310,18 +1453,8 @@ sublist?.addEventListener?.('dblclick', async e => {
   if (existingTxt?.contentEditable === 'true' && (e.target === existingTxt || existingTxt.contains(e.target))) return;
   const c = State.cues.find(x => x.id === row.dataset.id);
   if (!c) return;
-  const track=State.tracks[c.track||0];
   e.preventDefault();
-  if(cueTrackLocked(c,'編輯字幕')) return;
-  await ensureProjectSaved();
-  if(!row.isConnected || State.cues.find(item=>item.id===c.id)!==c || State.tracks[c.track||0]!==track || cueTrackLocked(c,'編輯字幕')) return;
-  const t = row.querySelector('.txt');
-  endTextEditor(t,true);
-  t.dataset.orig = c.text || '';
-  t.innerHTML = escapeHTML(c.text || '').replace(/\n/g, '<br>');
-  t.contentEditable = 'true'; t.focus();
-  beginTextEditor(t,c);
-  try { const r = document.createRange(), s = window.getSelection(); r.selectNodeContents(t); r.collapse(false); s.removeAllRanges(); s.addRange(r); } catch (_) {}
+  await openInlineCueTextEditor(c);
 });
 
 sublist?.addEventListener?.('contextmenu', e => {
@@ -1394,6 +1527,29 @@ sublist?.addEventListener?.('focusout', e => {
   if(currentTxt&&currentTxt.contentEditable!=='true') currentTxt.innerHTML=_txtInner(c.text);
 });
 
+sublist?.addEventListener?.('paste', e => {
+  const txt = e.target.closest?.('.txt');
+  if (!txt || txt.contentEditable !== 'true') return;
+  const plain = e.clipboardData?.getData?.('text/plain');
+  if (typeof plain !== 'string') return;
+  e.preventDefault();
+  const normalized = plain.replace(/\r\n?/g, '\n');
+  const sel = window.getSelection();
+  if (sel?.rangeCount) {
+    const range = sel.getRangeAt(0);
+    range.deleteContents();
+    const textNode = document.createTextNode(normalized);
+    range.insertNode(textNode);
+    range.setStartAfter(textNode);
+    range.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(range);
+  } else {
+    txt.textContent = (txt.innerText || '') + normalized;
+  }
+  txt.dispatchEvent(new Event('input', { bubbles: true }));
+});
+
 sublist?.addEventListener?.('keydown', e => {
   if (e.isComposing || e.keyCode === 229) { e.stopPropagation(); return; }
   const txt = e.target.closest('.txt');
@@ -1408,6 +1564,19 @@ sublist?.addEventListener?.('keydown', e => {
   const c = State.cues.find(x => x.id === row.dataset.id);
   if (!c) return;
 
+  if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault();
+    e.stopPropagation();
+    const list = filteredSubtitleCues();
+    const idx = list.findIndex(item => item.id === c.id);
+    const nextCue = idx >= 0 ? list[idx + (e.shiftKey ? -1 : 1)] : null;
+    txt.blur();
+    if (nextCue && State.cues.includes(nextCue) && !State.tracks[nextCue.track || 0]?.locked) {
+      selectCue(nextCue.id, { seek: nextCue.timed !== false, alignPlayhead: true });
+      void openInlineCueTextEditor(nextCue);
+    }
+    return;
+  }
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); splitCueAtCursor(c, txt); }
   else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); txt.blur(); }
   else if (e.key === 'Escape') { e.preventDefault(); txt.innerText = txt.dataset.orig || ''; txt.blur(); }
@@ -1427,24 +1596,68 @@ function searchReplace(all) {
 function updateSearchCount() {
   const el=$('searchCount');
   const countText=getSearchCountText();
+  const stats=getSearchStats();
   if(el) el.textContent = countText;
+  const allTracksBtn=$('searchAllTracksBtn');
+  if(allTracksBtn){
+    allTracksBtn.classList.toggle('active',stats.allTracks);
+    allTracksBtn.setAttribute('aria-pressed',String(stats.allTracks));
+  }
+  const caseBtn=$('searchCaseSensitiveBtn');
+  if(caseBtn){
+    caseBtn.classList.toggle('active',stats.caseSensitive);
+    caseBtn.setAttribute('aria-pressed',String(stats.caseSensitive));
+  }
+  const regexBtn=$('searchRegexBtn');
+  if(regexBtn){
+    regexBtn.classList.toggle('active',!!stats.regex);
+    regexBtn.setAttribute('aria-pressed',String(!!stats.regex));
+  }
+  const selOnlyBtn=$('searchSelectionOnlyBtn');
+  if(selOnlyBtn){
+    selOnlyBtn.classList.toggle('active',!!stats.selectionOnly);
+    selOnlyBtn.setAttribute('aria-pressed',String(!!stats.selectionOnly));
+  }
   const feedback=$('searchFeedback');
-  const hasCues=State.cues.some(c=>(c.track||0)===State.listTrack);
-  const locked=!!State.tracks[State.listTrack]?.locked;
-  if(feedback)feedback.textContent=!hasCues?'此字幕軌尚無字幕'
+  const hasCues=stats.allTracks ? State.cues.length>0 : State.cues.some(c=>(c.track||0)===State.listTrack);
+  const currentTargetLocked=stats.allTracks
+    ? (stats.total>0 ? !!State.tracks?.[stats.currentTrack]?.locked : !!(State.tracks||[]).every(t=>t?.locked))
+    : !!State.tracks[State.listTrack]?.locked;
+  const allTargetsLocked=stats.allTracks
+    ? !(State.tracks||[]).some(t=>!t?.locked)
+    : !!State.tracks[State.listTrack]?.locked;
+  const feedbackMsg=!hasCues?(stats.allTracks?'目前專案尚無字幕':'此字幕軌尚無字幕')
+    : stats.regexError?stats.regexError
+    : stats.selectionOnly && stats.selectionScopeCount===0?'尚未選取字幕，請先選取範圍或關閉「選取範圍」'
     : countText==='無結果'?'無符合結果，請調整關鍵字'
-    : locked?'軌道已鎖定，請先解鎖再取代'
-    : '多詞以 || 分隔';
+    : allTargetsLocked?'軌道已鎖定，請先解鎖再取代'
+    : stats.allTracks && stats.trackCount>0
+      ? `跨 ${stats.trackCount} 條字幕軌命中`
+      : '';
+  if(feedback){
+    feedback.textContent=feedbackMsg;
+    feedback.hidden=!feedbackMsg;
+  }
   const searchDialog=$('searchDialog');
-  const hasMatches=!!countText&&countText!=='無結果';
+  const hasMatches=!!countText&&countText!=='無結果'&&countText!=='語法錯誤';
   searchDialog?.querySelectorAll('[data-act="search-prev"],[data-act="search-next"],[data-act="search-select-all"]').forEach(button=>{button.disabled=!hasMatches;});
-  searchDialog?.querySelectorAll('[data-act="replace-one"],[data-act="replace-all"]').forEach(button=>{button.disabled=!hasMatches||locked;});
+  const repOneBtn=searchDialog?.querySelector('[data-act="replace-one"]');
+  if(repOneBtn) repOneBtn.disabled=!hasMatches||currentTargetLocked;
+  const repAllBtn=searchDialog?.querySelector('[data-act="replace-all"]');
+  if(repAllBtn) repAllBtn.disabled=!hasMatches||allTargetsLocked;
   const badge = $('searchDialogTrackBadge');
   if(badge) {
-    const tk = State.listTrack || 0;
-    const trackName = State.tracks?.[tk]?.name || ('軌道 ' + (tk + 1));
-    badge.textContent = `[${trackName}]`;
-    badge.title = `目前搜尋範圍作用於「${trackName}」字幕軌`;
+    const selTag = stats.selectionOnly && stats.selectionScopeCount > 0 ? ` · 已選${stats.selectionScopeCount}句` : '';
+    if(stats.allTracks){
+      const curTkName=State.tracks?.[stats.currentTrack]?.name || (`軌道 ${stats.currentTrack + 1}`);
+      badge.textContent = stats.total>0 ? `[全部軌道 · ${curTkName}${selTag}]` : `[全部軌道${selTag}]`;
+      badge.title = '目前搜尋與全取代範圍涵蓋全部未鎖定字幕軌道';
+    } else {
+      const tk = State.listTrack || 0;
+      const trackName = State.tracks?.[tk]?.name || ('軌道 ' + (tk + 1));
+      badge.textContent = `[${trackName}${selTag}]`;
+      badge.title = `目前搜尋範圍作用於「${trackName}」字幕軌`;
+    }
   }
 }
 function addCue(start, end, text, track, options) {
@@ -1512,7 +1725,9 @@ export {
   renderSubList, renderCheckPanel, renderSubRow, filteredSubtitleCues, selectCue, selectCueSingle, syncSubListToTime, jumpToSubtitleNumber, bindSubtitleJumpInput, commitCueTimeEdit, refreshSelectionUI, updateTlSel, formatSubSelectionText, formatSubSelectionHTML,
   addCue, addCueRelative, deleteSelectedWithPrompt as deleteSelected, deleteSelectedWithPrompt, deleteCue, clearSelectedCuesTime, sortCues, shiftTextsDown, shiftTextsUp,
   enterSwapMode, cancelSwapMode, swapAdjacentCues, mergeAdjacentCues, trimTrackSpaces,
-  searchUpdate, searchNav, searchReplace, updateSearchCount, searchSelectAll, openInlineTimeEdit, refreshStyleSummaries,
+  searchUpdate, searchNav, searchReplace, updateSearchCount, searchSelectAll,
+  getSearchOptions, setSearchOptions, toggleSearchAllTracks, toggleSearchCaseSensitive,
+  openInlineTimeEdit, editSelectedCueText, refreshStyleSummaries,
   copyCues, pasteCues, trackLocked, cueTrackLocked, snapAllCuesToFrames, sweepContainedCues,
   applyCueStylePatch, copySelectedStyle, pasteStyleToSelected, applyTrackStylePlan, hasClipboardStyle
 };

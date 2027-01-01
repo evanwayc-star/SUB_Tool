@@ -143,7 +143,7 @@ describe('Mac 工具列 responsive 版面', () => {
   it('字幕樣式只讓控制群整組換行，不產生第二條橫向捲軸', () => {
     const line = declarations('.ts-line');
     expect(line).toContain('flex-wrap:wrap');
-    expect(line).toContain('overflow-x:hidden');
+    expect(line).toContain('overflow-x:clip');
     expect(declarations('.ts-group')).toContain('flex:00auto');
     expect(html.match(/class="ts-group"/g)?.length).toBeGreaterThanOrEqual(10);
   });

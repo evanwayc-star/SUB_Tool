@@ -669,6 +669,15 @@ function applyConfig(conf) {
   if (typeof conf.mixerDetached === 'boolean') State.mixerDetached = conf.mixerDetached;
   if (conf.performanceMode !== undefined) State.performanceMode = normalizePerformanceMode(conf.performanceMode);
   if (conf.waveGain !== undefined) State.waveGain = normalizeWaveGain(conf.waveGain);
+  if (conf.subtitleDictionary && typeof conf.subtitleDictionary === 'object'
+      && Array.isArray(conf.subtitleDictionary.entries)
+      && conf.subtitleDictionary.entries.every(item => typeof item === 'string')
+      && typeof conf.subtitleDictionary.includeUnsupported === 'boolean') {
+    State.subtitleDictionary = {
+      entries: [...new Set(conf.subtitleDictionary.entries.filter(Boolean))],
+      includeUnsupported: conf.subtitleDictionary.includeUnsupported,
+    };
+  }
 }
 
 function getHardwareInfo() {
@@ -741,6 +750,9 @@ function saveConfig() {
     previewMode: State.previewMode,
     performanceMode: normalizePerformanceMode(State.performanceMode),
     waveGain: normalizeWaveGain(State.waveGain),
+    ...(State.subtitleDictionary && Array.isArray(State.subtitleDictionary.entries)
+      ? { subtitleDictionary: State.subtitleDictionary }
+      : {}),
   });
 }
 
@@ -802,6 +814,7 @@ State.defaultKeymap = {
   'delete_selected': [{key:'delete'}],
   'cancel': [{key:'escape'}],
   'confirm': [{key:'enter'}],
+  'edit_selected_cue': [{key:'f2'}],
   'newline': [{key:'enter', shift:true}],
   'split_cue': [{key:'enter', ctrl:true}],
   'shift_timecode': [{key:'p'}],

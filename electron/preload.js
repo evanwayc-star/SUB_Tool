@@ -53,7 +53,9 @@ contextBridge.exposeInMainWorld('subtool', {
      renderer 給不了路徑，所以沒有「叫主程序讀任意檔案」的路。 */
   recentProjects:   () => ipcRenderer.invoke('project:recentList'),
   openRecentProject: (token) => ipcRenderer.invoke('project:openRecent', token),
-  clearRecentProjects: () => ipcRenderer.invoke('project:clearRecent'),
+  pinRecentProject: (token, pinned) => ipcRenderer.invoke('project:pinRecent', { token, pinned }),
+  pruneMissingRecentProjects: () => ipcRenderer.invoke('project:pruneMissingRecent'),
+  clearRecentProjects: (options) => ipcRenderer.invoke('project:clearRecent', options && typeof options === 'object' ? { keepPinned: Boolean(options.keepPinned) } : undefined),
   saveProjectDraft: (record) => {
     if (!record || typeof record !== 'object' || Array.isArray(record)) throw new TypeError('草稿資料格式無效');
     return ipcRenderer.invoke('project:draftSave', {

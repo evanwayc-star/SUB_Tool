@@ -27,6 +27,7 @@
     }
 
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     input[type="checkbox"] { accent-color: var(--accent); }
     html, body { width: 100%; min-height: 100%; }
     body {
@@ -114,6 +115,10 @@
     #showMainWindowBtn { flex: none; }
     #clearCompletedBtn { color: var(--text-dim); }
     #clearCompletedBtn:hover:not(:disabled) { color: #fff; }
+    #retryFailedBtn { color: #fecaca; border-color: rgba(239, 68, 68, 0.38); background: rgba(239, 68, 68, 0.1); }
+    #retryFailedBtn:hover:not(:disabled) { color: #fff; border-color: rgba(248, 113, 113, 0.65); background: rgba(239, 68, 68, 0.22); }
+    .job-chip--folder { color: #cbd5e1; max-width: 240px; }
+    .job-chip--actual-size { color: #86efac; border-color: rgba(74, 222, 128, 0.28); background: rgba(22, 163, 74, 0.1); font-variant-numeric: tabular-nums; }
     #pauseToggleBtn { min-width: 95px; }
     .concurrency-control {
       display: inline-flex;
@@ -201,7 +206,8 @@
     .panel-heading {
       display: flex;
       flex: none;
-      gap: 14px;
+      flex-wrap: wrap;
+      gap: 8px 14px;
       align-items: center;
       justify-content: space-between;
       min-height: 38px;
@@ -216,6 +222,7 @@
       color: #ffffff;
       font-size: 14px;
       font-weight: 700;
+      white-space: nowrap;
     }
     .panel-heading-title::before {
       width: 7px;
@@ -236,6 +243,27 @@
       font-weight: 700;
       text-align: center;
     }
+    .panel-filter-tools {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-left: auto;
+    }
+    .queue-filter-input, .queue-filter-select {
+      min-height: 28px;
+      padding: 3px 8px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+    }
+    .queue-filter-input { width: 170px; max-width: 100%; }
+    .queue-filter-input::placeholder { color: var(--text-muted); }
+    .queue-filter-select { padding-inline-end: 20px; }
+    .queue-filter-input:focus, .queue-filter-select:focus { border-color: var(--accent); outline: none; }
     .drag-hint { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
 
     .job-list { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -676,6 +704,7 @@
             <option value="3">3</option>
           </select>
         </label>
+        <button id="retryFailedBtn" disabled title="依序重試失敗或需處理的匯出項目">重試失敗項目</button>
         <button id="clearCompletedBtn" disabled>清除完成紀錄</button>
         <button id="pauseToggleBtn" disabled title="只暫停啟動後續工作，正在執行的工作會繼續完成">暫停後續工作</button>
         <span id="queuePauseHint" role="status" hidden>已暫停後續工作；目前工作會繼續完成。</span>
@@ -703,6 +732,14 @@
             待處理與執行中
             <span class="panel-count" id="unfinishedCount" aria-label="未完成工作數">—</span>
           </h3>
+        </div>
+        <div class="panel-filter-tools">
+          <input type="search" id="queueSearchInput" class="queue-filter-input" placeholder="篩選檔名或規格…" aria-label="篩選佇列工作" autocomplete="off">
+          <select id="queueStatusFilter" class="queue-filter-select" aria-label="篩選工作狀態">
+            <option value="all">全部狀態</option>
+            <option value="attention">需處理</option>
+            <option value="active">執行與等待</option>
+          </select>
         </div>
       </div>
       <div class="job-list job-list--active" id="unfinishedJobList"></div>
@@ -739,8 +776,11 @@
       unfinishedHeading: document.getElementById('unfinishedHeading'),
       showMainWindowBtn: document.getElementById('showMainWindowBtn'),
       pauseBtn: document.getElementById('pauseToggleBtn'),
+      retryFailedBtn: document.getElementById('retryFailedBtn'),
       clearCompletedBtn: document.getElementById('clearCompletedBtn'),
-      concurrencySel: document.getElementById('concurrencySel')
+      concurrencySel: document.getElementById('concurrencySel'),
+      searchInput: document.getElementById('queueSearchInput'),
+      statusFilter: document.getElementById('queueStatusFilter')
     };
 
     let _isPaused = false;
@@ -877,6 +917,35 @@
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
     })[char]);
     const finiteNumber = value => Number.isFinite(Number(value)) ? Number(value) : 0;
+    const fmtBytes = value => {
+      const bytes = Number(value);
+      if (!Number.isFinite(bytes) || bytes <= 0) return '';
+      if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+      if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+      if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+      return `${Math.round(bytes)} B`;
+    };
+    const fmtOutputFolder = rawPath => {
+      const full = String(rawPath || '').trim();
+      if (!full) return '';
+      const sep = full.includes('\\') ? '\\' : '/';
+      const parts = full.split(/[\\/]+/).filter(Boolean);
+      if (parts.length <= 1) return '';
+      const dirParts = parts.slice(0, -1);
+      if (dirParts.length === 1) return full.startsWith('/') ? `/${dirParts[0]}` : `${dirParts[0]}${sep}`;
+      if (dirParts.length === 2) return (full.startsWith('/') ? '/' : '') + dirParts.join(sep);
+      const head = full.startsWith('\\\\') ? `\\\\${dirParts[0]}` : dirParts[0];
+      const tail = dirParts[dirParts.length - 1];
+      return full.startsWith('/') ? `…/${dirParts.slice(-2).join('/')}` : `${head}${sep}…${sep}${tail}`;
+    };
+    const fmtAbortPct = pct => (pct < 1 ? pct.toFixed(1) : String(Math.round(pct))) + '%';
+    const jobNeedsOutputConfirmation = job => {
+      const evidence = job.outputAuthority?.destinationEvidence;
+      return !evidence || (evidence.version === 1 && evidence.identity !== null)
+        || (evidence.version !== 1 && (evidence.version !== 2 || !Array.isArray(evidence.identity)
+          || evidence.identity.length !== 6 || evidence.identity.some((value, index) => typeof value !== 'string'
+            || !(index < 4 ? /^\d+$/ : /^-?\d+$/).test(value)) || !/^[0-9a-f]{64}$/.test(evidence.sha256 || '')));
+    };
 
     const ICONS = {
       queued: '<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22C6.47,22 2,17.5 2,12A10,10 0 0,1 12,2M12.5,7V12.25L17,14.92L16.25,16.15L11,13V7H12.5Z"/></svg>',
@@ -898,6 +967,7 @@
       return empty;
     }
 
+    const _cardRetryRefreshers = new WeakMap();
     function createJobCard(job, index) {
         const el = document.createElement('div');
         const isRunning = job.status === 'running';
@@ -931,7 +1001,7 @@
         
         const pctNum = Math.max(0, Math.min(100, pctValue));
         let timingHtml = '';
-        let metaText = '等待執行；可拖曳調整順序';
+        let metaText = '';
         if (job.status === 'running') {
           const elS = Math.floor(finiteNumber(job.elapsedMs) / 1000);
           const eta = Number(job.etaS);
@@ -950,15 +1020,17 @@
           const completedAt = fmtCompletedAt(job.completedAt);
           metaText = completedAt ? `完成於 ${completedAt} · 花費 ${fmt(elS)}` : `完成花費 ${fmt(elS)}`;
         } else if (job.status === 'failed') {
-          metaText = job.errorMsg ? '' : '匯出失敗';
+          metaText = pctValue > 0 ? `於 ${fmtAbortPct(pctValue)} 失敗` : (job.errorMsg ? '' : '匯出失敗');
         } else if (job.status === 'missing-source') {
-          metaText = '找不到來源素材';
+          metaText = pctValue > 0 ? `於 ${fmtAbortPct(pctValue)} 找不到來源素材` : '找不到來源素材';
         } else if (job.status === 'stopped') {
-          metaText = '';
+          metaText = pctValue > 0 ? `於 ${fmtAbortPct(pctValue)} 停止` : '';
         }
 
         const outPath = String(job.payload?.outPath || '');
         const outName = outPath.split(/[\\/]/).pop() || '未命名輸出';
+        const outFolderLabel = fmtOutputFolder(outPath);
+        const actualSizeLabel = job.status === 'done' ? fmtBytes(job.actualSizeBytes) : '';
         const jobFps = Number(job.payload?.fps);
         const outputDuration = fmtOutputDuration(job.payload?.duration, jobFps);
         const outputDurationLabel = outputDuration || '—';
@@ -1006,11 +1078,7 @@
         if (job.status === 'failed' || job.status === 'missing-source' || job.status === 'stopped') {
           actionHtml += '<button type="button" class="primary" data-action="retry" title="以原設定直接重試匯出">重試</button>';
           actionHtml += `<button type="button" class="btn-recovery" data-action="retry-directory" title="若資料夾授權失效或外接磁碟重掛載，重新選取原輸出資料夾（${escapeHTML(outPath)}）並重試">重新選擇原輸出資料夾並重試</button>`;
-          const evidence = job.outputAuthority?.destinationEvidence;
-          const needsConfirmation = !evidence || (evidence.version === 1 && evidence.identity !== null)
-            || (evidence.version !== 1 && (evidence.version !== 2 || !Array.isArray(evidence.identity)
-              || evidence.identity.length !== 6 || evidence.identity.some((value, index) => typeof value !== 'string'
-                || !(index < 4 ? /^\d+$/ : /^-?\d+$/).test(value)) || !/^[0-9a-f]{64}$/.test(evidence.sha256 || '')));
+          const needsConfirmation = jobNeedsOutputConfirmation(job);
           if ((job.status === 'failed' || job.status === 'stopped') && needsConfirmation) {
             actionHtml += '<button type="button" class="btn-recovery" data-action="retry-confirm-output" title="目的檔狀態已變更或來自舊版紀錄，重新確認覆寫位置後重試">重新確認輸出並重試</button>';
           }
@@ -1019,6 +1087,8 @@
           actionHtml += '<button type="button" data-action="clear">清除紀錄</button>';
         }
         if (job.status === 'done') {
+          const canPlayOutput = job.outputExists !== false;
+          actionHtml += `<button type="button" data-action="play-output"${canPlayOutput ? '' : ' disabled'} title="${canPlayOutput ? '以系統預設播放器開啟成品驗收' : '找不到輸出檔案，可能已被移動或刪除'}">▶ 播放成品</button>`;
           actionHtml += '<button type="button" class="primary" data-action="show-output">打開資料夾</button>';
         }
 
@@ -1038,7 +1108,8 @@
             </div>
             <p class="job-specline">
               <span class="job-chip job-chip--spec">${escapeHTML(deliverySpec)}</span>
-              ${job.payload?.sizeLabel ? `<span class="job-chip">${escapeHTML(job.payload.sizeLabel)}</span>` : ''}
+              ${outFolderLabel ? `<span class="job-chip job-chip--folder" title="${escapeHTML(outPath)}">資料夾：${escapeHTML(outFolderLabel)}</span>` : ''}
+              ${actualSizeLabel ? `<span class="job-chip job-chip--actual-size" title="實際輸出檔案大小">${escapeHTML(actualSizeLabel)}</span>` : (job.payload?.sizeLabel ? `<span class="job-chip">${escapeHTML(job.payload.sizeLabel)}</span>` : '')}
               ${job.payload?.spaceNote ? `<span class="job-chip">${escapeHTML(job.payload.spaceNote)}</span>` : ''}
               ${subtitleLabel ? `<span class="job-chip job-subs" title="${escapeHTML('會燒進這份交付的字幕軌：' + subtitleLabel)}">${escapeHTML(subtitleLabel)}</span>` : ''}
               ${burnsTimecode(job.payload) ? '<span class="job-chip job-chip--tc" title="會在畫面上燒入時間碼">燒入 TC</span>' : ''}
@@ -1109,11 +1180,21 @@
           el.querySelectorAll('.job-actions button').forEach(button => { button.disabled = !!current?.pending; });
           if (current) current.refresh = refreshRetry;
         };
+        _cardRetryRefreshers.set(el, refreshRetry);
         refreshRetry();
         el.querySelector('[data-action="retry"]')?.addEventListener('click', () => retryFromCard(job, 'retry', refreshRetry));
         el.querySelector('[data-action="retry-directory"]')?.addEventListener('click', () => retryFromCard(job, 'directory', refreshRetry));
         el.querySelector('[data-action="retry-confirm-output"]')?.addEventListener('click', () => retryFromCard(job, 'confirm', refreshRetry));
         el.querySelector('[data-action="clear"]')?.addEventListener('click', () => window.queueAPI.clearJob(job.id));
+        el.querySelector('[data-action="play-output"]')?.addEventListener('click', async () => {
+          const feedback = el.querySelector('.job-retry-feedback');
+          try {
+            if (feedback) feedback.textContent = '';
+            await window.queueAPI.openJobOutput(job.id);
+          } catch (err) {
+            if (feedback) feedback.textContent = '無法開啟成品：' + String(err?.message || err).replace(/^Error:\s*/, '');
+          }
+        });
         el.querySelector('[data-action="show-output"]')?.addEventListener('click', () => window.queueAPI.showItemInFolder(outPath));
         el.querySelector('[data-action="open-log"]')?.addEventListener('click', () => window.queueAPI.openPath(logPath));
         el.querySelector('[data-action="copy-error"]')?.addEventListener('click', async event => {
@@ -1381,6 +1462,7 @@
           || (previous && _cardSnapshots.get(previous) === jobCardSnapshot(job) ? previous : createJobCard(job, index));
         card.dataset.index = String(index);
         if (card === previous && job.status === 'running') updateRunningProgress(card, job);
+        if (card === previous || editingCards.has(job.id)) _cardRetryRefreshers.get(card)?.();
         syncMoveControls(card, job);
         return card;
       };
@@ -1401,12 +1483,46 @@
       else if (_hasLoaded && _prevUnfinishedCount > 0 && unfinished.length === 0) UI.completedHistory.open = true;
       _prevUnfinishedCount = unfinished.length;
       UI.clearCompletedBtn.disabled = completed.length === 0;
+      const retryableFailed = unfinished.filter(job => job.status === 'failed' || job.status === 'missing-source');
+      if (UI.retryFailedBtn) {
+        UI.retryFailedBtn.disabled = _batchRetrying || retryableFailed.length === 0;
+        UI.retryFailedBtn.title = retryableFailed.length > 0
+          ? `依序重試 ${retryableFailed.length} 項失敗工作`
+          : '目前沒有失敗的匯出項目';
+      }
       UI.warning.hidden = !_jobs.some(job => job.status === 'running' || job.status === 'stopping');
 
-      placeJobCards(UI.completedList, completed.map(cardFor));
-      placeJobCards(UI.unfinishedList, unfinished.length > 0 ? unfinished.map(cardFor) : [emptyState(_jobs.length === 0
-        ? '目前沒有匯出工作。請於主視窗按「匯出影片」建立交付項目。'
-        : '所有工作都已完成。')]);
+      const q = (UI.searchInput?.value || '').trim().toLowerCase();
+      const stMode = UI.statusFilter?.value || 'all';
+      const matchJobQuery = job => {
+        if (!q) return true;
+        const hay = [
+          job.payload?.outPath,
+          fmtDeliverySpec(job.payload),
+          job.payload?.audioSummary,
+          ...(Array.isArray(job.payload?.subtitleTracks) ? job.payload.subtitleTracks : []),
+          job.status,
+          job.errorMsg,
+        ].filter(Boolean).join(' ').toLowerCase();
+        return hay.includes(q);
+      };
+      const matchUnfinishedStatus = job => {
+        if (stMode === 'attention') return !['running', 'stopping', 'queued'].includes(job.status);
+        if (stMode === 'active') return ['running', 'stopping', 'queued'].includes(job.status);
+        return true;
+      };
+      const shownCompleted = completed.filter(matchJobQuery);
+      const shownUnfinished = unfinished.filter(job => matchUnfinishedStatus(job) && matchJobQuery(job));
+      if (q && shownCompleted.length > 0 && !UI.completedHistory.hidden) {
+        UI.completedHistory.open = true;
+      }
+
+      placeJobCards(UI.completedList, shownCompleted.map(cardFor));
+      placeJobCards(UI.unfinishedList, shownUnfinished.length > 0 ? shownUnfinished.map(cardFor) : [emptyState(
+        (q || stMode !== 'all') && unfinished.length > 0
+          ? '無符合篩選條件的工作'
+          : (_jobs.length === 0 ? '目前沒有匯出工作' : '所有工作已完成')
+      )]);
     }
 
     function placeJobCards(list, cards) {
@@ -1547,10 +1663,24 @@
     UI.showMainWindowBtn.onclick = () => {
       window.queueAPI.showMainWindow();
     };
+    UI.searchInput?.addEventListener('input', () => renderJobs());
+    UI.statusFilter?.addEventListener('change', () => renderJobs());
 
     document.addEventListener('keydown', e => {
       if (e.isComposing || e.keyCode === 229) return;
       const target = e.target;
+      if (target === UI.searchInput) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          if (UI.searchInput.value) {
+            UI.searchInput.value = '';
+            renderJobs();
+          } else {
+            UI.searchInput.blur();
+          }
+        }
+        return;
+      }
       const question = target.closest?.('.remove-question, .stop-question');
       if (e.key === 'Escape' && question) {
         e.preventDefault();
@@ -1594,6 +1724,65 @@
         setTimeout(() => { if (document.activeElement === t) t.blur(); }, 0);
       }
     });
+
+    let _batchRetrying = false;
+    UI.retryFailedBtn.onclick = async () => {
+      if (_closing || _batchRetrying) return;
+      const targets = _jobs.filter(job => job.status === 'failed' || job.status === 'missing-source');
+      if (!targets.length) return;
+      _batchRetrying = true;
+      UI.retryFailedBtn.disabled = true;
+      let retriedCount = 0;
+      const manualJobs = [];
+      try {
+        for (const job of targets) {
+          if (_closing) break;
+          if (_retryActions.get(job.id)?.pending) continue;
+          if (job.status !== 'missing-source' && job.outputAuthority && jobNeedsOutputConfirmation(job)) {
+            manualJobs.push({ job, reason: 'confirm' });
+            _retryActions.set(job.id, {
+              job,
+              pending: false,
+              message: '此項目需重新確認覆寫輸出位置，請按「重新確認輸出並重試」。',
+              refresh: () => {},
+            });
+            continue;
+          }
+          let ok = false;
+          try {
+            ok = (await window.queueAPI.retryJob(job.id)) === true;
+          } catch (_) {
+            ok = false;
+          }
+          if (ok) {
+            retriedCount += 1;
+          } else {
+            manualJobs.push({ job, reason: 'directory' });
+            _retryActions.set(job.id, {
+              job,
+              pending: false,
+              message: job.status === 'missing-source'
+                ? '無法重試：來源素材仍無法讀取，請確認檔案路徑後再重試。'
+                : '輸出資料夾授權可能已變更，請按「重新選擇原輸出資料夾並重試」。',
+              refresh: () => {},
+            });
+          }
+        }
+        await loadData();
+        if (manualJobs.length === 1 && retriedCount === 0 && !_closing) {
+          const { job, reason } = manualJobs[0];
+          const card = [...UI.board.querySelectorAll('.job')].find(node => node.dataset.jobId === job.id);
+          if (card) {
+            const btnSel = reason === 'confirm' ? '[data-action="retry-confirm-output"]' : '[data-action="retry-directory"]';
+            card.scrollIntoView?.({ block: 'nearest' });
+            card.querySelector(btnSel)?.focus?.();
+          }
+        }
+      } finally {
+        _batchRetrying = false;
+        renderJobs();
+      }
+    };
 
     UI.clearCompletedBtn.onclick = async () => {
       await window.queueAPI.clearCompleted();

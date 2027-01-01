@@ -71,6 +71,8 @@ export function openRecognitionReview(kind) {
   const rowMaps = review.groups.map(() => []);
   for (const row of review.rows) rowMaps[row.groupIndex][row.index] = row;
   const row = () => review.rows[indices[position]];
+  const activeTrackIdx = Number.isInteger(State.listTrack) && State.tracks?.[State.listTrack] ? State.listTrack : -1;
+  const activeTrackName = activeTrackIdx >= 0 ? (State.tracks[activeTrackIdx]?.name || `軌道 ${activeTrackIdx + 1}`) : '';
   function apply() {
     if (!modal.isCurrent() || !review.owns()) return;
     const moved = changed();
@@ -78,12 +80,16 @@ export function openRecognitionReview(kind) {
     let groups = filteredGroups();
     if (moved && field('Position').value === 'current') {
       groups = review.rebase?.(groups);
-      if (!groups) { field('Status').textContent='來源已移除或範圍超出新剪點，請選原位置或重新辨識。'; return; }
+      if (!groups) { field('Status').textContent='來源已移除或超出新剪點，請選原位置或重新辨識。'; return; }
     }
-    if (!groups.some(group => group.segments.length)) { field('Status').textContent='請先保留至少一則候選。'; return; }
+    if (!groups.some(group => group.segments.length)) { field('Status').textContent='請先勾選至少一則候選。'; return; }
+    const targetMode = field('TargetTrack')?.value || 'new';
+    const targetTrackIndex = targetMode === 'active' && activeTrackIdx >= 0 && State.tracks?.[activeTrackIdx]
+      ? activeTrackIdx
+      : null;
     try {
-      const count = review.apply(groups);
-      if(!count){field('Status').textContent='選取的結果未達一個可加入的畫格。';return;}
+      const count = review.apply(groups, targetTrackIndex !== null ? { targetTrackIndex } : undefined);
+      if(!count){field('Status').textContent='選取結果未達一個可加入的畫格。';return;}
       review.forget(); showToast(`已加入 ${count} 句字幕。`);
     } catch (error) { field('Status').textContent = error.message; }
   }
@@ -119,6 +125,12 @@ export function openRecognitionReview(kind) {
       (kind==='speech'?(cue.recognition?.screenKind??cue.kind)==='dialogue' || State.tracks?.[cue.track]?.name==='畫面對白'
         :['speech','alignment'].includes(cue.recognition?.kind) || ['語音辨識','文本匹配'].includes(State.tracks?.[cue.track]?.name))).map(cue=>cue.text).join('\n') : '';
     field('Compare').parentElement.hidden=!field('Compare').textContent;
+    const keptTotal = review.rows.filter(r => r.keep && r.text.trim()).length;
+    if (field('KeepCount')) field('KeepCount').textContent = `已選 ${keptTotal} / ${review.rows.length}`;
+    const primaryBtn = document.querySelector('#modalFoot button.primary');
+    if (primaryBtn && field('TargetTrack')) {
+      primaryBtn.textContent = field('TargetTrack').value === 'active' ? '併入目前字幕軌' : '加入新字幕軌';
+    }
     field('Keep').checked = !!entry?.keep;
     field('Time').textContent = interval ? interval.map(t=>secToEncore(t, review.fps, review.dropFrame)).join(' → ') : '未定時';
     field('Back').disabled = position <= 0;
@@ -136,14 +148,29 @@ export function openRecognitionReview(kind) {
     field('Usage').textContent=review.usage?.()||'';
     field('Usage').parentElement.hidden=!review.usage;
   }
-  const html = `<div class="asr-workspace recognition-review"><div id="recognitionReviewMoved" hidden><p class="dlg-hint">來源位置已變更，請選擇對位方式：</p>
-    <select id="recognitionReviewPosition" aria-label="字幕位置"><option value="">選擇位置…</option><option value="original">保留原辨識位置</option>
+  const targetTrackHtml = activeTrackIdx >= 0
+    ? `<label class="dlg-row review-target-wrap"><span>寫入</span><select id="recognitionReviewTargetTrack" aria-label="目標字幕軌"><option value="new" selected>新建字幕軌</option><option value="active">目前軌（${String(activeTrackName).replace(/[&<>"']/g, ch => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[ch]))}）</option></select></label>`
+    : '';
+  const html = `<div class="asr-workspace recognition-review"><div id="recognitionReviewMoved" hidden><p class="dlg-hint">來源位置已變更：</p>
+    <select id="recognitionReviewPosition" aria-label="字幕位置"><option value="">選擇對位…</option><option value="original">保留原辨識位置</option>
     ${review.rebase ? '<option value="current">依目前來源重新對位</option>' : ''}</select></div>
-    <div class="dlg-row" style="justify-content:space-between"><label class="dlg-row">顯示 <select id="recognitionReviewFilter"><option value="all">全部候選</option><option value="issues">待核對</option></select></label><label class="dlg-check"><input type="checkbox" id="recognitionReviewKeep"> <span>加入這則字幕</span></label></div>
-    <div class="review-paging"><button id="recognitionReviewBack" type="button">上一則</button><output id="recognitionReviewIndex"></output><button id="recognitionReviewNext" type="button">下一則</button></div>
+    <div class="dlg-row review-top-toolbar">
+      <label class="dlg-row">顯示 <select id="recognitionReviewFilter"><option value="all">全部候選</option><option value="issues">待核對</option></select></label>
+      <div class="review-batch-actions" role="group" aria-label="批次勾選">
+        <span id="recognitionReviewKeepCount" class="review-keep-badge" role="status"></span>
+        <button type="button" class="mini" id="recognitionReviewSelectAll" title="勾選全部候選">全選</button>
+        <button type="button" class="mini" id="recognitionReviewSelectClean" title="僅勾選無警示候選">僅無警示</button>
+        <button type="button" class="mini" id="recognitionReviewSelectNone" title="取消勾選全部候選">全取消</button>
+      </div>
+      ${targetTrackHtml}
+    </div>
+    <div class="dlg-row review-item-bar" style="justify-content:space-between">
+      <div class="review-paging"><button id="recognitionReviewBack" type="button" title="上一則 (Alt+↑)">上一則</button><output id="recognitionReviewIndex"></output><button id="recognitionReviewNext" type="button" title="下一則 (Alt+↓)">下一則</button></div>
+      <label class="dlg-check" title="切換保留此句 (Alt+K)"><input type="checkbox" id="recognitionReviewKeep"> <span>加入此句</span></label>
+    </div>
     <p class="review-timing"><strong id="recognitionReviewReason"></strong><span id="recognitionReviewTime"></span></p>
     <label>字幕文字<textarea id="recognitionReviewText" rows="3" dir="auto"></textarea></label>
-    <div class="review-transport"><button type="button" id="recognitionReviewBefore">起點前格</button><button type="button" id="recognitionReviewIn">起點</button><button type="button" id="recognitionReviewOut">末格</button><button type="button" id="recognitionReviewAfter">Out 點</button><button type="button" id="recognitionReviewPlay">播放這句</button></div>
+    <div class="review-transport"><button type="button" id="recognitionReviewBefore">起點前格</button><button type="button" id="recognitionReviewIn">起點</button><button type="button" id="recognitionReviewOut">末格</button><button type="button" id="recognitionReviewAfter">Out 點</button><button type="button" id="recognitionReviewPlay" title="試聽這句 (Alt+Space)">播放這句</button></div>
     <details><summary>原文與時間依據</summary><p id="recognitionReviewOriginal" dir="auto"></p><p id="recognitionReviewEvidence"></p><p id="recognitionReviewWords"></p></details>
     <details hidden><summary>同時段${kind==='speech'?'畫面對白':'語音／文本'}</summary><p id="recognitionReviewCompare"></p></details>
     <details hidden><summary>辨識用量</summary><p id="recognitionReviewUsage"></p></details>
@@ -151,7 +178,30 @@ export function openRecognitionReview(kind) {
     <p id="recognitionReviewStatus" role="status"></p></div>`;
   let playing=false, timer=null, alive=true, job=null, transportGeneration=0;
   const stop = () => { transportGeneration++;clearTimeout(timer); if (playing) Media.pause(); playing=false; };
-  const close = () => { alive=false; stop(); job?.abort();review.dismiss=null; };
+  const onReviewKeydown = ev => {
+    if (!alive || !modal?.isCurrent() || ev.isComposing || ev.keyCode === 229) return;
+    if (!ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') {
+      ev.preventDefault(); ev.stopPropagation();
+      if (!field('Back')?.disabled) go(-1);
+    } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') {
+      ev.preventDefault(); ev.stopPropagation();
+      if (!field('Next')?.disabled) go(1);
+    } else if (ev.key === ' ' || ev.code === 'Space') {
+      ev.preventDefault(); ev.stopPropagation();
+      if (!field('Play')?.disabled) field('Play').click();
+    } else if (ev.key.toLowerCase() === 'k') {
+      ev.preventDefault(); ev.stopPropagation();
+      const chk = field('Keep');
+      if (chk && !chk.disabled && row()) {
+        chk.checked = !chk.checked;
+        row().keep = chk.checked;
+        render();
+      }
+    }
+  };
+  document.addEventListener('keydown', onReviewKeydown, true);
+  const close = () => { alive=false; document.removeEventListener('keydown', onReviewKeydown, true); stop(); job?.abort();review.dismiss=null; };
   modal=openModal('複核候選字幕', html, [
     { label:'稍後複核', act:()=>modal.close() },
     { label:'捨棄候選', act:()=>review.forget() },
@@ -164,16 +214,32 @@ export function openRecognitionReview(kind) {
     stop();indices=review.rows.flatMap((item,i) => field('Filter').value==='all'||item.reason ? [i] : []);
     position=0;render();
   };
-  field('Text').oninput=()=>{row().text=field('Text').value;};
-  field('Keep').onchange=()=>{row().keep=field('Keep').checked;};
+  field('Text').oninput=()=>{row().text=field('Text').value;render();};
+  field('Keep').onchange=()=>{row().keep=field('Keep').checked;render();};
+  field('TargetTrack')?.addEventListener('change', () => render());
+  field('SelectAll')?.addEventListener('click', () => {
+    for (const r of review.rows) r.keep = true;
+    field('Status').textContent = '';
+    render();
+  });
+  field('SelectNone')?.addEventListener('click', () => {
+    for (const r of review.rows) r.keep = false;
+    field('Status').textContent = '';
+    render();
+  });
+  field('SelectClean')?.addEventListener('click', () => {
+    for (const r of review.rows) r.keep = !r.reason;
+    field('Status').textContent = '';
+    render();
+  });
   field('Rerun').onclick=async()=>{
     const entry=row();
     if(!entry || job || changed() || !review.owns())return;
     const controller=new AbortController();job=controller;
-    render();field('Status').textContent='正在重跑這段，已編輯的文字仍會保留。';
+    render();field('Status').textContent='重跑此段中…';
     try{
       entry.suggestion=await review.rerun(review.groups[entry.groupIndex],entry.index,controller.signal);
-      if(alive && !controller.signal.aborted && entry===row())field('Status').textContent=entry.suggestion?'已取得新建議。採用後才會更新這則候選。':'在附近找不到可採用的結果。';
+      if(alive && !controller.signal.aborted && entry===row())field('Status').textContent=entry.suggestion?'已取得新建議':'附近無可用結果';
     }catch(error){if(alive && !controller.signal.aborted)field('Status').textContent=error.message;}
     finally{job=null;if(alive)render();}
   };

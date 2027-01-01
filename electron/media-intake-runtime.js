@@ -2323,7 +2323,12 @@ function createMediaIntakeRuntime(options = {}) {
     if (closed) throw new Error('媒體串流 runtime 已關閉');
     if (streamServerReady) return streamServerReady;
     streamServerReady = new Promise((resolve, reject) => {
-      streamServer = http.createServer((request, response) => {
+      // 避開 WHATWG Fetch／Chromium 封鎖埠（如 5060、6000、6665–6697、10080），防止 ERR_UNSAFE_PORT / bad port。
+      const RESTRICTED_FETCH_PORTS = new Set([
+        1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061,
+        6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+      ]);
+      const handleRequest = (request, response) => {
         let id;
         try { id = decodeURIComponent((request.url || '').slice(1).split('?')[0]); }
         catch (error) { response.writeHead(400); response.end(); return; }
@@ -2496,12 +2501,33 @@ function createMediaIntakeRuntime(options = {}) {
           else await pipe({ start, end });
         };
         void tryRange(0).catch(error => fail(error));
-      });
-      streamServer.listen(0, '127.0.0.1', () => {
-        streamPort = streamServer.address().port;
-        resolve(streamPort);
-      });
-      streamServer.on('error', reject);
+      };
+      const discarded = [];
+      const closeDiscarded = () => {
+        for (const s of discarded.splice(0)) {
+          try { s.close(); } catch (_) {}
+        }
+      };
+      const bindSafePort = () => {
+        const srv = http.createServer(handleRequest);
+        srv.once('error', err => {
+          closeDiscarded();
+          reject(err);
+        });
+        srv.listen(0, '127.0.0.1', () => {
+          const assigned = srv.address()?.port;
+          if (RESTRICTED_FETCH_PORTS.has(assigned) && discarded.length < 24) {
+            discarded.push(srv);
+            bindSafePort();
+            return;
+          }
+          closeDiscarded();
+          streamServer = srv;
+          streamPort = assigned;
+          resolve(streamPort);
+        });
+      };
+      bindSafePort();
     });
     return streamServerReady;
   }

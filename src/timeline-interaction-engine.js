@@ -15,6 +15,7 @@ import { setStatus } from './ui.js';
 import { Seq } from './sequence.js';
 import { Media } from './media.js';
 import { anchorPct, effStyle } from './substyle.js';
+import { snapSubtitlePreviewPosition } from './preview-guides.js';
 import { beginGeometryEdit } from './timeline-edit-transaction.js';
 import { getActiveTimelineSceneCutTimes } from './scene-cuts.js';
 
@@ -165,7 +166,7 @@ export function createPreviewDrag(deps = {}) {
     return true;
   }
 
-  function moveImageDrag(x, y) {
+  function moveImageDrag(x, y, shiftKey = false) {
     const d = _imgDrag; if(!d) return;
     if(!d.edit.isCurrent()){ cancelImageDrag(); return; }
     if(d.corner){
@@ -178,9 +179,15 @@ export function createPreviewDrag(deps = {}) {
       const delta = Math.abs(dx) >= Math.abs(dy) ? dx : dy;
       d.edit.preview({scale:clamp(d.origScale * (1 + delta), 0.02, 8)});
     } else {
+      let dx = x - d.x0;
+      let dy = y - d.y0;
+      if (shiftKey) {
+        if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+        else dx = 0;
+      }
       d.edit.preview({
-        posX:clamp(d.origPosX + (x - d.x0) / d.rect.w, 0, 1),
-        posY:clamp(d.origPosY + (y - d.y0) / d.rect.h, 0, 1),
+        posX:clamp(d.origPosX + dx / d.rect.w, 0, 1),
+        posY:clamp(d.origPosY + dy / d.rect.h, 0, 1),
       });
     }
     ctx.renderImageOverlays();
@@ -227,7 +234,7 @@ export function createPreviewDrag(deps = {}) {
     imageLayer?.addEventListener('pointerdown', e => startDomImageDrag(e, e.pointerId));
     document.addEventListener('pointermove', e => {
       if(!_imgDrag || (_imgDrag.pointerId != null && e.pointerId !== _imgDrag.pointerId)) return;
-      moveImageDrag(e.clientX, e.clientY);
+      moveImageDrag(e.clientX, e.clientY, e.shiftKey);
       e.preventDefault();
     });
     // mousedown fallback has no pointer identity; only mouseup/blur may finish it.
@@ -251,7 +258,7 @@ export function createPreviewDrag(deps = {}) {
     });
     document.addEventListener('mousemove', e => {
       if(!_imgDrag || _imgDrag.pointerId != null) return;
-      moveImageDrag(e.clientX, e.clientY);
+      moveImageDrag(e.clientX, e.clientY, e.shiftKey);
       e.preventDefault();
     });
     document.addEventListener('mouseup', e => {
@@ -273,9 +280,21 @@ export function createPreviewDrag(deps = {}) {
         if(e.shiftKey) ang = Math.round(ang/15)*15;
         d.edit.preview({angle:Math.round(((ang+180)%360+360)%360-180)});
       }else{
+        let dx = e.clientX - d.x0;
+        let dy = e.clientY - d.y0;
+        if (e.shiftKey) {
+          if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+          else dx = 0;
+        }
+        const rawPosX = clamp(d.posX + dx/d.rect.w*100, 0, 100);
+        const rawPosY = clamp(d.posY + dy/d.rect.h*100, 0, 100);
+        const snapped = snapSubtitlePreviewPosition(rawPosX, rawPosY, State.previewGuides, {
+          enabled: !!State.safeFrame,
+          bypass: !!(e.altKey || e.ctrlKey),
+        });
         d.edit.preview({
-          posX:clamp(d.posX + (e.clientX-d.x0)/d.rect.w*100, 0, 100),
-          posY:clamp(d.posY + (e.clientY-d.y0)/d.rect.h*100, 0, 100),
+          posX: snapped.posX,
+          posY: snapped.posY,
         });
       }
       ctx.renderTrackStyle?.();
@@ -392,7 +411,8 @@ export function snapTargets(excludeIds, extraSnapPoints = []) {
     if (c.timed === false) continue;
     t.push(c.start); t.push(c.end);
   }
-  if (Media.mpvMode) t.push(Media.displayTime());
+  const playheadTime = Media.displayTime?.();
+  if (Number.isFinite(playheadTime)) t.push(playheadTime);
   if (State.sceneCutSnap) {
     const cutTimes = getActiveTimelineSceneCutTimes();
     for (let i = 0; i < cutTimes.length; i++) t.push(cutTimes[i]);
@@ -418,7 +438,8 @@ export function findHoverSnap(t, thr) {
   };
   check(0);
   check(State.duration > 0 ? State.duration : 1);
-  if (Media.mpvMode) check(Media.displayTime());
+  const playheadTime = Media.displayTime?.();
+  if (Number.isFinite(playheadTime)) check(playheadTime);
   for (let i = 0; i < State.cues.length; i++) {
     const c = State.cues[i];
     if (c.timed === false) continue;

@@ -168,7 +168,7 @@ describe('語音辨識與字幕生成模組', () => {
     expect(document.getElementById('asrTaskMode').value).toBe('align');
     expect(getComputedStyle(document.getElementById('asrTranscriptRow')).display).toBe('flex');
     expect(document.getElementById('asrTranscript')).toBeInstanceOf(HTMLTextAreaElement);
-    expect(document.getElementById('asrTranscriptRow').textContent).toContain('每個非空白行固定為一條字幕');
+    expect(document.getElementById('asrTranscript').placeholder).toContain('每行固定為一條字幕');
     expect(document.getElementById('asrTargetSummary').value).toContain('文本匹配');
   });
 

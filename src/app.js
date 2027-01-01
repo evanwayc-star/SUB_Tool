@@ -61,9 +61,9 @@ import { renderProjectCanvasButton } from './project-canvas-preview.js';
 import { AudioRouting } from './audio-routing.js';
 import { RULER_H, ROW_H, tracksTop, tracksScrollTop, viewportW, layoutTimeline, drawRuler, niceStep, fmtTick, drawWave, renderTrackRows, renderCueBlocks, trackFromY, addTrack, removeTrack, moveSelectedToTrack, updatePlayhead, drawTimeline, setZoom, zoomFit, zoomFitVideo, refreshTrackGutterActive, refreshClipEffectBadges, setWaveGain, stepWaveGain, refreshWaveGainUI, selectTimelineLanguageTab } from './timeline-renderer.js';
 import { renderSubList, renderCheckPanel, renderSubRow, selectCue, selectCueSingle, bindSubtitleJumpInput, refreshSelectionUI, updateTlSel, deleteSelected, refreshStyleSummaries, updateSearchCount, refreshSearchHighlights, subtitleRow, applyCueStylePatch } from './subtitles.js';
-import { addCue, addCueRelative, deleteCue, sortCues, trimTrackSpaces, snapAllCuesToFrames, hasActiveCueEdit } from './subtitle-model.js';
+import { addCue, addCueRelative, deleteCue, sortCues, trimTrackSpaces, applyCompareCueTime, applyCompareCueText, snapAllCuesToFrames, hasActiveCueEdit } from './subtitle-model.js';
 import { searchUpdate, searchNav, searchReplace, searchSelectAll, setSelectCueHandler } from './subtitle-search.js';
-import { initRecentProjects } from './recent-projects.js';
+import { initRecentProjects, renderRecentMenu } from './recent-projects.js';
 import { activeModal, setIn, setOut, nudge, stepBoundary, dispatchWorkspaceAction } from './keyboard.js';
 import { Project, isProjectDirty } from './project.js';
 import { Seq } from './sequence.js';
@@ -75,7 +75,7 @@ import { WCPreview } from './decode/player.js'; // 階段1：WebCodecs 接管原
 import { subtitlePreviewIndex } from './subtitle-preview-index.js';
 import { effStyle, styleToCss, verticalChars, STYLE_DEFAULTS, CUE_STYLE_KEYS, ASS_PLAY_RES, loadPresets, getPresets, getAllPresets, BUILTIN_PRESETS, isBuiltinPresetName, savePresets, styleSnapshot, loadFonts, getFonts, posToPx, anchorPct, styleMatchesPreset, pruneRedundantCueStyle } from './substyle.js'; // v4.23 字幕樣式系統
 import { closeSubtitleCompareSession, configureSubtitleCompareSession, handleSubtitleCompareCommand } from './subtitle-comparison-engine.js';
-import { addNote, renderNotes, setNoteActive, updateNoteActive, setNoteCategoryFilter } from './notes.js';
+import { addNote, renderNotes, setNoteActive, updateNoteActive, setNoteCategoryFilter, getNoteCategoryFilter } from './notes.js';
 import { normalizeNoteCategory } from './note-categories.js';
 import { createPreviewDrag } from './timeline-interaction-engine.js';
 import { setStatus, showToast, showOsd, openModal, closeModal, promptModal, closeMenus, openMenu } from './ui.js';
@@ -120,9 +120,9 @@ video.addEventListener('progress',()=>previewStatusView.update());
 /* app.js 為協調層：訂閱各模組發送的事件並呼叫對應的渲染/指令函式。
    各模組只 emit、不再反向 import app.js，藉此切斷雙向相依。
    （函式宣告會被 hoist，於此處註冊安全；emit 為同步呼叫，語意不變。） */
-on('render:all', ()=>{ renderAll(); renderSceneCutPanel(); wakeAppTicker(); });
+on('render:all', ()=>{ renderAll(); renderSceneCutPanel(); Project.scheduleUnsavedDraftBackup?.(8000); wakeAppTicker(); });
 on('render:exportRange', renderExportRange);
-on('project:identity', identity => { renderProjectIdentity(identity); renderSceneCutPanel(); wakeAppTicker(); });
+on('project:identity', identity => { renderProjectIdentity(identity); renderSceneCutPanel(); if (IS_DESKTOP && typeof DESK?.listProjectDrafts === 'function') void renderRecentMenu(); wakeAppTicker(); });
 renderProjectIdentity(Project.identity());
 on('render:videoSub', (...args) => { renderVideoSub(...args); wakeAppTicker(); });
 on('ticker:wake', () => wakeAppTicker());
@@ -186,7 +186,7 @@ on('project:relinkBrowserMedia', (generation, projectRestore)=>{
     .catch(error=>console.warn('relink browser project media:',error));
 });
 // 還原專案音訊設定後，Web Audio 的實際 gain、混音器與時間軸音軌列也要回到同一份快照。
-on('audio:projectRestored', ()=>{ Media.applyGains(); renderAudioTracks(); drawTimeline(); });
+on('audio:projectRestored', ()=>{ Media.applyGains(); renderAudioTracks(); drawTimeline(); Project.scheduleUnsavedDraftBackup?.(8000); });
 let syncShiftTcInputsForFps = () => {};
 // A1：fps 變更後的 DOM 同步（原本在 state.setFps 內，現下沉到此處，state.js 不再相依 DOM）
 on('fps:changed', ()=>{
@@ -608,9 +608,11 @@ function initUI(){
   $('cpLenInput').addEventListener('keydown',handleCheckInputKeydown);
   // 全域數值輸入框滾輪微調：每個欄位遵守自己的 step（行距＝0.1、字距＝0.5）。
   bindNumberInputWheel(document);
-  // 字幕檢查：包含文字輸入
+  // 字幕檢查：包含文字與 CPS 語速上限輸入
   $('cpContainsInput').addEventListener('input',renderCheckPanel);
   $('cpContainsInput').addEventListener('keydown',handleCheckInputKeydown);
+  $('cpCpsInput')?.addEventListener('input',renderCheckPanel);
+  $('cpCpsInput')?.addEventListener('keydown',handleCheckInputKeydown);
   // 搜尋浮動視窗
   const searchInput=$('searchInput');
   searchInput.addEventListener('input',event=>{if(!event.isComposing)searchUpdate(searchInput.value);});
@@ -618,6 +620,12 @@ function initUI(){
   searchInput.addEventListener('keydown',e=>{
     if(e.key==='Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.isComposing && e.keyCode!==229){
       e.preventDefault();e.stopPropagation();if(!e.repeat)searchNav(-1);
+    }
+  });
+  $('replaceInput')?.addEventListener('keydown',e=>{
+    if(e.key==='Enter' && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && !e.isComposing && e.keyCode!==229){
+      e.preventDefault();e.stopPropagation();
+      if(!e.repeat) doAction('replace-one');
     }
   });
   $('searchDialog').addEventListener('keydown',e=>{
@@ -735,7 +743,7 @@ function initUI(){
       });
       sp.addEventListener('pointermove',e=>{
         if(e.pointerId!==activeId) return;
-        gt.style.width=clamp(sw+(e.clientX-sx),60,360)+'px';
+        gt.style.width=clamp(sw+(e.clientX-sx),184,360)+'px';
         viewportLayoutSync?.schedule({ timeline:true });
       });
       sp.addEventListener('pointerup',e=>{ if(e.pointerId===activeId) stop(); });
@@ -761,7 +769,11 @@ function focusNoteInPanel(n, { open = false } = {}){
   if(!n) return;
   const panel=$('notesPanel');
   if(open) panel?.classList.add('show');
-  setNoteCategoryFilter(normalizeNoteCategory(n.category));
+  const targetCat=normalizeNoteCategory(n.category);
+  const curFilter=getNoteCategoryFilter();
+  if(curFilter!=='all' && curFilter!==targetCat){
+    setNoteCategoryFilter(targetCat);
+  }
   setNoteActive(n.id);
   renderNotes();
   if(panel?.classList.contains('show')){
@@ -832,7 +844,7 @@ function initExtras(){
     const fpsR = timecodeNominalFps(fps);
     const sep = encoreParts(0, fps, State.dropFrame).df ? ';' : ':';
     const fpsLabel = Number.isInteger(fps) ? String(fps) : String(fps);
-    return `時:分:秒:格 · 目前 ${fpsLabel} fps（上限 59:59:59${sep}${String(fpsR - 1).padStart(2, '0')}）`;
+    return `${fpsLabel} fps · 上限 59:59:59${sep}${String(fpsR - 1).padStart(2, '0')}`;
   };
   const setShiftHint = (hintEl, detail) => {
     if (!hintEl) return;
@@ -920,7 +932,11 @@ function initExtras(){
     if(panel.id==='checkPanel'){
       bindOverlayResize(panel,{minWidth:340,minHeight:200,storageKey:'subtool_panel_size_checkPanel'});
     }else if(panel.id==='mixerPanel'){
-      bindOverlayResize(panel,{minWidth:360,minHeight:320});
+      bindOverlayResize(panel,{minWidth:360,minHeight:320,storageKey:'subtool_panel_size_mixerPanel'});
+    }else if(panel.id==='historyPanel'){
+      bindOverlayResize(panel,{minWidth:280,minHeight:220,storageKey:'subtool_panel_size_historyPanel'});
+    }else if(panel.id==='notesPanel'){
+      bindOverlayResize(panel,{minWidth:320,minHeight:240,storageKey:'subtool_panel_size_notesPanel'});
     }
     panel.addEventListener('keydown',e=>{
       if(e.key!=='Escape'||e.isComposing||e.keyCode===229)return;
@@ -1349,6 +1365,18 @@ async function initDesktop(){
       renderAll();
       return true;
     },
+    onMatchTime: ({ targetCueId, sourceCueId }) => {
+      const res = applyCompareCueTime({ targetCueId, sourceCueId });
+      if (!res.ok) return false;
+      if (res.changed) renderAll();
+      return true;
+    },
+    onMatchText: ({ targetCueId, sourceCueId }) => {
+      const res = applyCompareCueText({ targetCueId, sourceCueId });
+      if (!res.ok) return false;
+      if (res.changed) renderAll();
+      return true;
+    },
   });
   if (DESK.onCompareCommand) {
     DESK.onCompareCommand(command => {
@@ -1360,6 +1388,7 @@ async function initDesktop(){
   if (DESK.onMixerCommand) DESK.onMixerCommand(command => handleDetachedMixerCommand(command));
   if (DESK.onMixerClosed) DESK.onMixerClosed(() => handleDetachedMixerClosed());
   on('mixer:openProjectSettings', () => AudioRouting.openOutputSettings?.());
+  on('mixer:transportKey', ({ action } = {}) => { if (action) dispatchWorkspaceAction(action); });
   if (DESK.onMacEditAction) {
     const WORKSPACE_MAC_EDIT_MAP = {
       undo: 'undo',
@@ -1379,6 +1408,10 @@ async function initDesktop(){
     });
   }
   if (DESK.onAppRequestClose) {
+    const closeDesktopApp = () => {
+      if (State.playing) Media.pause();
+      DESK.closeApp();
+    };
     DESK.onAppRequestClose(() => {
       if (isProjectDirty()) {
         const dialog = openModal('儲存變更', '關閉前是否要儲存專案？', [
@@ -1387,14 +1420,14 @@ async function initDesktop(){
             const pth = await Project.save();
             if (!dialog.isCurrent()) return;
             dialog.close({ committed: true });
-            if (pth && !isProjectDirty()) DESK.closeApp();
+            if (pth && !isProjectDirty()) closeDesktopApp();
             else DESK.cancelCloseApp?.();
           }},
-          {label: '不儲存', act: () => { closeModal({ committed: true }); DESK.closeApp(); }},
+          {label: '不儲存', act: async () => { closeModal({ committed: true }); await Project.discardActiveDraft?.(); closeDesktopApp(); }},
           {label: '取消', act: () => { DESK.cancelCloseApp?.(); closeModal(); }}
         ], { onDismiss: () => { DESK.cancelCloseApp?.(); }, onReplaced: () => { DESK.cancelCloseApp?.(); } });
       } else {
-        DESK.closeApp();
+        closeDesktopApp();
       }
     });
   }

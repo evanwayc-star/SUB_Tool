@@ -187,6 +187,33 @@ let _backupInFlight = null;
 let _lastSavedContent = null; // 已儲存的內容投影，排除播放點、縮放與來源 FPS
 let _savedWriteRevision = 0; // 相同 bytes 的成功寫入，也是一份不能被載入 completion 取代的回覆。
 let _autoRelinkNeedsSave = false; // 載入時找到新素材路徑，但磁碟上的專案尚未寫入新路徑
+let _draftId = null;
+let _lastDraftContent = null;
+let _draftDebounceTimer = null;
+let _restoredUnsavedDraft = false;
+const DRAFT_ID_FORMAT = /^[A-Za-z0-9_-]{1,80}$/;
+
+function _ensureDraftId(){
+  if(typeof _draftId === 'string' && DRAFT_ID_FORMAT.test(_draftId)) return _draftId;
+  _draftId = `draft_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  return _draftId;
+}
+
+function _clearDraftTimer(){
+  if(_draftDebounceTimer){ clearTimeout(_draftDebounceTimer); _draftDebounceTimer = null; }
+}
+
+async function _discardActiveDraft(){
+  _clearDraftTimer();
+  const id = _draftId;
+  _draftId = null;
+  _lastDraftContent = null;
+  _restoredUnsavedDraft = false;
+  if(id && IS_DESKTOP && typeof DESK?.removeProjectDraft === 'function'){
+    try{ await DESK.removeProjectDraft(id); }catch(_){}
+    emit('project:draftsChanged');
+  }
+}
 const _projectLoadSession = new ProjectLoadSession({
   media: Media,
   desktop: IS_DESKTOP,
@@ -466,9 +493,11 @@ function _onSaved(fullPath, webName, snapshot){
   if(fullPath){
     _savePath=fullPath;
     _saveBaseName=fullPath.replace(/\\/g,'/').split('/').pop().replace(/\.subtool$/i,'');
+    void _discardActiveDraft();
     setStatus('專案已儲存：'+fullPath,'ok');
   } else {
     _saveBaseName=(webName||'').replace(/\.subtool$/i,'');
+    _restoredUnsavedDraft = false;
     setStatus('專案已儲存：'+webName,'ok');
   }
   _lastSavedContent = snapshot;
@@ -519,8 +548,65 @@ function _saveProject(asNew){
   return result;
 }
 
+function scheduleUnsavedDraftBackup(delayMs = 8000){
+  if(!IS_DESKTOP || typeof DESK?.saveProjectDraft !== 'function' || _savePath) return;
+  _clearDraftTimer();
+  _draftDebounceTimer = setTimeout(() => {
+    _draftDebounceTimer = null;
+    void _saveUnsavedDraft();
+  }, Math.max(0, Number(delayMs) || 0));
+}
+
+async function _saveUnsavedDraft(){
+  if(!IS_DESKTOP || typeof DESK?.saveProjectDraft !== 'function' || _savePath || _backupInFlight?.()) return false;
+  const data = _buildProjectData();
+  const content = _projectContentString(data);
+  if(content === _lastDraftContent || content === _lastSavedContent) return false;
+  const hasAnyContent = (Array.isArray(data.cues) && data.cues.length > 0)
+    || (Array.isArray(data.clips) && data.clips.length > 0)
+    || (Array.isArray(data.externalAudioSources) && data.externalAudioSources.length > 0)
+    || (Array.isArray(data.notes) && data.notes.length > 0)
+    || (Array.isArray(data.sceneCuts) && data.sceneCuts.length > 0)
+    || (Array.isArray(data.sequences) && data.sequences.some(s => (s?.cues?.length || s?.clips?.length || s?.notes?.length)));
+  if(!hasAnyContent) return false;
+
+  const ownsWorkspace = Project.captureWorkspaceOwnership();
+  const draftId = _ensureDraftId();
+  const ownsTarget = () => ownsWorkspace() && !_savePath && _draftId === draftId;
+  const mediaLabel = State.mediaName ? State.mediaName.replace(/\.[^.]+$/, '') : '';
+  const baseLabel = _saveBaseName || mediaLabel || '未命名專案';
+  const payload = bytesToB64(_buildBytes(data));
+  _backupInFlight = ownsTarget;
+  try {
+    let ok = false;
+    try {
+      ok = await DESK.saveProjectDraft({
+        id: draftId,
+        name: baseLabel,
+        projectName: `${baseLabel}.subtool`,
+        savedAt: Date.now(),
+        payload,
+      });
+    } catch (_) {
+      ok = false;
+    }
+    if(!ownsTarget() || !ok) return false;
+    _lastDraftContent = content;
+    setStatus(`自動暫存草稿：${baseLabel}`, 'ok');
+    emit('project:draftsChanged');
+    return true;
+  } finally {
+    if(_backupInFlight === ownsTarget) _backupInFlight = null;
+  }
+}
+
 function startBackupTimer(){
-  if (IS_DESKTOP && _savePath && !_autoSaveTimer) _autoSaveTimer = setInterval(_autoSave, 3*60*1000);
+  if (IS_DESKTOP && _savePath) {
+    _clearDraftTimer();
+    if (!_autoSaveTimer) _autoSaveTimer = setInterval(_autoSave, 3*60*1000);
+  } else if (IS_DESKTOP && typeof DESK?.saveProjectDraft === 'function') {
+    scheduleUnsavedDraftBackup(4000);
+  }
 }
 
 async function _autoSave(){
@@ -608,7 +694,7 @@ function confirmDiscardUnsaved(title = '開啟另一個專案'){
           const pth=await Project.save();
           finish(!!pth&&!isProjectDirty());
         }},
-        {label:'不儲存直接開啟',act:()=>finish(true)},
+        {label:'不儲存直接開啟',act:()=>{ void _discardActiveDraft(); finish(true); }},
         {label:'取消',act:()=>finish(false)},
       ],{onDismiss:cancel,onReplaced:cancel});
   });
@@ -625,6 +711,7 @@ function resetProject(){
   _editGuardDone=false;
   _savePath=null;
   _saveBaseName=null;
+  void _discardActiveDraft();
   _publishProjectIdentity();
   _lastSavedContent=null;
   _lastBackupContent=null;
@@ -742,6 +829,7 @@ async function _confirmProjectReplacement(consent,generation){
 
 function _needsProjectSave(content) {
   if (_autoRelinkNeedsSave) return true;
+  if (_restoredUnsavedDraft && !_savePath) return true;
   // 空軌道的名稱、樣式、格網與交付範圍也是持久內容，與有無字幕／片段無關。
   // 新工作區和磁碟存檔都以同一份 committed snapshot 作為乾淨基準。
   return content !== _lastSavedContent;
@@ -985,6 +1073,18 @@ const Project = {
   // 交付准入也必須看見離線／尚未完成復原的 placement；不交出 restore plan owner。
   unrestoredClips(){ return _unrestoredClips().map(clip=>Seq.persistentMetadata(clip)); },
   identity: _projectIdentity,
+  activeDraftId(){ return _draftId; },
+  scheduleUnsavedDraftBackup,
+  saveUnsavedDraftNow(){ return _saveUnsavedDraft(); },
+  discardActiveDraft(){ return _discardActiveDraft(); },
+  openDraft(draftId){
+    if(!IS_DESKTOP || typeof DESK?.openProjectDraft !== 'function') return Promise.resolve(false);
+    return this.open(async () => {
+      const input = await DESK.openProjectDraft(draftId);
+      if (!input) throw new Error('找不到此未存檔草稿，可能已被移除');
+      return input;
+    });
+  },
   // save/saveAs 回傳 Promise<路徑|名稱|null>：null=失敗或使用者取消。
   // 呼叫端（如關閉前儲存流程）可 await 確認真正寫入完成後再繼續。
   continueLoad(generation,work){
@@ -1030,17 +1130,25 @@ const Project = {
   async _checkMissingFonts(data) {
     await loadFonts({ eagerOnly: true });
     const requiredFonts = new Set();
-    if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-      for (const t of data.tracks) {
-        if (t.font) requiredFonts.add(t.font);
-        else requiredFonts.add(STYLE_DEFAULTS.font);
+    const collectFonts = (tracksList, cuesList) => {
+      if (Array.isArray(tracksList) && tracksList.length > 0) {
+        for (const t of tracksList) {
+          if (t?.font) requiredFonts.add(t.font);
+          else requiredFonts.add(STYLE_DEFAULTS.font);
+        }
+      } else {
+        requiredFonts.add(STYLE_DEFAULTS.font);
       }
-    } else {
-      requiredFonts.add(STYLE_DEFAULTS.font);
-    }
-    if (Array.isArray(data.cues)) {
-      for (const c of data.cues) {
-        if (c.style && c.style.font) requiredFonts.add(c.style.font);
+      if (Array.isArray(cuesList)) {
+        for (const c of cuesList) {
+          if (c?.style && c.style.font) requiredFonts.add(c.style.font);
+        }
+      }
+    };
+    collectFonts(data.tracks, data.cues);
+    if (Array.isArray(data.sequences)) {
+      for (const seq of data.sequences) {
+        if (seq && typeof seq === 'object') collectFonts(seq.tracks, seq.cues);
       }
     }
     for (const font of requiredFonts) {
@@ -1330,8 +1438,24 @@ const Project = {
     _autoRelinkNeedsSave = autoRelinked;
     const plan=_projectLoadSession.activePlan;
     // 載入既有專案時記錄儲存路徑，自動備份用
-    if(r.path){ _savePath=r.path; _saveBaseName=r.path.replace(/\\/g,'/').split('/').pop().replace(/\.subtool$/i,''); startBackupTimer(); }
-    else { _savePath=null; _saveBaseName=(r.projectName||r.name||'').replace(/\.subtool$/i,'')||null; }
+    if(r.path){
+      _savePath=r.path;
+      _saveBaseName=r.path.replace(/\\/g,'/').split('/').pop().replace(/\.subtool$/i,'');
+      void _discardActiveDraft();
+      startBackupTimer();
+    } else {
+      _savePath=null;
+      _saveBaseName=(r.projectName||r.name||'').replace(/\.subtool$/i,'')||null;
+      if(typeof r.id==='string' && DRAFT_ID_FORMAT.test(r.id)){
+        _draftId = r.id;
+        _restoredUnsavedDraft = true;
+        _lastDraftContent = _projectContentString(_buildProjectData());
+      } else {
+        _draftId = null;
+        _restoredUnsavedDraft = false;
+        _lastDraftContent = null;
+      }
+    }
     _publishProjectIdentity();
     if(mp){
       if(mediaStat?.exists){

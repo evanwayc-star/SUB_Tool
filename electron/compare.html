@@ -29,6 +29,7 @@
       --missing-bg: #10141c;
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     ::-webkit-scrollbar { width: 8px; height: 8px; }
     ::-webkit-scrollbar-track { background: var(--bg); }
     ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.14); border: 2px solid transparent; background-clip: padding-box; border-radius: 6px; }
@@ -60,6 +61,7 @@
       transition: border-color 0.15s ease, background-color 0.15s ease;
     }
     select:hover { border-color: rgba(255,255,255,0.26); background-color: var(--surface-hover); }
+    select:focus-visible { border-color: rgba(245, 158, 11, 0.72); outline: none; }
 
     /* Controls (Master UI Filter Chips & Switch, Obsidian Material) */
     .controls { display: flex; flex: 1; flex-direction: column; gap: 6px; align-items: center; justify-content: center; }
@@ -73,6 +75,7 @@
       display: inline-flex; align-items: center; gap: 5px;
     }
     .pill-toggle:hover:not(:disabled) { color: var(--text); border-color: var(--border-strong); background: var(--surface-raised); }
+    .pill-toggle:focus-visible { border-color: rgba(245, 158, 11, 0.72); color: #ffffff; outline: none; }
     #toggleTime { --filter-color: var(--diff-time-text); --filter-bg: var(--diff-time-bg); }
     #toggleText { --filter-color: var(--diff-text-text); --filter-bg: var(--diff-text-bg); }
     #toggleStyle { --filter-color: var(--diff-style-text); --filter-bg: var(--diff-style-bg); }
@@ -110,6 +113,7 @@
     .switch:checked {
       background: rgba(245, 158, 11, 0.88); border-color: var(--accent-hover);
     }
+    .switch:focus-visible { border-color: rgba(245, 158, 11, 0.82); outline: none; }
     .switch:checked::before {
       transform: translateX(14px); background: #fffbeb;
     }
@@ -217,7 +221,31 @@
       border-color: rgba(168, 85, 247, 0.3);
     }
     
-    .comparison-summary{flex:none;padding:6px 16px;border-bottom:1px solid var(--border);color:var(--text-dim);font-size:12px;line-height:1.5}
+    .comparison-bar{flex:none;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 10px;padding:5px 16px;border-bottom:1px solid var(--border);background:rgba(19,23,34,0.65)}
+    .comparison-summary{flex:1 1 160px;min-width:0;color:var(--text-dim);font-size:12px;line-height:1.5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    .compare-search-input{
+      flex:0 1 190px;min-width:120px;height:24px;padding:2px 8px;
+      border:1px solid var(--border-strong);border-radius:6px;background:var(--bg);
+      color:var(--text);font:inherit;font-size:12px;
+      transition:border-color .14s ease,box-shadow .14s ease;
+    }
+    .compare-search-input::placeholder { color: var(--text-muted); }
+    .compare-search-input:focus-visible{border-color:var(--accent);box-shadow:0 0 0 2px rgba(245,158,11,0.2)}
+    .compare-search-input:disabled{opacity:.45}
+    .diff-nav{display:inline-flex;align-items:center;gap:6px;flex:none}
+    .diff-nav-pos{color:var(--accent);font-size:11.5px;font-weight:650;font-variant-numeric:tabular-nums;padding:0 4px}
+    .diff-nav-pos[hidden]{display:none}
+    .diff-nav-btn{
+      border:1px solid var(--border-strong);background:var(--surface-raised);border-radius:6px;
+      color:var(--text);cursor:pointer;font:inherit;font-size:11.5px;font-weight:550;
+      min-height:24px;padding:2px 9px;display:inline-flex;align-items:center;gap:4px;
+      transition:background-color .14s ease,border-color .14s ease,color .14s ease;
+    }
+    .diff-nav-btn:hover:not(:disabled){background:var(--surface-hover);border-color:rgba(255,255,255,0.3);color:#fff}
+    .diff-nav-btn:focus-visible{border-color:rgba(245, 158, 11, 0.72);color:#fff;outline:none}
+    .diff-nav-btn:disabled{opacity:.42;cursor:default}
+    .row.is-current-diff .cell{background:rgba(245,158,11,0.09);box-shadow:inset 0 0 0 1px rgba(245,158,11,0.28)}
+    .row.is-current-diff .icons-col{background:rgba(245,158,11,0.12)}
     .difference-description{grid-column:1/-1;margin:0;padding:3px 16px 5px;border-bottom:1px solid var(--border);color:var(--text-dim);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
     #emptyState { grid-column: 1 / -1; display: grid; align-content:center; justify-items:center; gap:8px; min-height: min(220px, 42vh); padding: 18px; color: var(--text-dim); text-align: center; font-size: 13px; line-height:1.6; }
     #emptyState strong{color:var(--text);font-size:16px;font-weight:600}
@@ -241,6 +269,7 @@
     }
     
     .menu-item { width:100%;border:0;background:none;text-align:left;font:inherit;padding: 10px 14px; border-radius: 6px; color: var(--text); cursor: pointer; font-size: 13px; display: flex; align-items: center; gap: 10px; transition: background-color 0.15s ease, color 0.15s ease; }
+    .menu-item[hidden] { display: none; }
     .menu-item:hover { background: rgba(255,255,255,0.1); color: #fff; }
     .menu-item svg { width: 14px; height: 14px; opacity: 0.8; }
     
@@ -249,7 +278,7 @@
       .track-select-group:last-child{grid-row:1;grid-column:2}
       .controls { grid-column:1/-1;grid-row:2;flex-direction: row;flex-wrap:wrap; justify-content: space-between; width: 100%; }
       .cell { padding: 8px 10px; }
-      .difference-description,.comparison-summary{padding-inline:10px}
+      .difference-description,.comparison-bar{padding-inline:10px}
       .scroll-container{grid-template-columns:minmax(0,1fr) 22px minmax(0,1fr)}
     }
     @media(prefers-reduced-motion:reduce){select,.pill-toggle,.check,.switch,.switch::before,.icons-col,.icon,.menu-item{transition:none}.context-menu.show{animation:none}}
@@ -286,15 +315,32 @@
       <select id="selB" disabled></select>
     </div>
   </header>
-  <div class="comparison-summary" id="comparisonStatus" role="status">載入中…</div>
+  <div class="comparison-bar">
+    <div class="comparison-summary" id="comparisonStatus" role="status">載入中…</div>
+    <input type="search" id="compareSearchInput" class="compare-search-input" placeholder="篩選文字或時碼…" aria-label="篩選比對字幕" autocomplete="off" disabled>
+    <button type="button" class="diff-nav-btn" id="swapTracksBtn" disabled title="對調左右兩側比對的字幕軌">⇄ 對調軌道</button>
+    <div class="diff-nav" role="group" aria-label="差異跳轉">
+      <span class="diff-nav-pos" id="diffNavPos" hidden></span>
+      <button type="button" class="diff-nav-btn" id="prevDiffBtn" disabled title="上一處差異 (Alt+↑)">↑ 上一處</button>
+      <button type="button" class="diff-nav-btn" id="nextDiffBtn" disabled title="下一處差異 (Alt+↓)">↓ 下一處</button>
+    </div>
+  </div>
 
   <main class="scroll-container" id="container">
     <div id="emptyState">載入中…</div>
   </main>
 
-  <div id="ctxMenu" class="context-menu" role="menu" tabindex="-1" aria-label="字幕樣式動作">
+  <div id="ctxMenu" class="context-menu" role="menu" tabindex="-1" aria-label="字幕比對動作">
+    <button type="button" class="menu-item" id="miMatchTime" role="menuitem">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      套用另一側時間碼
+    </button>
+    <button type="button" class="menu-item" id="miMatchText" role="menuitem">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      套用另一側字幕文字
+    </button>
     <button type="button" class="menu-item" id="miMatchStyle" role="menuitem">
-      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
       匹配另一側樣式
     </button>
   </div>
@@ -304,12 +350,21 @@
     let plan = null;
     let ctxTarget = null;
     let ctxOrigin = null;
+    let currentDiffKey = null;
     const checks = { time: true, text: true, style: true };
     const container = document.getElementById('container');
     const selA = document.getElementById('selA');
     const selB = document.getElementById('selB');
     const hideIdentical = document.getElementById('hideIdentical');
     const ctxMenu = document.getElementById('ctxMenu');
+    const prevDiffBtn = document.getElementById('prevDiffBtn');
+    const nextDiffBtn = document.getElementById('nextDiffBtn');
+    const swapTracksBtn = document.getElementById('swapTracksBtn');
+    const diffNavPos = document.getElementById('diffNavPos');
+    const compareSearchInput = document.getElementById('compareSearchInput');
+    const miMatchTime = document.getElementById('miMatchTime');
+    const miMatchText = document.getElementById('miMatchText');
+    const miMatchStyle = document.getElementById('miMatchStyle');
 
     function closeContextMenu(restoreFocus = false) {
       if (!ctxTarget) return;
@@ -336,10 +391,12 @@
 
     function highlightDiff(first, second, cssClass, active) {
       if (!active) return { left: escapeHtml(first), right: escapeHtml(second) };
-      // 先比較原字元，再各段跳脫，否則共同前後綴可能切斷 &amp; 等 entity。
+      // 先比較原字元（Array.from 保留 surrogate pairs），再各段跳脫，否則共同前後綴可能切斷 &amp; 等 entity。
       const left = Array.from(String(first == null ? '' : first));
       const right = Array.from(String(second == null ? '' : second));
-      if (left.join('') === right.join('')) return { left: escapeHtml(first), right: escapeHtml(second) };
+      if (left.length === right.length && left.every((ch, idx) => ch === right[idx])) {
+        return { left: escapeHtml(first), right: escapeHtml(second) };
+      }
       let start = 0;
       while (start < left.length && start < right.length && left[start] === right[start]) start += 1;
       let leftEnd = left.length - 1;
@@ -350,9 +407,59 @@
       }
       const escaped = value => escapeHtml(value.join(''));
       const mark = value => value.length ? '<span class="' + cssClass + '">' + escaped(value) + '</span>' : '';
+      const midLeft = left.slice(start, leftEnd + 1);
+      const midRight = right.slice(start, rightEnd + 1);
+      if (midLeft.length > 0 && midRight.length > 0 && (left.length + right.length) <= 400) {
+        const m = midLeft.length;
+        const n = midRight.length;
+        const width = n + 1;
+        const dp = new Uint16Array((m + 1) * width);
+        for (let i = m - 1; i >= 0; i -= 1) {
+          const rowOff = i * width;
+          const nextRowOff = (i + 1) * width;
+          const lch = midLeft[i];
+          for (let j = n - 1; j >= 0; j -= 1) {
+            dp[rowOff + j] = lch === midRight[j]
+              ? dp[nextRowOff + j + 1] + 1
+              : Math.max(dp[nextRowOff + j], dp[rowOff + j + 1]);
+          }
+        }
+        const leftSegs = [];
+        const rightSegs = [];
+        const pushSeg = (segs, same, ch) => {
+          const prev = segs[segs.length - 1];
+          if (prev && prev.same === same) prev.chars.push(ch);
+          else segs.push({ same, chars: [ch] });
+        };
+        let i = 0;
+        let j = 0;
+        while (i < m && j < n) {
+          if (midLeft[i] === midRight[j]) {
+            pushSeg(leftSegs, true, midLeft[i]);
+            pushSeg(rightSegs, true, midRight[j]);
+            i += 1;
+            j += 1;
+          } else if (dp[(i + 1) * width + j] >= dp[i * width + (j + 1)]) {
+            pushSeg(leftSegs, false, midLeft[i]);
+            i += 1;
+          } else {
+            pushSeg(rightSegs, false, midRight[j]);
+            j += 1;
+          }
+        }
+        while (i < m) { pushSeg(leftSegs, false, midLeft[i]); i += 1; }
+        while (j < n) { pushSeg(rightSegs, false, midRight[j]); j += 1; }
+        const renderSegs = segs => segs.map(seg => seg.same ? escaped(seg.chars) : mark(seg.chars)).join('');
+        const prefix = escaped(left.slice(0, start));
+        const suffix = escaped(left.slice(leftEnd + 1));
+        return {
+          left: prefix + renderSegs(leftSegs) + suffix,
+          right: prefix + renderSegs(rightSegs) + suffix,
+        };
+      }
       return {
-        left: escaped(left.slice(0, start)) + mark(left.slice(start, leftEnd + 1)) + escaped(left.slice(leftEnd + 1)),
-        right: escaped(right.slice(0, start)) + mark(right.slice(start, rightEnd + 1)) + escaped(right.slice(rightEnd + 1)),
+        left: escaped(left.slice(0, start)) + mark(midLeft) + escaped(left.slice(leftEnd + 1)),
+        right: escaped(right.slice(0, start)) + mark(midRight) + escaped(right.slice(rightEnd + 1)),
       };
     }
 
@@ -361,15 +468,18 @@
       vertical:'直書',bgBox:'底框',bgColor:'底框顏色',bgAlpha:'底框透明度',
       posX:'水平位置',posY:'垂直位置',align:'水平對齊',valign:'垂直對齊',angle:'旋轉角度' };
 
-    function cellHtml(cue, number, startHtml, endHtml, textHtml, sourceCueId, descriptionId) {
+    function cellHtml(cue, number, startHtml, endHtml, textHtml, styleSourceCueId, timeSourceCueId, textSourceCueId, descriptionId) {
       if (!cue) return '<div class="cell missing" aria-label="此側無字幕">—</div>';
-      const source = sourceCueId ? ' data-source-cue-id="' + escapeHtml(sourceCueId) + '"' : '';
+      const source = styleSourceCueId ? ' data-source-cue-id="' + escapeHtml(styleSourceCueId) + '"' : '';
+      const timeSource = timeSourceCueId ? ' data-time-source-cue-id="' + escapeHtml(timeSourceCueId) + '"' : '';
+      const textSource = textSourceCueId ? ' data-text-source-cue-id="' + escapeHtml(textSourceCueId) + '"' : '';
       const badge = number == null ? '' : '<span class="badge">#' + number + '</span>';
       const startDisplay = startHtml || '--:--:--:--';
       const endDisplay = endHtml || '--:--:--:--';
-      return '<button type="button" class="cell" data-cue-id="' + escapeHtml(cue.id) + '"' + source
+      const hasMenu = Boolean(styleSourceCueId || timeSourceCueId || textSourceCueId);
+      return '<button type="button" class="cell" data-cue-id="' + escapeHtml(cue.id) + '"' + source + timeSource + textSource
         + (descriptionId ? ' aria-describedby="' + descriptionId + '"' : '')
-        + ' title="前往此字幕' + (sourceCueId ? '；右鍵或 Shift+F10 可匹配另一側樣式' : '') + '">'
+        + ' title="前往此字幕' + (hasMenu ? '；右鍵或 Shift+F10 可套用另一側時間碼、文字或樣式' : '') + '">'
         + '<span class="tc">' + badge + '<span class="timecode">' + startDisplay + '</span> → <span class="timecode">' + endDisplay + '</span></span>'
         + '<span class="txt">' + textHtml + '</span></button>';
     }
@@ -397,6 +507,47 @@
       }
     }
 
+    function syncDiffNavigation() {
+      const diffRows = [...container.querySelectorAll('.row[data-diff-row="1"]')];
+      const hasDiffs = Boolean(plan && plan.selection && diffRows.length > 0);
+      if (prevDiffBtn) prevDiffBtn.disabled = !hasDiffs;
+      if (nextDiffBtn) nextDiffBtn.disabled = !hasDiffs;
+      if (!hasDiffs) {
+        currentDiffKey = null;
+        if (diffNavPos) { diffNavPos.textContent = ''; diffNavPos.hidden = true; }
+        return;
+      }
+      const matchedIdx = currentDiffKey ? diffRows.findIndex(r => r.dataset.diffKey === currentDiffKey) : -1;
+      diffRows.forEach((r, idx) => r.classList.toggle('is-current-diff', idx === matchedIdx));
+      if (diffNavPos) {
+        if (matchedIdx >= 0) {
+          diffNavPos.textContent = `${matchedIdx + 1} / ${diffRows.length}`;
+          diffNavPos.hidden = false;
+        } else {
+          diffNavPos.textContent = '';
+          diffNavPos.hidden = true;
+        }
+      }
+    }
+
+    function stepDiff(dir) {
+      const diffRows = [...container.querySelectorAll('.row[data-diff-row="1"]')];
+      if (!diffRows.length || !payload) return;
+      const curIdx = currentDiffKey ? diffRows.findIndex(r => r.dataset.diffKey === currentDiffKey) : -1;
+      const nextIdx = curIdx < 0
+        ? (dir >= 0 ? 0 : diffRows.length - 1)
+        : ((curIdx + dir + diffRows.length) % diffRows.length);
+      const targetRow = diffRows[nextIdx];
+      currentDiffKey = targetRow.dataset.diffKey || null;
+      syncDiffNavigation();
+      const targetCell = targetRow.querySelector('.cell[data-cue-id]');
+      targetCell?.scrollIntoView?.({ block: 'center' });
+      const cueId = targetCell?.dataset.cueId;
+      if (cueId && window.subtool?.sendCommand) {
+        window.subtool.sendCommand({ type: 'seek', revision: payload.revision, cueId });
+      }
+    }
+
     function renderRows() {
       const focusedCell = document.activeElement?.closest('.cell[data-cue-id]')
         || (ctxMenu.contains(document.activeElement) ? ctxOrigin : null);
@@ -408,6 +559,7 @@
         syncDiffCountBadges(null);
         status.textContent = '尚無可比對的字幕軌';
         emptyState('尚無字幕軌', '請於主視窗新增或匯入字幕軌。');
+        syncDiffNavigation();
         if (focusedCueId) document.getElementById('emptyState').focus();
         return;
       }
@@ -415,14 +567,24 @@
         syncDiffCountBadges(null);
         status.textContent = '兩側皆無字幕';
         emptyState('兩軌皆無字幕', '請切換字幕軌或匯入字幕。');
+        syncDiffNavigation();
         if (focusedCueId) selA.focus();
         return;
       }
       syncDiffCountBadges(plan.rows);
+      const searchQ = (compareSearchInput?.value || '').trim().toLowerCase();
       let html = '';
       let shown = 0;
       for (const row of plan.rows) {
         if (hideIdentical.checked && !row.active.any) continue;
+        if (searchQ) {
+          const hay = [
+            row.left?.text, row.right?.text,
+            row.left?.startTimecode, row.left?.endTimecode,
+            row.right?.startTimecode, row.right?.endTimecode,
+          ].filter(Boolean).join(' ').toLowerCase();
+          if (!hay.includes(searchQ)) continue;
+        }
         shown += 1;
         const start = highlightDiff(row.left && row.left.startTimecode, row.right && row.right.startTimecode, 'diff-time', row.active.time);
         const end = highlightDiff(row.left && row.left.endTimecode, row.right && row.right.endTimecode, 'diff-time', row.active.time);
@@ -435,15 +597,20 @@
           row.active.text ? '內容不同' : '', row.active.style ? styleTitle : ''].filter(Boolean).join(' · ');
         const leftSource = row.active.style && row.right ? row.right.id : null;
         const rightSource = row.active.style && row.left ? row.left.id : null;
+        const leftTimeSource = row.active.time && row.right && row.right.timed !== false ? row.right.id : null;
+        const rightTimeSource = row.active.time && row.left && row.left.timed !== false ? row.left.id : null;
+        const leftTextSource = row.active.text && row.right ? row.right.id : null;
+        const rightTextSource = row.active.text && row.left ? row.left.id : null;
+        const diffKey = (row.left?.id || '_') + ':' + (row.right?.id || '_');
         
-        html += '<div class="row">';
-        html += cellHtml(row.left, row.leftIndex, start.left, end.left, text.left, leftSource, descriptionId);
+        html += '<div class="row"' + (row.active.any ? ' data-diff-row="1" data-diff-key="' + escapeHtml(diffKey) + '"' : '') + '>';
+        html += cellHtml(row.left, row.leftIndex, start.left, end.left, text.left, leftSource, leftTimeSource, leftTextSource, descriptionId);
         html += '<div class="icons-col" aria-hidden="true">'
           + '<div class="icon ' + (row.active.time ? 'active time' : '') + '" title="' + (row.active.time ? '時間不同' : '') + '">' + iconTime + '</div>'
           + '<div class="icon ' + (row.active.text ? 'active text' : '') + '" title="' + (row.active.text ? '內容不同' : '') + '">' + iconText + '</div>'
           + '<div class="icon ' + (row.active.style ? 'active style' : '') + '" title="' + escapeHtml(row.active.style ? styleTitle : '') + '">' + iconStyle + '</div>'
           + '</div>';
-        html += cellHtml(row.right, row.rightIndex, start.right, end.right, text.right, rightSource, descriptionId);
+        html += cellHtml(row.right, row.rightIndex, start.right, end.right, text.right, rightSource, rightTimeSource, rightTextSource, descriptionId);
         if(descriptionId) html += '<p class="difference-description" role="note" tabindex="0" id="' + descriptionId
           + '" data-difference-for="' + escapeHtml(row.left?.id || row.right?.id || '') + '">' + escapeHtml(description) + '</p>';
         html += '</div>';
@@ -451,8 +618,10 @@
       const differences = plan.rows.filter(row => row.active.any).length;
       status.textContent = `顯示 ${shown} / ${plan.rows.length} 組 · ${differences} 組差異`;
       if (html) container.innerHTML = html;
+      else if (searchQ) emptyState('無符合搜尋條件的字幕');
       else if (!Object.values(checks).some(Boolean)) emptyState('已關閉所有比對項目', '請啟用時間、內容或樣式，或取消「隱藏無差異字幕」。');
       else emptyState('無符合差異', '取消「隱藏無差異字幕」可查看全部。');
+      syncDiffNavigation();
       if (focusedCueId) {
         const next = [...container.querySelectorAll('.cell[data-cue-id]')].find(cell => cell.dataset.cueId === focusedCueId);
         (next || selA).focus({ preventScroll: true });
@@ -484,6 +653,12 @@
       setTrackOptions(plan.tracks || []);
       for (const control of document.querySelectorAll('.header select, .header button, .header input')) {
         control.disabled = !plan.selection;
+      }
+      if (swapTracksBtn) {
+        swapTracksBtn.disabled = !plan?.selection || (plan.tracks?.length || 0) < 2;
+      }
+      if (compareSearchInput) {
+        compareSearchInput.disabled = !plan?.selection;
       }
       if (plan.selection) {
         selA.value = String(plan.selection.leftTrack);
@@ -521,26 +696,57 @@
     selA.addEventListener('change', sendSelection);
     selB.addEventListener('change', sendSelection);
     hideIdentical.addEventListener('change', renderRows);
+    compareSearchInput?.addEventListener('input', renderRows);
     document.getElementById('toggleTime').addEventListener('click', () => { checks.time = !checks.time; sendSelection(); });
     document.getElementById('toggleText').addEventListener('click', () => { checks.text = !checks.text; sendSelection(); });
     document.getElementById('toggleStyle').addEventListener('click', () => { checks.style = !checks.style; sendSelection(); });
+    prevDiffBtn?.addEventListener('click', () => stepDiff(-1));
+    nextDiffBtn?.addEventListener('click', () => stepDiff(1));
+    swapTracksBtn?.addEventListener('click', () => {
+      if (!plan?.selection || (plan.tracks?.length || 0) < 2) return;
+      const prevA = selA.value;
+      selA.value = selB.value;
+      selB.value = prevA;
+      sendSelection();
+    });
+
+    const MENU_CELL_SELECTOR = '.cell[data-source-cue-id], .cell[data-time-source-cue-id], .cell[data-text-source-cue-id]';
 
     container.addEventListener('click', event => {
       const cell = event.target.closest('.cell[data-cue-id]');
       if (!cell || !payload || !window.subtool?.sendCommand) return;
+      if ((window.getSelection?.()?.toString() || '').length > 0) return;
+      const parentRow = cell.closest('.row[data-diff-row="1"]');
+      if (parentRow) {
+        currentDiffKey = parentRow.dataset.diffKey || null;
+        syncDiffNavigation();
+      }
       window.subtool.sendCommand({ type: 'seek', revision: payload.revision, cueId: cell.dataset.cueId });
     });
 
     container.addEventListener('contextmenu', event => {
-      const cell = event.target.closest('.cell[data-source-cue-id]');
+      const cell = event.target.closest(MENU_CELL_SELECTOR);
       if (!cell || !payload) return;
       event.preventDefault();
       openContextMenu(cell, event.clientX, event.clientY);
     });
 
     function openContextMenu(cell, x, y) {
-      ctxTarget = { revision: payload.revision, targetCueId: cell.dataset.cueId, sourceCueId: cell.dataset.sourceCueId };
+      const styleSourceCueId = cell.dataset.sourceCueId || null;
+      const timeSourceCueId = cell.dataset.timeSourceCueId || null;
+      const textSourceCueId = cell.dataset.textSourceCueId || null;
+      if (!styleSourceCueId && !timeSourceCueId && !textSourceCueId) return;
+      ctxTarget = {
+        revision: payload.revision,
+        targetCueId: cell.dataset.cueId,
+        sourceCueId: styleSourceCueId,
+        timeSourceCueId,
+        textSourceCueId,
+      };
       ctxOrigin = cell;
+      if (miMatchTime) miMatchTime.hidden = !timeSourceCueId;
+      if (miMatchText) miMatchText.hidden = !textSourceCueId;
+      if (miMatchStyle) miMatchStyle.hidden = !styleSourceCueId;
       ctxMenu.classList.add('show');
       ctxMenu.style.left = Math.max(8, Math.min(x, innerWidth - ctxMenu.offsetWidth - 8)) + 'px';
       ctxMenu.style.top = Math.max(8, Math.min(y, innerHeight - ctxMenu.offsetHeight - 8)) + 'px';
@@ -549,11 +755,14 @@
 
     container.addEventListener('keydown', event => {
       if (event.isComposing || !(event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) return;
-      const cell = event.target.closest('.cell[data-source-cue-id]');
+      const cell = event.target.closest(MENU_CELL_SELECTOR);
       if (!cell || !payload) return;
       event.preventDefault();
       const rect = cell.getBoundingClientRect();
       openContextMenu(cell, rect.left + 16, rect.top + 24);
+    });
+    ctxMenu.addEventListener('mousedown', event => {
+      event.preventDefault();
     });
     ctxMenu.addEventListener('keydown', event => {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeContextMenu(true); }
@@ -564,18 +773,43 @@
     window.addEventListener('blur', () => closeContextMenu());
     container.addEventListener('scroll', () => closeContextMenu(), { passive: true });
 
-    // 禁止 Tab 移焦與空白鍵／Enter 觸發按鈕，避免誤觸控制項。
+    // 支援 Alt+↑/↓ 與 F7/F8 快速跳轉差異；禁止一般按鈕的 Tab 移焦與空白鍵誤觸。
     document.addEventListener('keydown', event => {
       if (event.isComposing || event.keyCode === 229) return;
+      if (!event.ctrlKey && !event.metaKey && ((event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) || event.key === 'F7' || event.key === 'F8')) {
+        event.preventDefault();
+        stepDiff(event.key === 'ArrowUp' || event.key === 'F7' ? -1 : 1);
+        return;
+      }
+      if (event.target === compareSearchInput) {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          if (compareSearchInput.value) {
+            compareSearchInput.value = '';
+            renderRows();
+          } else {
+            compareSearchInput.blur();
+          }
+          return;
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault();
+          stepDiff(event.shiftKey ? -1 : 1);
+          return;
+        }
+        return;
+      }
       if (event.key === 'Tab' || event.key === 'Enter' || event.key === ' ') event.preventDefault();
     }, true);
     document.addEventListener('pointerup', () => {
       const ae = document.activeElement;
-      if (ae?.matches?.('button, input[type="checkbox"], input[type="radio"]')) ae.blur();
+      if (ae?.classList?.contains('cell') && (window.getSelection?.()?.toString() || '').length > 0) return;
+      if (ae && !ctxMenu.contains(ae) && ae.matches?.('button, input[type="checkbox"], input[type="radio"]')) ae.blur();
     }, true);
     document.addEventListener('click', event => {
       if (event.detail <= 0) return;
       const control = event.target.closest?.('button, input[type="checkbox"], input[type="radio"]');
+      if (control?.classList?.contains('cell') && (window.getSelection?.()?.toString() || '').length > 0) return;
       if (control && control === document.activeElement) control.blur();
     }, true);
     document.addEventListener('change', event => {
@@ -589,8 +823,32 @@
       if (!ctxMenu.contains(event.target)) closeContextMenu();
     });
 
+    miMatchTime?.addEventListener('click', () => {
+      if (ctxTarget?.timeSourceCueId && payload && window.subtool?.sendCommand) {
+        window.subtool.sendCommand({
+          type: 'match-time',
+          revision: ctxTarget.revision,
+          targetCueId: ctxTarget.targetCueId,
+          sourceCueId: ctxTarget.timeSourceCueId,
+        });
+      }
+      closeContextMenu(true);
+    });
+
+    miMatchText?.addEventListener('click', () => {
+      if (ctxTarget?.textSourceCueId && payload && window.subtool?.sendCommand) {
+        window.subtool.sendCommand({
+          type: 'match-text',
+          revision: ctxTarget.revision,
+          targetCueId: ctxTarget.targetCueId,
+          sourceCueId: ctxTarget.textSourceCueId,
+        });
+      }
+      closeContextMenu(true);
+    });
+
     document.getElementById('miMatchStyle').addEventListener('click', () => {
-      if (ctxTarget && payload && window.subtool?.sendCommand) {
+      if (ctxTarget?.sourceCueId && payload && window.subtool?.sendCommand) {
         window.subtool.sendCommand({
           type: 'match-style',
           revision: ctxTarget.revision,

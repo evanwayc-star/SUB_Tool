@@ -75,7 +75,7 @@ describe('辨識設定草稿由同一 live dialog 保留',()=>{
       expect(localStorage.getItem('subtool_asr_config')).not.toContain('synthetic-old');
     } finally {delete window.subtool;}
   });
-  it('OpenAI 供應商時間在服務截止前仍可用，截止日起明示本機模型、開窗不會下載或辨識',async()=>{
+  it('OpenAI 時間依據無硬編碼日期鎖，跨日期皆保持雙模式可選且開窗不會自動下載或辨識',async()=>{
     const date=vi.spyOn(Date,'now');
     const target=source('cutoff',{audioBuffer:pcm(.4)});State.clips=[target];
     try{
@@ -83,10 +83,10 @@ describe('辨識設定草稿由同一 live dialog 保留',()=>{
       date.mockReturnValue(Date.UTC(2027,1,26)-1);await open(target);
       expect(element('asrOpenAiTiming').value).toBe('provider');
       expect(element('asrOpenAiTiming').options[0].disabled).toBe(false);
-      date.mockReturnValue(Date.UTC(2027,1,26));await open(target);
-      expect(element('asrOpenAiTiming').value).toBe('local');expect(getAsrConfig().openaiTiming).toBe('local');
-      expect(element('asrOpenAiTiming').options[0].disabled).toBe(true);
-      expect(element('asrOpenAiTimingField').textContent).toContain('首次使用會下載 Whisper');
+      date.mockReturnValue(Date.UTC(2028,5,1));await open(target);
+      expect(element('asrOpenAiTiming').value).toBe('provider');
+      expect(element('asrOpenAiTiming').options[0].disabled).toBe(false);
+      expect(element('asrOpenAiTiming').options[1].disabled).toBe(false);
       expect(mocks.transcribe).not.toHaveBeenCalled();
     }finally{date.mockRestore();}
   });

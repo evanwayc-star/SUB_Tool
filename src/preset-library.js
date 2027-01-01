@@ -4,7 +4,7 @@ import { State, DESK, IS_DESKTOP, cuesHistorySuffix } from './state.js';
 import { StylePanelController } from './style-panel-controller.js';
 import { openModal, closeModal, showToast } from './ui.js';
 import { requestConfirmation } from './confirmation-dialog.js';
-import { STYLE_DEFAULTS, BUILTIN_PRESETS, effStyle, getPresets, getAllPresets, isBuiltinPresetName, savePresets, styleMatchesPreset, validPresetList, presetIdentity, capturePresetUpdate } from './substyle.js';
+import { STYLE_DEFAULTS, BUILTIN_PRESETS, effStyle, getPresets, getAllPresets, isBuiltinPresetName, savePresets, styleMatchesPreset, validPresetList, presetIdentity, capturePresetUpdate, screenYToSafeFrameY, styleSnapshot } from './substyle.js';
 import { refreshStyleSummaries, applyCueStylePatch } from './subtitles.js';
 import { recordHistory } from './history.js';
 import { renderVideoSub, refreshMpvSubs } from './video-renderer.js';
@@ -33,21 +33,38 @@ export function initPresetLibrary({ styleChanged }){
   };
   /* 常用樣式管理：每列＝小色票預覽＋名稱＋套用/改名/刪除。事件用委派（一次綁在 modalBody），
      操作後就地重繪列表、不關視窗（可連續管理）。 */
-  const _presetSwatch=st=>`<span style="display:inline-block;min-width:30px;padding:2px 7px;border-radius:4px;`+
-    `font-size:12px;font-weight:${st.bold?700:400};font-style:${st.italic?'italic':'normal'};`+
-    `background:${escapeHTML(st.bgBox?st.bgColor:'#222')};color:${escapeHTML(st.color)};`+
-    `border:1px solid rgba(255,255,255,.2);${st.outline>0?`text-shadow:0 0 2px ${escapeHTML(st.outlineColor)},0 0 2px ${escapeHTML(st.outlineColor)};`:''}">字</span>`;
+  let managerSearchQuery = '';
+  const _presetSwatch=st=>`<span class="preset-library-swatch" style="display:inline-flex;align-items:center;justify-content:center;min-width:32px;height:24px;padding:2px 7px;border-radius:5px;`+
+    `font-family:'${escapeHTML(st.font||STYLE_DEFAULTS.font)}',sans-serif;font-size:13px;font-weight:${st.bold?700:400};font-style:${st.italic?'italic':'normal'};`+
+    `background:${escapeHTML(st.bgBox?st.bgColor:'#1a1f2b')};color:${escapeHTML(st.color)};`+
+    `border:1px solid rgba(255,255,255,.18);${st.outline>0?`text-shadow:0 0 2px ${escapeHTML(st.outlineColor)},0 0 2px ${escapeHTML(st.outlineColor)};`:''}">字</span>`;
+  const _presetSpecMeta=st=>{
+    const px = Number.isFinite(Number(st.posX)) ? Number(st.posX).toFixed(0) : '50';
+    const py = Number.isFinite(Number(st.posY)) ? screenYToSafeFrameY(Number(st.posY)).toFixed(0) : '80';
+    const chips = [
+      `<span class="preset-spec-tag">${escapeHTML(st.font || STYLE_DEFAULTS.font)}</span>`,
+      `<span class="preset-spec-tag">${Number(st.fontSize) || STYLE_DEFAULTS.fontSize}px</span>`,
+      `<span class="preset-spec-tag">${px}%, ${py}%</span>`,
+    ];
+    if (st.vertical) chips.push('<span class="preset-spec-tag is-accent">直書</span>');
+    return `<span class="preset-library-specs">${chips.join('')}</span>`;
+  };
   function _renderPresetMgr(session = managerSession){
     if (!session?.isCurrent()) return;
     managerPresets = getPresets();
-    // 清單＝內建（第一筆，不可改名／刪除）＋使用者自訂
     const list=getAllPresets();
     const body=$('modalBody'); if(!body)return;
+    const prevSearchFocused = document.activeElement?.id === 'preSearchInput';
+    const prevSelStart = prevSearchFocused ? document.activeElement.selectionStart : null;
+    const prevSelEnd = prevSearchFocused ? document.activeElement.selectionEnd : null;
+    const q = managerSearchQuery.trim().toLowerCase();
 
     // 分組
     const groups = new Map();
     const orphans = [];
     list.forEach((p, i) => {
+      const hay = `${p.name || ''} ${p.group || ''} ${p.style?.font || ''}`.toLowerCase();
+      if (q && !hay.includes(q)) return;
       if (p.builtin) {
         orphans.push({ p, i, text: p.name });
         return;
@@ -65,9 +82,13 @@ export function initPresetLibrary({ styleChanged }){
       const ui=i-BUILTIN_PRESETS.length;
       return `<div class="preset-library-row">
         ${_presetSwatch(st)}
-        <span class="preset-library-name">${escapeHTML(text)}${p.builtin?'<small>內建</small>':''}</span>
+        <div class="preset-library-main">
+          <span class="preset-library-name">${escapeHTML(text)}${p.builtin?'<small>內建</small>':''}</span>
+          ${_presetSpecMeta(st)}
+        </div>
         <div class="preset-library-actions">
           <button type="button" data-pre-apply="${i}" title="套用到目前選取的字幕">套用</button>
+          <button type="button" data-pre-dup="${i}" title="複製這組樣式以建立新變體">複製</button>
           ${p.builtin?'':`<button type="button" data-pre-edit="${ui}" title="在樣式面板編輯這組樣式">修改參數</button>
             <button type="button" data-pre-ren="${ui}">改名／移動</button>
             <button type="button" class="del-btn" data-pre-del="${ui}">刪除</button>`}
@@ -89,15 +110,29 @@ export function initPresetLibrary({ styleChanged }){
 
     body.innerHTML=`<div class="preset-library">
       <div class="preset-library-toolbar">
-        <p>${getPresets().length} 組自訂樣式</p>
+        <input type="search" id="preSearchInput" class="preset-library-search" placeholder="搜尋樣式或資料夾…" aria-label="搜尋常用樣式" value="${escapeHTML(managerSearchQuery)}" autocomplete="off">
+        <span class="preset-library-count">${getPresets().length} 組自訂</span>
         <div class="preset-library-actions">
           <button type="button" id="preImportBtn">匯入 JSON</button>
           <button type="button" id="preExportBtn">匯出 JSON</button>
         </div>
       </div>
-      ${itemsHtml}
-      ${getPresets().length?'':'<p class="preset-library-empty">尚無自訂樣式（可於樣式面板按「存為常用」新增）</p>'}
+      ${itemsHtml || (q ? '<p class="preset-library-empty">無符合搜尋條件的樣式</p>' : '')}
+      ${(!q && !getPresets().length)?'<p class="preset-library-empty">尚無自訂樣式</p>':''}
     </div>`;
+    const searchEl = $('preSearchInput');
+    if (searchEl) {
+      searchEl.addEventListener('input', () => {
+        managerSearchQuery = searchEl.value;
+        _renderPresetMgr(session);
+      });
+      if (prevSearchFocused) {
+        searchEl.focus({ preventScroll: true });
+        if (prevSelStart != null && prevSelEnd != null) {
+          try { searchEl.setSelectionRange(prevSelStart, prevSelEnd); } catch (_) {}
+        }
+      }
+    }
   }
   // 保存/回滾屬於樣式庫；即使舊 dialog 已關閉，目前清單也不能保留失效索引。
   on('presets:changed', () => {
@@ -105,7 +140,8 @@ export function initPresetLibrary({ styleChanged }){
     StylePanelController.renderTrackStyle(); refreshStyleSummaries();
   });
   const openPresetMgr = () => {
-    const session = openModal('常用樣式管理','',[{label:'關閉',primary:true,act:()=>session.close()}],{width:'680px'});
+    managerSearchQuery = '';
+    const session = openModal('常用樣式管理','',[{label:'關閉',primary:true,act:()=>session.close()}],{width:'700px'});
     managerSession = session;
     _renderPresetMgr();
   };
@@ -182,6 +218,7 @@ export function initPresetLibrary({ styleChanged }){
     const owner = managerSession;
     if (!owner?.isCurrent()) return;
     const applyB=e.target.closest('[data-pre-apply]');
+    const dupB=e.target.closest('[data-pre-dup]');
     const editB=e.target.closest('[data-pre-edit]');
     const renB=e.target.closest('[data-pre-ren]');
     const renGrpB=e.target.closest('[data-pre-ren-grp]');
@@ -330,17 +367,48 @@ export function initPresetLibrary({ styleChanged }){
       }
       return;
     }
+    if(dupB){
+      if(managerSaving === owner) return;
+      const src = getAllPresets()[+dupB.dataset.preDup];
+      if(!src) return;
+      const curList = [...getPresets()];
+      const grp = src.builtin ? '' : (src.group || '');
+      const baseName = `${src.name} 副本`;
+      let nextName = baseName;
+      let seq = 2;
+      while (isBuiltinPresetName(nextName) || curList.some(item => item.name === nextName && (item.group || '') === grp)) {
+        nextName = `${baseName} ${seq++}`;
+      }
+      const copyStyle = styleSnapshot(Object.assign({}, STYLE_DEFAULTS, src.style || {}));
+      managerSaving = owner;
+      const result = await savePresets([...curList, { name: nextName, group: grp, style: copyStyle }], { rollbackOnFailure: true });
+      if(managerSaving === owner) managerSaving = null;
+      if(!owner.isCurrent() || !acceptSave(result)) return;
+      StylePanelController.renderTrackStyle(); _renderPresetMgr(owner); refreshStyleSummaries();
+      showToast(`已複製為「${nextName}」`);
+      return;
+    }
     if(editB){ _presetEditBegin(+editB.dataset.preEdit); return; }
-    if(applyB){ const p=getAllPresets()[+applyB.dataset.preApply]; const t=StylePanelController.styleTarget();
-      if(p&&t){
-        // 常用樣式缺少的欄位依其預覽／匹配契約使用預設；一般樣式 patch 仍只改指定欄位。
-        const style={...STYLE_DEFAULTS,...p.style};
-        if(t.cues.length){
-          for(const c of t.cues){
-            applyCueStylePatch(c, style);
-          }
-        } else Object.assign(t.trk,style);
-        styleChanged(); recordHistory('套用常用樣式：'+p.name+cuesHistorySuffix(t.cues, t.trk)); showToast('已套用：'+p.name); } return; }
+    if(applyB){
+      const p=getAllPresets()[+applyB.dataset.preApply];
+      if(!p) return;
+      const t=StylePanelController.styleTarget();
+      if(!t){
+        showToast('請先選取要套用樣式的字幕（若目前軌道已鎖定請先解鎖）');
+        return;
+      }
+      // 常用樣式缺少的欄位依其預覽／匹配契約使用預設；一般樣式 patch 仍只改指定欄位。
+      const style={...STYLE_DEFAULTS,...p.style};
+      if(t.cues.length){
+        for(const c of t.cues){
+          applyCueStylePatch(c, style);
+        }
+      } else Object.assign(t.trk,style);
+      styleChanged();
+      recordHistory('套用常用樣式：'+p.name+cuesHistorySuffix(t.cues, t.trk));
+      showToast('已套用：'+p.name);
+      return;
+    }
     if(renB){
       const l=[...getPresets()], p=l[+renB.dataset.preRen]; if(!p)return;
       let update=capturePresetUpdate(p), saving=false;

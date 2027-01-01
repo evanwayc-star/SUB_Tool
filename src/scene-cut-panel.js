@@ -12,6 +12,8 @@ import { showToast, setStatus, togglePanel } from './ui.js';
 import { on, emit } from './events.js';
 import {
   getSceneCutStatus,
+  getActiveTimelineSceneCutTimes,
+  auditShotChanges,
   runSceneCutDetection,
   cancelSceneCutDetection,
   clearDetectedSceneCuts,
@@ -101,6 +103,22 @@ export function renderSceneCutPanel() {
     } else {
       splitBtn.textContent = '✂ 依切點切分片段';
     }
+  }
+
+  const alignSubsBtn = $('sceneCutAlignSubsBtn');
+  if (alignSubsBtn) {
+    const tkLocked = !!State.tracks?.[State.listTrack]?.locked;
+    const trackCues = Array.isArray(State.cues)
+      ? State.cues.filter(c => (c.track || 0) === State.listTrack)
+      : [];
+    const cutTimes = status.cutCount > 0 ? getActiveTimelineSceneCutTimes() : [];
+    const shotIssues = cutTimes.length && trackCues.length
+      ? auditShotChanges({ cues: trackCues, cutTimes, fps: State.fps })
+      : [];
+    alignSubsBtn.disabled = status.running || tkLocked || !shotIssues.length;
+    alignSubsBtn.textContent = shotIssues.length > 0
+      ? `⇥ 對齊本軌跨切鏡字幕（${shotIssues.length} 句）`
+      : '⇥ 對齊本軌跨切鏡字幕';
   }
 
   const sensSel = $('sceneCutSensitivitySel');

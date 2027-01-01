@@ -100,11 +100,11 @@
           <div class="vsublayer" id="videoSub"></div>
           <div class="no-video" id="noVideo">
             <h2>尚未載入影音</h2>
-            <p class="no-video-hint">拖曳影片、音訊或 .subtool 專案檔到此處，或從下方開啟</p>
             <div class="no-video-actions">
               <button type="button" class="primary" data-act="open-project">開啟專案</button>
               <button type="button" class="primary-blue" data-act="open-media">開啟影音</button>
             </div>
+            <div class="no-video-draft-banner" id="noVideoDraftBanner" role="region" aria-label="未存檔草稿復原" hidden></div>
           </div>
           <div class="speed-osd" id="speedOsd"></div>
         </div>
@@ -293,13 +293,24 @@
             </div>
           </div>
           <div class="ts-line">
-            <div class="ts-group">
+            <div class="ts-group ts-preset-group">
               <span class="ts-label">常用樣式</span>
-              <select id="tsPresetSel" aria-label="套用常用樣式" title="套用常用樣式"><option value="">— 套用 —</option></select>
+              <select id="tsPresetSel" aria-label="套用常用樣式" title="套用常用樣式" hidden aria-hidden="true" tabindex="-1"><option value="">— 套用 —</option></select>
+              <div class="combobox ts-preset-combobox" id="tsPresetCombobox">
+                <div class="input-group">
+                  <input type="text" class="input-group-field" id="tsPresetInput" role="combobox" aria-expanded="false" aria-controls="tsPresetListbox" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="— 套用 —" aria-label="套用常用樣式（可輸入關鍵字搜尋）" title="點擊或輸入關鍵字搜尋並套用常用樣式">
+                  <button type="button" class="combobox-toggle" id="tsPresetToggle" tabindex="-1" aria-label="展開常用樣式清單" title="展開／收合常用樣式清單">
+                    <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4.5 6 3.5 4 3.5-4"/></svg>
+                  </button>
+                </div>
+                <div id="tsPresetListbox" class="listbox" role="listbox" aria-label="常用樣式清單" hidden></div>
+                <div class="combobox-status visually-hidden" id="tsPresetStatus" role="status" aria-live="polite"></div>
+              </div>
             </div>
             <div class="ts-group">
               <button class="ts-preset" id="tsPresetSave" title="把目前這組樣式存成常用樣式（跨專案保存）"><span data-ui-icon="star" aria-hidden="true"></span> 存為常用</button>
-              <button class="ts-preset" id="tsPresetMgr" title="管理常用樣式（改名／刪除）"><span data-ui-icon="settings" aria-hidden="true"></span> 管理</button>
+              <button class="ts-preset" id="tsPresetMgr" title="管理常用樣式（複製／改名／刪除）"><span data-ui-icon="settings" aria-hidden="true"></span> 管理</button>
+              <button type="button" class="ts-preset" id="tsResetCueStyle" title="清除選取字幕的個別樣式覆蓋，還原為本軌預設樣式" hidden>↺ 還原預設</button>
             </div>
             <div class="ts-group" style="display:flex;gap:5px;">
                 <button class="ts-preset ts-unify-action" id="tsUnify" title="把目前這句的完整樣式（包含座標與角度）套用到整條軌道">
@@ -321,8 +332,8 @@
           </div>
         </div>
         <div class="track-style-empty-bar" id="trackStyleEmptyBar">
-          <span class="ts-empty-hint">選取任一字幕即可編輯樣式（改完可按「全軌套用」套用至整軌）</span>
-          <button type="button" class="ts-preset" id="tsPresetMgrQuick" title="管理常用樣式（改名／匯入匯出／刪除）"><span data-ui-icon="settings" aria-hidden="true"></span> 常用樣式庫</button>
+          <span class="ts-empty-hint">選取字幕以編輯樣式</span>
+          <button type="button" class="ts-preset" id="tsPresetMgrQuick" title="管理常用樣式（複製／改名／匯入匯出／刪除）"><span data-ui-icon="settings" aria-hidden="true"></span> 常用樣式庫</button>
         </div>
       </aside>
     </main>
@@ -468,15 +479,21 @@
         <span id="searchDialogTitle">搜尋 / 取代</span>
         <span id="searchDialogTrackBadge" class="sd-track-badge" title="目前搜尋作用的字幕軌道">[軌道 1]</span>
       </div>
+      <div class="sd-head-opts" role="group" aria-label="搜尋選項">
+        <button type="button" class="mini sd-opt-toggle" id="searchCaseSensitiveBtn" data-act="search-toggle-case-sensitive" aria-pressed="false" aria-label="區分大小寫" title="區分英文大小寫（Aa）">Aa</button>
+        <button type="button" class="mini sd-opt-toggle" id="searchRegexBtn" data-act="search-toggle-regex" aria-pressed="false" aria-label="正規表達式" title="正規表達式搜尋（.*）">.*</button>
+        <button type="button" class="mini sd-opt-toggle" id="searchSelectionOnlyBtn" data-act="search-toggle-selection-only" aria-pressed="false" title="僅在已選取的字幕範圍內搜尋與取代">選取範圍</button>
+        <button type="button" class="mini sd-opt-toggle" id="searchAllTracksBtn" data-act="search-toggle-all-tracks" aria-pressed="false" title="切換搜尋目前軌道或全部字幕軌道">全部軌道</button>
+      </div>
       <button class="sd-close" data-act="search-close" title="關閉搜尋 / 取代" aria-label="關閉搜尋 / 取代"><span data-ui-icon="close" aria-hidden="true"></span></button>
     </div>
-    <div class="sr-row"><input type="text" id="searchInput" aria-label="搜尋文字" placeholder="搜尋文字"><button class="mini"
+    <div class="sr-row"><input type="text" id="searchInput" aria-label="搜尋文字" placeholder="搜尋文字（多詞以 || 分隔）"><button class="mini"
         data-act="search-clear" title="清除搜尋"><span data-ui-icon="close" aria-hidden="true"></span></button><button class="mini" data-act="search-prev"
         title="上一個 (Shift+Enter)"><span data-ui-icon="arrow-up" aria-hidden="true"></span></button><button class="mini" data-act="search-next" data-enter-default aria-keyshortcuts="Enter" title="下一個 (Enter)"><span data-ui-icon="arrow-down" aria-hidden="true"></span></button><button class="mini"
         data-act="search-select-all" title="全選所有符合的字幕">全選</button><span id="searchCount" role="status"></span></div>
     <div class="sr-row"><input type="text" id="replaceInput" aria-label="取代文字" placeholder="取代為…"><button class="mini"
         data-act="replace-one">取代</button><button class="mini" data-act="replace-all">全取代</button></div>
-    <p class="sd-help" id="searchFeedback">多詞以 || 分隔</p>
+    <p class="sd-help" id="searchFeedback" hidden></p>
   </div>
 
   <!-- hidden inputs -->
@@ -508,18 +525,21 @@
           class="mini cp-act cp-select-all" data-select-check="cpNoTime" title="全選所有無時間碼字幕" disabled>全選</button><span class="cp-nums"></span>
       </div>
       <div class="cp-row cp-issue" id="cpOverlap"><span class="cp-label">時間碼重疊</span><button type="button"
-          class="mini cp-act cp-select-all" data-select-check="cpOverlap" title="全選所有時間碼重疊字幕" disabled>全選</button><span class="cp-nums"></span>
+          class="mini cp-act cp-select-all" data-select-check="cpOverlap" title="全選所有時間碼重疊字幕" disabled>全選</button><button type="button"
+          class="mini cp-act cp-fix" data-act="fix-overlaps" title="自動將重疊前句終點裁齊至後句起點" disabled>裁齊</button><span class="cp-nums"></span>
       </div>
       <div class="cp-row cp-issue" id="cpMulti"><span class="cp-label">字幕 3 行以上</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpMulti" title="全選所有 3 行以上字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpTrim"><span class="cp-label">頭尾為空白</span><button class="mini cp-act"
           data-act="trim-track" title="自動刪除該軌道所有頭尾空白">Trim</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpDoubleSpace" title="檢查雙重空白符號：半形×2、全形×2、半形+全形、全形+半形"><span class="cp-label">雙重空白符號</span><button type="button"
-          class="mini cp-act cp-select-all" data-select-check="cpDoubleSpace" title="全選所有雙重空白符號字幕" disabled>全選</button><span class="cp-nums"></span></div>
+          class="mini cp-act cp-select-all" data-select-check="cpDoubleSpace" title="全選所有雙重空白符號字幕" disabled>全選</button><button type="button"
+          class="mini cp-act cp-fix" data-act="fix-double-spaces" title="自動將連續雙重空白合併為單一空白" disabled>修正</button><span class="cp-nums"></span></div>
       <div class="cp-row" id="cpBracketSymbol" title="檢查括號符號：( ) （ ） &quot; ＂"><span class="cp-label">括號符號</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpBracketSymbol" title="全選所有括號符號字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpBracketSpace" title="檢查括號+空白：半形／全形括號及雙引號前後相鄰空白"><span class="cp-label">括號+空白</span><button type="button"
-          class="mini cp-act cp-select-all" data-select-check="cpBracketSpace" title="全選所有括號+空白字幕" disabled>全選</button><span class="cp-nums"></span></div>
+          class="mini cp-act cp-select-all" data-select-check="cpBracketSpace" title="全選所有括號+空白字幕" disabled>全選</button><button type="button"
+          class="mini cp-act cp-fix" data-act="fix-bracket-spaces" title="自動移除括號與雙引號旁多餘空白" disabled>修正</button><span class="cp-nums"></span></div>
       <div class="cp-row cp-issue" id="cpOverLen"><span class="cp-label">超過<input id="cpLenInput" type="number" min="1"
             max="9999" placeholder="—" aria-label="每行字數上限" title="輸入字數上限，超過的部分會以紅色粗體顯示">字</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpOverLen" title="全選所有超過字數上限的字幕" disabled>全選</button><span class="cp-nums"></span></div>
@@ -537,6 +557,14 @@
           class="mini cp-act cp-select-all" data-select-check="cpTwo" title="全選所有 2 行字幕" disabled>全選</button><span class="cp-nums"></span></div>
       <div class="cp-row" id="cpConsecutiveIdentical"><span class="cp-label">　連續相同</span><button type="button"
           class="mini cp-act cp-select-all" data-select-check="cpConsecutiveIdentical" title="全選所有連續相同字幕" disabled>全選</button><span class="cp-nums"></span></div>
+      <div class="cp-row" id="cpShortDur" title="檢查顯示時間短於 0.5 秒的過短字幕"><span class="cp-label">　過短 &lt;0.5秒</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpShortDur" title="全選所有過短字幕" disabled>全選</button><span class="cp-nums"></span></div>
+      <div class="cp-row" id="cpHighCps" title="檢查每秒閱讀字數（CPS）過快的字幕"><span class="cp-label">超過<input id="cpCpsInput" type="number" min="5"
+            max="60" value="15" placeholder="—" aria-label="每秒字數上限" title="輸入每秒字數（CPS）上限，預設 15 字/秒">字/秒</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpHighCps" title="全選所有語速過快的字幕" disabled>全選</button><span class="cp-nums"></span></div>
+      <div class="cp-row" id="cpFlashGap" title="檢查相鄰字幕僅隔 1–2 格（約 40–80ms）造成的畫面閃爍（自動排除切鏡保護間距）"><span class="cp-label">　極短間隙 1–2格</span><button type="button"
+          class="mini cp-act cp-select-all" data-select-check="cpFlashGap" title="全選所有極短閃格間隙字幕" disabled>全選</button><button type="button"
+          class="mini cp-act cp-fix" data-act="fix-flash-gaps" title="自動將前句收尾延伸貼齊下句起點以消除閃爍" disabled>貼齊</button><span class="cp-nums"></span></div>
       <div class="cp-sep" role="separator"></div>
       <details class="cp-srt-section" id="cpSrtSection">
         <summary class="cp-srt-summary">
@@ -545,7 +573,7 @@
           <span class="cp-srt-badge" id="cpSrtSummaryBadge">無</span>
         </summary>
         <div class="cp-srt-body">
-          <div class="cp-row cp-clear-tags-row"><button class="mini" data-act="remove-srt-tags" title="清除所有字幕的 &lt;&gt; 與 {} 標籤"><span data-ui-icon="trash" aria-hidden="true"></span> 清除 SRT 標籤</button></div>
+          <div class="cp-row cp-clear-tags-row"><button class="mini" data-act="remove-track-srt-tags" title="僅清除目前檢視字幕軌的 &lt;&gt; 與 {} 標籤（不影響其他語言軌道）"><span data-ui-icon="trash" aria-hidden="true"></span> 清除本軌 SRT 標籤</button></div>
           <div class="cp-row" id="cpSrtB"><span class="cp-label">　粗體 &lt;b&gt;</span><button type="button"
               class="mini cp-act cp-select-all" data-select-check="cpSrtB" title="全選所有粗體 &lt;b&gt; 字幕" disabled>全選</button><span class="cp-nums"></span></div>
           <div class="cp-row" id="cpSrtI"><span class="cp-label">　斜體 &lt;i&gt;</span><button type="button"
@@ -571,6 +599,11 @@
       <button class="fp-close" data-act="close-notes" aria-label="關閉備註"><span data-ui-icon="close" aria-hidden="true"></span></button>
     </div>
     <div class="nt-filter-bar" id="notesFilterBar" role="tablist" aria-label="備註類別篩選"></div>
+    <div class="nt-subfilter-bar" id="notesSubFilterBar">
+      <input type="search" id="notesSearchInput" class="nt-search-input" placeholder="篩選備註…" aria-label="篩選備註文字" autocomplete="off">
+      <button type="button" class="mini nt-hide-done-btn" id="notesHideDoneBtn" aria-pressed="false" title="隱藏已完成備註">隱藏完成</button>
+      <span class="nt-done-progress" id="notesDoneBadge" aria-live="polite" hidden></span>
+    </div>
     <div class="fp-body" id="notesList"></div>
   </div>
 
@@ -591,6 +624,7 @@
           <span class="mx-tool-sep" role="separator" aria-orientation="vertical"></span>
           <div class="mx-tool-group" role="group" aria-label="全體靜音與重設">
             <button type="button" class="mini mx-tool-btn" data-act="mixer-muteall" id="mixerMuteAllBtn" aria-pressed="false" title="切換所有音訊軌靜音／取消靜音（同時套用至匯出）">全靜音</button>
+            <button type="button" class="mini mx-tool-btn" data-act="mixer-clear-clips" title="清除所有音軌的削波紅燈與峰值指示">清除削波</button>
             <button type="button" class="mini mx-tool-btn" data-act="mixer-reset" title="完整重設所有軌道音量為 0 dB 並取消靜音">重設</button>
           </div>
         </div>
@@ -611,9 +645,9 @@
         <option value="sel">當前軌道（已選取）</option>
         <option value="all">所有軌道</option>
       </select>
-      <div class="shift-tabs" role="group" aria-label="調整方式">
-        <button type="button" class="shift-tab active" aria-pressed="true" data-tab="tc">時間位移</button>
-        <button type="button" class="shift-tab" aria-pressed="false" data-tab="dur">持續時間</button>
+      <div class="shift-tabs segmented segmented-sm" role="group" aria-label="調整方式">
+        <button type="button" class="shift-tab segmented-item active" aria-pressed="true" data-tab="tc">時間位移</button>
+        <button type="button" class="shift-tab segmented-item" aria-pressed="false" data-tab="dur">持續時間</button>
       </div>
       <div class="shift-page" id="shiftPageTc">
         <div class="shift-row">
@@ -621,7 +655,7 @@
           <button type="button" class="icon" data-act="shift-back" title="將時間碼提前（減去指定時間）">◀ 往前 (−)</button>
           <button type="button" class="icon" data-act="shift-fwd" title="將時間碼延後（加上指定時間）">往後 (+) ▶</button>
         </div>
-        <p class="shift-hint" id="shiftTcHint">時:分:秒:格 · 直接輸入數字或按 ↑↓ 微調</p>
+        <p class="shift-hint" id="shiftTcHint">24 fps</p>
       </div>
       <div class="shift-page" id="shiftPageDur" style="display:none">
         <select id="durAdjMode" aria-label="時長調整方式">
@@ -633,7 +667,7 @@
           <button type="button" class="icon" data-act="dur-adj-sub" title="依指定變化量縮短字幕時長" aria-label="縮短字幕時長">－ 縮短</button>
           <button type="button" class="icon" data-act="dur-adj-add" title="依指定變化量延長字幕時長" aria-label="延長字幕時長">＋ 延長</button>
         </div>
-        <p class="shift-hint" id="shiftDurHint">時:分:秒:格 · 直接輸入數字或按 ↑↓ 微調</p>
+        <p class="shift-hint" id="shiftDurHint">24 fps</p>
         <div class="shift-row" id="durAdjPctRow" data-enter-scope tabindex="-1" style="display:none">
           <div class="shift-pct-wrap">
             <input type="number" id="durAdjPctInput" aria-label="時長百分比" min="1" max="999" value="100" placeholder="100">
@@ -667,6 +701,7 @@
         <button type="button" class="icon scene-cut-nav-btn" id="sceneCutRemoveBtn" data-act="scene-cut-remove" title="刪除播放點附近的鏡頭切點">－ 刪除切點</button>
       </div>
       <button type="button" class="icon scene-cut-split-btn" id="sceneCutSplitBtn" data-act="scene-cut-split-clips" title="依鏡頭切點一鍵將影片切分為獨立段落">✂ 依切點切分片段</button>
+      <button type="button" class="icon scene-cut-split-btn" id="sceneCutAlignSubsBtn" data-act="align-shot-changes" title="依切鏡安全規則一鍵對齊目前字幕軌落於切鏡危險區的進出點">⇥ 對齊本軌跨切鏡字幕</button>
       <div class="scene-cut-field">
         <label for="sceneCutSensitivitySel" class="shift-label">靈敏度</label>
         <select id="sceneCutSensitivitySel">
@@ -708,6 +743,7 @@
     </div>
   </div>
 
+  <div class="key-feedback-hud" id="keyFeedbackHud" aria-hidden="true" hidden></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <!-- modal -->

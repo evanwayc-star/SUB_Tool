@@ -126,6 +126,7 @@ const BOOLEAN_KEYS = Object.freeze([
   'pointerSeekPauses',
   'overwriteMode',
   'overwriteKeep',
+  'clipRippleMove',
   'safeFrame',
   'timecodeWatermark',
   'sceneCutGuides',
@@ -133,6 +134,10 @@ const BOOLEAN_KEYS = Object.freeze([
   'speechIoSnap',
   'mixerDetached',
 ]);
+
+const VALID_WAVE_GAINS = new Set(['auto', 1, 2, 4, 8, 16, 32]);
+const MAX_DICTIONARY_ENTRIES = 10000;
+const MAX_DICTIONARY_ENTRY_LENGTH = 160;
 
 const VALID_ASPECT_RATIOS = new Set(['none', '2.39:1', '2.00:1', '1.85:1', '16:9', '4:3', '1:1', '9:16']);
 const VALID_SCENE_SENSITIVITIES = new Set(['high', 'medium', 'low']);
@@ -305,6 +310,24 @@ function sanitizePreviewGuides(raw, fallback) {
   return base;
 }
 
+function sanitizeSubtitleDictionary(raw) {
+  if (!isPlainObject(raw) || !Array.isArray(raw.entries)) return undefined;
+  const seen = new Set();
+  const entries = [];
+  for (const item of raw.entries) {
+    if (entries.length >= MAX_DICTIONARY_ENTRIES) break;
+    if (typeof item !== 'string') continue;
+    const cleaned = item.replace(/\0/g, '').trim();
+    if (!cleaned || cleaned.length > MAX_DICTIONARY_ENTRY_LENGTH || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    entries.push(cleaned);
+  }
+  return {
+    entries,
+    includeUnsupported: raw.includeUnsupported === true,
+  };
+}
+
 /**
  * 依據安全白名單將渲染端設定安全合併進現有設定中。
  * 
@@ -361,6 +384,13 @@ function mergeRendererConfig(current, incoming) {
   if (Array.isArray(incoming.subPresets)) {
     next.subPresets = sanitizeSubPresets(incoming.subPresets);
   }
+  if (VALID_WAVE_GAINS.has(incoming.waveGain)) {
+    next.waveGain = incoming.waveGain;
+  }
+  if (incoming.subtitleDictionary !== undefined) {
+    const cleanDict = sanitizeSubtitleDictionary(incoming.subtitleDictionary);
+    if (cleanDict) next.subtitleDictionary = cleanDict;
+  }
   return next;
 }
 
@@ -369,7 +399,9 @@ module.exports = {
   expectedExportExtension,
   BOOLEAN_KEYS,
   MAX_SUB_PRESETS,
+  MAX_DICTIONARY_ENTRIES,
   MAX_KEY_ACTIONS,
   mergeRendererConfig,
   sanitizeKeyBindings,
+  sanitizeSubtitleDictionary,
 };

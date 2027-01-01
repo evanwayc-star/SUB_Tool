@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld('queueAPI', {
   retryJob: (id) => ipcRenderer.invoke('queue:retryJob', id),
   retryWithOutputDirectory: (id) => ipcRenderer.invoke('queue:retryWithOutputDirectory', id),
   retryWithOutputConfirmation: (id) => ipcRenderer.invoke('queue:retryWithOutputConfirmation', id),
+  openJobOutput: (id) => ipcRenderer.invoke('queue:openOutput', id),
   clearJob: (id) => ipcRenderer.invoke('queue:clearJob', id),
   clearCompleted: () => ipcRenderer.invoke('queue:clearCompleted'),
   reorderJob: (id, newIndex) => ipcRenderer.invoke('queue:reorderJob', id, newIndex),

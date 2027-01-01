@@ -43,7 +43,7 @@ function hasFreshPrebuiltArtifacts() {
   const gitCheck = spawnSync('git', ['status', '--porcelain', '--', path.join(root, 'Cargo.toml'), path.join(root, 'Cargo.lock'), path.join(root, 'src')], {
     cwd: root, encoding: 'utf8', windowsHide: true,
   });
-  if (gitCheck.status === 0 && String(gitCheck.stdout || '').trim().length > 0) return false;
+  if (gitCheck.status !== 0 || String(gitCheck.stdout || '').trim().length > 0) return false;
   return true;
 }
 

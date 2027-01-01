@@ -22,14 +22,22 @@ const { encodeUTF16LE } = require('../shared/text-encoding.cjs');
 
 const RECENT_MAX_ENTRIES = 10;
 
-/** 只留下形狀正確的項目——設定檔是使用者可改的，不可信任它的內容。 */
+/** 只留下形狀正確的項目——設定檔是使用者可改的，不可信任它的內容。釘選項目常駐置頂且不受新開啟項目擠出上限。 */
 function sanitizeRecentList(list, max = RECENT_MAX_ENTRIES) {
-  return (Array.isArray(list) ? list : [])
+  const valid = (Array.isArray(list) ? list : [])
     .filter(item => item && typeof item.path === 'string' && item.path.trim())
-    .slice(0, max);
+    .map(item => {
+      const normalized = { ...item };
+      if (normalized.pinned === true) normalized.pinned = true;
+      else delete normalized.pinned;
+      return normalized;
+    });
+  const pinned = valid.filter(item => item.pinned === true).slice(0, max);
+  const regular = valid.filter(item => item.pinned !== true).slice(0, max);
+  return [...pinned, ...regular];
 }
 
-/** 把一個路徑推到清單最前面。 */
+/** 把一個路徑推到清單最前面（若該筆原已釘選則保留釘選並排於釘選區最前，否則排於一般區最前）。 */
 function recentPathKey(filePath) {
   const resolved = path.resolve(filePath);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
@@ -41,13 +49,42 @@ function addRecent(list, filePath, { max = RECENT_MAX_ENTRIES, now = 0 } = {}) {
   try { resolved = path.resolve(filePath); } catch (e) { return sanitizeRecentList(list, max); }
 
   const key = recentPathKey(resolved);
-  const next = [{ path: resolved, name: path.basename(resolved), at: now }];
-  for (const item of sanitizeRecentList(list, Infinity)) {
-    if (recentPathKey(item.path) === key) continue;
-    next.push(item);
-    if (next.length >= max) break;
-  }
-  return next;
+  const existingList = sanitizeRecentList(list, Infinity);
+  const prev = existingList.find(item => recentPathKey(item.path) === key);
+  const updated = prev?.pinned === true
+    ? { path: resolved, name: path.basename(resolved), at: now, pinned: true }
+    : { path: resolved, name: path.basename(resolved), at: now };
+
+  const others = existingList.filter(item => recentPathKey(item.path) !== key);
+  const pinned = (updated.pinned === true
+    ? [updated, ...others.filter(item => item.pinned === true)]
+    : others.filter(item => item.pinned === true)).slice(0, max);
+  const regular = (updated.pinned === true
+    ? others.filter(item => item.pinned !== true)
+    : [updated, ...others.filter(item => item.pinned !== true)]).slice(0, max);
+  return [...pinned, ...regular];
+}
+
+function setRecentPinned(list, filePath, pinned, { max = RECENT_MAX_ENTRIES } = {}) {
+  if (typeof filePath !== 'string' || !filePath.trim()) return sanitizeRecentList(list, max);
+  let resolved;
+  try { resolved = path.resolve(filePath); } catch (e) { return sanitizeRecentList(list, max); }
+  const key = recentPathKey(resolved);
+  const existingList = sanitizeRecentList(list, Infinity);
+  const target = existingList.find(item => recentPathKey(item.path) === key);
+  if (!target) return sanitizeRecentList(existingList, max);
+  const nextPinned = pinned === undefined ? !target.pinned : Boolean(pinned);
+  const nextItem = { ...target };
+  if (nextPinned) nextItem.pinned = true;
+  else delete nextItem.pinned;
+  const others = existingList.filter(item => recentPathKey(item.path) !== key);
+  const pinnedItems = (nextPinned
+    ? [nextItem, ...others.filter(item => item.pinned === true)]
+    : others.filter(item => item.pinned === true)).slice(0, max);
+  const regularItems = (nextPinned
+    ? others.filter(item => item.pinned !== true)
+    : [nextItem, ...others.filter(item => item.pinned !== true)]).slice(0, max);
+  return [...pinnedItems, ...regularItems];
 }
 
 /** 從清單移除一筆（檔案已不存在時用）。 */
@@ -81,6 +118,7 @@ const RecentProjects = Object.freeze({
   MAX_ENTRIES: RECENT_MAX_ENTRIES,
   sanitize: sanitizeRecentList,
   addRecent,
+  setPinned: setRecentPinned,
   removeRecent,
   createMissingProbe,
 });
@@ -700,6 +738,7 @@ function createProjectWorkspace({
       path: item.path,
       name: item.name || path.basename(item.path),
       at: item.at || 0,
+      ...(item.pinned === true ? { pinned: true } : {}),
       missing: missing[index],
     }));
   }
@@ -712,7 +751,33 @@ function createProjectWorkspace({
     return item ? open(item.path) : null;
   }
 
-  function clearRecent() {
+  function pinRecent(token, pinned) {
+    const list = recentList();
+    if (list === null) return false;
+    const item = typeof token === 'string' ? list.find(entry => recentToken(entry) === token) : null;
+    if (!item) return false;
+    return saveRecent(RecentProjects.setPinned(list, item.path, pinned));
+  }
+
+  async function pruneMissingRecent() {
+    const list = recentList();
+    if (list === null) return { ok: false, removedCount: 0 };
+    if (!list.length) return { ok: true, removedCount: 0 };
+    const missing = await Promise.all(list.map(item => missingProbe(item.path)));
+    // 保留已釘選項目（避免外接磁碟暫時離線時一鍵誤刪釘選專案模板）
+    const kept = list.filter((item, index) => item.pinned === true || !missing[index]);
+    const removedCount = list.length - kept.length;
+    if (!removedCount) return { ok: true, removedCount: 0 };
+    const ok = saveRecent(kept);
+    return { ok, removedCount: ok ? removedCount : 0 };
+  }
+
+  function clearRecent({ keepPinned = false } = {}) {
+    if (keepPinned) {
+      const list = recentList();
+      if (list === null) return false;
+      return saveRecent(list.filter(item => item.pinned === true));
+    }
     return saveRecent([]);
   }
 
@@ -729,6 +794,8 @@ function createProjectWorkspace({
       && recentPathKey(projectFile) === currentProjectKey && ticket?.generation === committedOpenGeneration
       && intake.isRelinkTicketCurrent(projectFile, mediaPath, ticket.declaration),
     clearRecent,
+    pinRecent,
+    pruneMissingRecent,
     listRecent,
     open,
     openRecent,
